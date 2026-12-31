@@ -69,10 +69,9 @@ def registration(home, action, *, dry_run=False, service=Gateway):
         legacy_action = False
         receipt_matches = saved == spec
         if windows:
-            old = dict(spec, python=str(Path(spec["python"]).with_name("python.exe")))
-            receipt_matches = receipt_matches or saved == old
-            installed, drift, command = scheduler.windows_registration(spec)
-            legacy_action = installed and not drift and receipt_matches and command == old["python"]
+            receipt_matches = scheduler.gateway_receipt(spec, saved)
+            installed, drift, command = scheduler.windows_registration(saved if receipt_matches else spec)
+            legacy_action = installed and not drift and receipt_matches and Path(command).name.lower() == "python.exe"
         else:
             installed, drift = scheduler.inspect(spec)
         content = helper.read_bytes() if helper.is_file() else None

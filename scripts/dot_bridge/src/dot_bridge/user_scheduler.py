@@ -212,6 +212,19 @@ def windows_gateway(spec):
     )
 
 
+def gateway_receipt(spec, saved):
+    """An earlier registration may have used another base Python or XDG configuration directory."""
+    if not isinstance(saved, dict) or not isinstance(saved.get("python"), str):
+        return False
+    python = Path(saved["python"])
+    return (
+        python.is_absolute()
+        and python.name.lower() in ("python.exe", "pythonw.exe")
+        and isinstance(saved.get("unit_config"), str)
+        and dict(saved, python=spec["python"], unit_config=spec["unit_config"]) == spec
+    )
+
+
 def windows_registration(spec):
     """Return presence, definition drift and the observed action from one scheduler query."""
     import xml.etree.ElementTree as ET
@@ -281,7 +294,12 @@ def _task_definition(xml, name):
             value = value.casefold()
         children = []
         for child in node:
-            child_path = (path + "/" if path else "") + child.tag.removeprefix("{" + TASK_NS + "}")
+            tag = (
+                child.tag.removeprefix("{" + TASK_NS + "}")
+                if child.tag.startswith("{" + TASK_NS + "}")
+                else child.tag + " (foreign namespace)"
+            )
+            child_path = (path + "/" if path else "") + tag
             item = tree(child, child_path)
             if item is not None:
                 children.append(item)
@@ -321,8 +339,7 @@ def upgrade_gateway_task(home, launcher, *, preview=False):
         saved = json.loads(read(receipt))
     except FileNotFoundError:
         return False
-    legacy = dict(spec, python=str(Path(spec["python"]).with_name("python.exe")))
-    if saved not in (legacy, spec):
+    if not gateway_receipt(spec, saved):
         return False
     name = spec["name"]
     task = read_task(name)
@@ -333,7 +350,13 @@ def upgrade_gateway_task(home, launcher, *, preview=False):
     actual = _task_definition(task[0], name)
     change_action = actual != _task_definition(expected, name)
     if change_action:
-        expected.find("Actions/Exec/Command", namespaces={"": TASK_NS}).text = legacy["python"]
+        path = "Actions/Exec/Command"
+        ns = {"": TASK_NS}
+        command = task[0].findtext(path, namespaces=ns)
+        previous = Path(saved["python"])
+        if not command or Path(command) not in (previous.with_name("python.exe"), previous.with_name("pythonw.exe")):
+            return False
+        expected.find(path, namespaces=ns).text = command
         if actual != _task_definition(expected, name):
             return False
 

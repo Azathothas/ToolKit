@@ -265,3 +265,13 @@ def test_real_task_upgrade_run_result_and_cleanup(tmp_path, monkeypatch, exit_co
     finally:
         scheduler.disable(spec)
         assert scheduler.read_task(name) is None
+
+
+def test_update_from_another_base_python(task):
+    args, spec, old, helper, receipt, state = task
+    previous = dict(old, python=str(Path(old["python"]).parent / "previous" / "python.exe"))
+    receipt.write_text(json.dumps(previous))
+    state["xml"] = ET.fromstring(scheduler.win_xml(previous))
+    assert scheduler.upgrade_gateway_task(*args)
+    assert json.loads(receipt.read_bytes()) == spec
+    assert scheduler.fields(state["xml"])[1] == spec["python"]
