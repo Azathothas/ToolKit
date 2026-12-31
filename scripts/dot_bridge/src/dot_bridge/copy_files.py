@@ -845,6 +845,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
     failed = threading.Event()
 
     denied_links = {}
+    denied_directory_times = 0
     expanded_sparse_files = 0
     extra_files = 0
     count_error = None
@@ -865,6 +866,13 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                     report["extra_files"] = extra_files
                 if count_error:
                     report["extra_files_error"] = count_error
+                if denied_directory_times:
+                    warning = (
+                        f"Permission to set directory timestamps was denied ({denied_directory_times} affected). "
+                        "Copy into a new directory you own to preserve those times."
+                    )
+                    report["directory_time_warning"] = warning
+                    event({"notice": warning})
             event(report)
             last = now
 
@@ -1265,7 +1273,11 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                         apply_metadata(directory.fd, directory.path, detail)
                     elif index in existing_folders:
                         # A writable directory need only grant search permission for a merge.
-                        os.utime(".", ns=tuple(detail["times"]), dir_fd=directory.fd)
+                        try:
+                            os.utime(".", ns=tuple(detail["times"]), dir_fd=directory.fd)
+                        except PermissionError:
+                            # A shared directory can grant file creation while only its owner may set explicit times.
+                            denied_directory_times += 1
                     else:
                         fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=directory.fd)
                         try:

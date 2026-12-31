@@ -2053,3 +2053,34 @@ def test_source_without_hard_link_identity_cannot_merge_unrelated_files(tmp_path
     monkeypatch.setattr(Path, "lstat", missing_identity)
     with pytest.raises(ValueError, match="identify the hard-linked source"):
         copy_peer.listed(source)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory timestamp permissions")
+def test_merge_reports_an_existing_directory_timestamp_refusal(tmp_path, monkeypatch):
+    from dot_bridge import copy_files
+
+    class Verify:
+        def send(self, request):
+            pass
+
+        def recv(self):
+            return b"verified"
+
+    target = tmp_path / "shared"
+    target.mkdir()
+    original = os.utime
+
+    def times(path, *args, **kwargs):
+        fd = path if isinstance(path, int) else kwargs.get("dir_fd")
+        if fd is not None and os.path.samestat(os.fstat(fd), target.stat()):
+            raise PermissionError("Only the directory owner can set explicit times")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", times)
+    events = []
+    rows = [([], None), (["note"], 0)]
+    detail = {"0": dict(mode=0o755, times=[1_000_000_000, 1_000_000_000])}
+    copy_files.receive([Verify()], target, dict(entries=rows, metadata=detail), events.append)
+    assert (target / "note").is_file() and events[-1]["published"]
+    warning = events[-1]["directory_time_warning"]
+    assert "1 affected" in warning and {"notice": warning} in events

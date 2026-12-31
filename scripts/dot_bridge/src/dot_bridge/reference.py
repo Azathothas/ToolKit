@@ -3255,6 +3255,7 @@ A file that a program writes at the moment can arrive in a mixed state, for exam
 
 Use a fresh destination directory when you need a separate copy. Tree copies preserve access and modification times and ordinary POSIX permission bits.
 Existing destination directories keep their POSIX permissions.
+On POSIX, if an existing directory denies timestamp changes, copy reports `directory_time_warning` and keeps the verified files.
 A standalone file is published privately on POSIX.
 
 Quote paths containing spaces. Prefix a local name that starts with a dash with `./`. Encode a newline in an SSH URL as `%0A`.
