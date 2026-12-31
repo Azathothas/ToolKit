@@ -1847,7 +1847,7 @@ Gateways using this version share the setting across restarts and graceful hando
 
 Earlier versions can close new Dot conversations through their ordinary zero limit.
 A temporary pause preserves any older cap that must outlast it. Use updated gateways for full pause enforcement.
-Direct MCP connections and separately signed-in apps use their own settings.
+The pause leaves direct MCP connections and apps with separate sign-ins unchanged.
 
 A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
 Other requests receive the same 429.

@@ -1,110 +1,67 @@
 # dot-bridge 0.2.3
 
-## Windows installation and updates
+Apps connect faster, especially when they reconnect.
+You can pause new gateway conversations on one account while its running answers finish.
+Before a lease ends, you can see how much unsaved work the last scan found.
 
-- The 0.2.2 updater needs Git, so install Git first or extract the verified 0.2.3 ZIP and run its installer.
-- From the extracted root, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.
-- The new installer and updater download a ZIP pinned to the release commit without using Git.
-- If a launcher is busy, updates and rollbacks can proceed while Windows waits for the listed programs to close.
-- Explicit uninstall removes idle versions immediately and checks for busy versions before detaching the profile.
+## Faster
 
-# dot-bridge 0.2.2
+These are the middle values from nine alternating pairs of Linux runs.
 
-## Machines
+| Operation | 0.2.2 | 0.2.3 |
+| --- | ---: | ---: |
+| First app connection | 258 ms | 172 ms |
+| Repeat app connection | 251 ms | 48 ms |
+| Memory while a repeat connection waits | 49.8 MiB | 19.3 MiB |
+| Gateway answers per second with eight requests at once | 43 | 244 |
+| Save work | 161 ms | 89 ms |
+| Copy 10,000 files | 12.7 s | 6.1 s |
+| List 20 machines | 11.6 ms | 8.5 ms |
 
-- A damaged neighbouring lease no longer blocks operations that address one valid lease.
-- `compute up --count` now measures the network of each machine for about 80 seconds before it chooses, so a start takes that much longer.
-- `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers for about 80 seconds and the download speed, and `--probe-url` and `--download-url` choose the addresses.
-- `dot_bridge compute ssh LEASE --ssh-backend podssh -- id` requests a shared login for one command.
-- Under `[dot_bridge.compute]`, `ssh_backend = "podssh"` selects it for CLI and MCP commands and `podssh_reuse = false` requests fresh logins.
-- If the pinned client is unavailable before dispatch, the bridge names the reason and uses OpenSSH.
-- If a command may have run, the bridge asks you to check its result before repeating it.
-- A lease with a slow processor or a flaky network is marked unfit in `dot_bridge compute top`, and `dot_bridge events --until machine.unfit` waits for such a notice.
-- Measurements compare up to 216 HTTPS answers per machine with peers on the same account, including fast proxy refusals.
-- The lease timer sends up to 60 small HTTPS requests every four minutes from each lease, and `dot_bridge compute status LEASE --json` counts them.
-- The timer needs three leases or more to name a flaky machine soon, and a fault of ten minutes can stay unseen.
-- An unfit notice names the cause, and `machine.fit` tells when the machine is good again.
-- The notice also names the commands that move your work to another machine by hand, and nothing moves by itself.
-- `dot_bridge compute quiet LEASE --until TIME` now waits until the background requests of that lease have ended.
-- `dot_bridge compute up work --count 3` fills the count when every candidate fails on the same address, and it names that address.
-- Addresses from `--probe-url` and `--download-url` stay out of reports, events and logs, but the private lease records keep them.
-- `dot_bridge compute up work --count 3` gives you fit machines first and names the reason when it leaves a spare out.
-- `dot_bridge compute down dev` and `dot_bridge env stop --worker HANDLE` keep the lease while a copy, an upload or a command of your profile still uses it.
-- The answer `lease_writer_active` repeats your options in its next command, so run that command after the transfer has ended.
-- A lease near its end is renewed even while the disk of your PC is full, and commands warn you to free space.
-- The 0.2.0 and 0.2.1 timers read the same requested deadline as this version on running leases written by it.
-- An older journal that is already full at handover can still leave a second timer unaware of an emergency renewal.
-- A second `env stop` leaves a lease running while the first stop waits for the service to confirm the lease.
-- An idle SSH connection can stay open during retirement, and `--yes` can end an active SSH command after the final copy.
-- Linux recovers a lease lock left without permissions if its creator died before setting its mode.
-- Setup checks the identity of its job history before repeating a request after a lost reply.
-- A job start with a lost reply keeps the lease open until the machine accounts for it or you cancel it with `compute down LEASE --yes`.
-- A job started after a save requires a fresh save before retirement.
-- A wrong clock on your PC no longer makes the lease timer miss a renewal.
-- A quiet window corrects its guest deadline if the first service clock sample arrives during the drain.
-- `dot_bridge env docker start --worker HANDLE` starts a second Docker daemon with overlay storage where rootless Docker is installed, which today's managed container lacks.
-- For large builds, lease a guest with `dot_bridge compute up NAME`, because its own Docker daemon shares image layers.
-- Interrupting a daemon start before readiness stops the daemon created by that attempt.
-- `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` passes the password through the guest environment and a pipe to Docker.
-- `dot_bridge usage --managed --since 7d` lists the hours of the standalone leases that this profile recorded.
-- `dot_bridge usage --managed` shows the last recorded capacity refusal even after later activity fills the audit tail.
+## New
 
-## Workers on machines
+- Replace a slow or unreliable machine with `dot_bridge compute replace NAME --yes`. It starts four machines, keeps the best one, copies `/workspace`, compares every file and moves the name. The previous machine stays as `NAME-old` until you end it. The same command goes on after an interruption. Preview it with `--dry-run`.
+- A fleet checks hosts before starting guests and running setup on the selected machines.
+- Run `dot_bridge compute up NAME --setup FILE --setup-timeout 10m` to limit setup to ten minutes. Without a timeout, setup has no deadline.
+- In MCP, `compute_up` accepts `setup` and `setup_timeout` for a script under the server's file root.
+- Lease expiry warnings show unsaved bytes and files, when they were counted and whether the scan finished. Later writes can be missing. Save with `dot_bridge compute save NAME`.
+- Write SSH entries for running leases with `dot_bridge compute ssh-config --all-profiles --output FILE`. Run it again after leases change.
+- Directory copies keep internal links, empty directories and sparse files where supported. A copy tells you how many entries it skipped and names up to three. Use `--json` for the full lists, including symbolic links Windows lacked permission to create.
+- Preview a pause with `dot_bridge gateway share pause --account PROFILE --dry-run`. Run `dot_bridge gateway share pause --account PROFILE` to pause both credit types.
+- Choose one with `--credits dot` or `--credits codex`. Pausing the last available account in a saved pool requires `--allow-last`.
+- Reopen both credit types with `dot_bridge gateway share resume --account PROFILE`. Direct MCP connections and separately signed-in apps use their own settings.
+- For a named Codex model in a pool, repeat `--dot-model-member MODEL=PROFILE` for each member that should use Dot credits.
+- While requests wait, `dot_bridge status --json` shows their count and the earliest known retry time.
+- Find a recorded refusal with `dot_bridge recovery status --json`. Preview removal with `dot_bridge recovery clear REF` and clear it with `dot_bridge recovery clear REF --apply`.
+- The gateway remembers earlier work it can confirm is running. To interrupt it, use the stop preview in the warning and check the profile before adding `--yes`.
 
-- A slow refusal body no longer holds back the gateway status indefinitely.
-- A worker whose lead died ends after one hour without a sign of that lead, and its status shows the deadline.
-- A worker and its lead see the UTC reset and remaining duration separately from any earlier recheck.
-- A worker on a machine names the Dot limit and its reset time also when its client leaves before it read the whole answer.
-- Two `dot_bridge machine wait` calls at once on a lead machine no longer report the same end twice.
+## Repaired
 
-## Gateway and models
+- The download check samples a pinned Python package, even when a saved lease or `--download-url` names the former default.
+- With podnet v0.4.0-beta.32, a new group login can try a second route if the relay gives no answer. Group transfers can switch routes while copying.
+- The bridge now uses podssh v1.1.0-beta.5. A failed SSH connection leaves no SSH process behind.
+- When a group drops a member, its sessions close once peers receive the change. Detached jobs keep running.
+- The bridge skips the unsaved-work scan when the service confirms a machine is gone.
+- The bridge backs off after repeated failures to reach a registered machine. If several leases lose contact, their reports can give the same retry time. Run `dot_bridge machine check HOST` to retry a registered machine's connection now.
+- In MCP, `compute_down` refuses `skip_copy` when work is unsaved or unknown, even with `yes`.
+- After interrupted setup, the retry command keeps your selected profile. When scp uses the bridge's SSH proxy, it points you to `dot_bridge compute copy --help`.
+- A disconnected quota check can return local figures. Check `codex_error` before treating them as live usage.
+- An MCP server using standard input and output reports why it closed on standard error. On Windows, background programs open no console window.
 
-- `dot_bridge usage --by client --since 24h` adds hourly request, refusal and measured token counts from the gateway access log.
-- Streaming machine requests wait in order for their client's conversation share, and `X-Dot-Bridge-Limit-Wait: 0` requests an immediate answer.
-- After a limit on all pool accounts, waiting conversations spread over the accounts by window end and expected use.
-- Such a conversation can move to another account after a finished turn, if that saves more than sending its history again.
-- `dot_bridge gateway status` shows the latest of these placements with its reason as `last_placement`.
-- A gateway started with `serve --pool-profiles` can restart gracefully while its open requests finish.
-- A gateway reads only new usage records after a worker turn, so a long history no longer costs gigabytes of memory.
-- Simultaneous gateway identity checks briefly wait for their turn, and a single busy reply can be retried.
-- A pooled conversation can continue when its client disconnects and the gateway encounters a local error before delivering the answer.
-- If 0.2.1 keeps saying the prior request owns the conversation, restart the gateway and repeat the original request with the same turn ID.
-- A conversation still waiting for its owner after 15 minutes returns a final refusal with the replay command to check the turn.
-- A repeated request whose turn still runs is told since when it runs and when to ask again.
-- If lost work in a worker environment still runs after 15 minutes, one refusal warns you, then a new worker takes the next message.
-- Messages requests accept family names such as `claude-sonnet` or `claude-haiku` without setup, and the answer names the model that worked.
-- Set `{"builtin": false}` in `model-aliases.json` to turn these family names off.
-- When the gateway profile has no model list, Messages resolves built-in family names from the pool members' live offers.
-- A pool accepts a tool result that names only `previous_response_id` for a week, also after a restart.
-- A tool result is no longer lost when the disk is full at the moment of a timeout during a graceful restart.
+## What changes on update
 
-## Files and messages
+- Preview with `dot_bridge update --dry-run`, then run `dot_bridge update`.
+- On Windows, the 0.2.2 updater needs Git. To upgrade without Git, extract the verified 0.2.3 ZIP. From its root, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.
+- The 0.2.3 Windows installer and updater use a verified release ZIP without Git. The installer adds the command directory to your user PATH. Open a new terminal to use it. Uninstall removes the PATH entry it added.
+- New Windows installations use a shorter path. The installer can reuse a verified wheel when it already has one.
+- Windows can update while Claude or Codex is open. Restart clients to load the new version. If a launcher is still in use, close the listed programs and rerun the update.
+- The guest router grew from 57 MB to 64 MB. Check your guest configuration with `dot_bridge configuration verify --compute-configuration "dot-bridge compute" --json` and follow its update instructions.
+- An interrupted optional Codex download exits with code 15 and sets the JSON `status` to `codex_download_failed`. When the connection returns, run `dot_bridge post-install`.
+- Before rolling back, run `dot_bridge update --to dot-bridge-v0.2.2 --dry-run --json` and inspect `guest_kits`. Scripts need `--yes` to accept a guest downgrade warning.
+- Verify the installer's SHA-256 against an independently trusted copy before running it.
+<!-- Release editor: insert the installer checksums and installation links here. -->
 
-- On Linux, new state folders and locks of a profile are private to you, and `dot_bridge doctor` lists the `chmod` command for older ones.
-- Two installs that reach one settings file through links no longer overwrite each other.
-- Error messages hide a whole bearer token and the home folder of a leased machine, and ordinary sentences about bearer tokens stay readable.
-- `dot_bridge compute job log dev check --since-last` no longer skips output after a write that a full disk cut short.
+## Known limits
 
-## Upgrade
-
-- Preview with `dot_bridge update --dry-run` and then run `dot_bridge update`.
-- Exit code 13 from an installer or `dot_bridge update` means that the release is installed and a check still has something to say.
-- `dot_bridge update` also replaces an older first installation, so a scheduled check starts the selected release and no older one.
-- A second `dot_bridge update` right after the first waits on Linux, and on Windows it tells you to repeat it in a minute.
-- `dot_bridge update --dry-run` names each gateway that will restart, and `--keep-gateways` leaves them running.
-- On Windows remove the tool with `install.ps1 -Uninstall`, because uv does not know it any more 24 hours after an update.
-- `install.sh` waits for a running update and ends with exit code 14 if that takes too long.
-- Stop an older gateway before this one uses the same profile, because the old one can remove a newer conversation record.
-- Let copies and commands that an older version started finish before you end their lease, because only this version sees its own.
-- An older lease timer can repeat or miss a renewal that this version began, so update every installation that shares a profile.
-- Roll back with `dot_bridge update --to dot-bridge-v0.2.1`.
-- After that, a gateway that you start by hand needs `--allow-older-release` once.
-
-## Updates
-
-- `dot_bridge doctor` identifies first installations whose scheduled checks can start an older gateway.
-- `dot_bridge update --dry-run` previews client repairs with the target release and describes automatic gateway restarts.
-- `dot_bridge update --keep-gateways` leaves gateways running and lists profiles using an earlier version.
-- Updating replaces an older first installation while open programs keep running, and a held Windows launcher is replaced automatically after release.
-- Existing scheduled gateway checks use the selected release while the first installation is being replaced.
-- `dot_bridge gateway autostart enable` checks whether Task Scheduler enabled the task and reports when it remains disabled.
+- `compute clone` is in the program but closed. To get a second machine with the same work, start one and copy the files by hand.
+- `compute replace` takes no running programs, no memory and no open sessions along. Containers, installed packages and the home folder stay on the previous machine, which goes on until you end it.

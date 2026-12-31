@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Check the notes of the next release: every command parses, and each entry is one short sentence."""
+"""Check the notes of the next release: every command parses, and each sentence is short."""
 
 import re
 import shlex
@@ -18,19 +18,46 @@ def test_release_note_commands_parse():
         doc_spec.parse(parser, shlex.split(command))
 
 
-def test_each_note_is_one_sentence():
+def test_release_sections_and_replacement():
+    assert NOTES.startswith("# dot-bridge 0.2.3\n")
+    assert re.findall(r"^## (.+)$", NOTES, re.M) == [
+        "Faster",
+        "New",
+        "Repaired",
+        "What changes on update",
+        "Known limits",
+    ]
+    assert (
+        NOTES.split("## New\n")[1]
+        .strip()
+        .splitlines()[0]
+        .startswith("- Replace a slow or unreliable machine with `dot_bridge compute replace NAME --yes`")
+    )
+    assert "`compute clone` is in the program but closed" in NOTES
+
+
+def test_each_note_uses_short_sentences():
     entries = [line[2:] for line in NOTES.splitlines() if line.startswith("- ")]
     assert entries
     for entry in entries:
-        assert len(re.split(r"(?<=[.!?])\s+", entry)) == 1, entry
-        assert len(re.sub(r"`[^`]*`", "X", entry).split()) <= 25, entry
+        assert entry.endswith((".", "!", "?")), entry
+        for sentence in re.split(r"(?<=[.!?])\s+", re.sub(r"`[^`]*`", "X", entry)):
+            assert len(sentence.split()) <= 25, sentence
 
 
 def test_the_notes_name_what_the_guides_name():
     root = Path(__file__).resolve().parents[3]
     guides = [root / "scripts/dot_bridge/README.md", *sorted((root / "skills").glob("dot-bridge*/SKILL.md"))]
     text = "\n".join(path.read_text(encoding="utf8") for path in guides)
-    for term in ("--probe-url", "--download-url", "machine.unfit", "lease_writer_active", '{"builtin": false}'):
+    for term in (
+        "--setup-timeout",
+        "--download-url",
+        "--allow-last",
+        "--dot-model-member",
+        "skip_copy",
+        "setup_timeout",
+        "compute replace",
+    ):
         assert term in NOTES and term in text, term
 
 
