@@ -86,7 +86,13 @@ def is_selected() -> bool:
         public = installed_command()
         own = Path(sysconfig.get_path("scripts")) / public.name
         # uv links on POSIX and copies on Windows, where the file names the Python of its installation.
-        return Path(sys.prefix) == root and (public.samefile(own) or filecmp.cmp(public, own, shallow=False))
+        if Path(sys.prefix) != root:
+            return False
+        if public.samefile(own) or filecmp.cmp(public, own, shallow=False):
+            return True
+        from .upgrade_install import pending_launcher
+
+        return os.name == "nt" and not public.is_symlink() and pending_launcher(root, public, own)
     except (OSError, ValueError, KeyError):
         return True  # An update that is under way, or no installation of uv.
 

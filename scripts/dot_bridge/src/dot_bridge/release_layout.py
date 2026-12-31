@@ -143,9 +143,11 @@ def newest_build(prefix):
     """The tool folder that the Windows installer selected last, for a program that still runs from `prefix`."""
     import json
 
-    from .upgrade_install import EARLIER, current
+    from .upgrade_install import EARLIER, current, publishing_build
 
     prefix = Path(prefix)
+    if pending := publishing_build(prefix):
+        return pending
     anchors = [prefix]
     if len(prefix.parents) > 2 and GENERATION.fullmatch(prefix.parts[-3]):
         name = prefix.parts[-3].removeprefix(EARLIER)
@@ -161,6 +163,8 @@ def newest_build(prefix):
                 continue
     for anchor in anchors:
         try:
+            if anchor != prefix and (pending := publishing_build(anchor)):
+                return pending
             name, folder = current(anchor)
         except (OSError, ValueError):
             continue

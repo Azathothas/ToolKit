@@ -47,6 +47,7 @@ from .upgrade_install import (
     process_users,
     remove_environment,
     remove_tree,
+    replacement_stage,
     retirement_due,
     store,
 )
@@ -795,7 +796,11 @@ def replace_first(root, launcher, uv, tag, source=None):
             tools = Path(subprocess.check_output([uv, "tool", "dir"], text=True, **BACKGROUND).strip())
             anchor = tools.resolve() / "dot-bridge"
         data = bridge_env.get("LOCALAPPDATA")
-        if not data or anchor.name != "dot-bridge" or upgrade_install.current(anchor)[1] != root:
+        if (
+            not data
+            or anchor.name != "dot-bridge"
+            or (upgrade_install.publishing_build(anchor) or upgrade_install.current(anchor)[1]) != root
+        ):
             raise ValueError("The selected tool directory does not identify the first installation.")
         with redirect_stdout(sys.stderr):
             upgrade_install.main(
@@ -943,13 +948,6 @@ def released_update_probe(root):
     # Released updaters parse the version on stdout and leave stderr visible to the caller.
     print(result["message"], file=sys.stderr)
     return result
-
-
-def replacement_stage(root):
-    from .release_layout import GENERATION
-
-    generated = len(root.parents) > 2 and GENERATION.fullmatch(root.parts[-3])
-    return store(root.parents[2] / "dot-bridge" if generated else root) / ".dot-bridge-rollback"
 
 
 def publication_under_way(root):
@@ -1239,7 +1237,11 @@ def settled_root(retry):
     before = install_root()  # The selection moves on before the helper has ended.
     if not replacement_runs(before):
         return before
-    if os.name == "nt":  # The helper has to replace the very launcher that started this command.
+    if os.name == "nt":
+        from .upgrade_install import publishing_build
+
+        if verified := publishing_build(before):
+            return verified  # The bootstrap plan now owns publication, even if the first helper has not exited.
         raise ValueError(still_replacing(retry))
     print(
         f"Waiting up to {REPLACEMENT_WAIT_S} s for the previous update, which still replaces the first installation.",

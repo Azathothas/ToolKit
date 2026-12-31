@@ -490,6 +490,16 @@ function Get-BridgeStore {
     return $toolDir
 }
 function Get-BridgeRoot {
+    if ($script:AllowPending) {
+        $stage = Join-Path (Get-BridgeStore) '.dot-bridge-rollback'
+        if ([IO.File]::Exists((Join-Path $stage 'publishing'))) {
+            try { $plan = [IO.File]::ReadAllText((Join-Path $stage 'plan.json')) | ConvertFrom-Json }
+            catch [IO.FileNotFoundException] { $plan = $null }
+            if ($plan.finish -and $plan.new -cmatch '^[0-9a-f]{16}([0-9a-f]{16})?$') {
+                return Join-Path (Get-BridgeStore) "$($plan.new)/tools/dot-bridge"
+            }
+        }
+    }
     $pointer = Join-Path $toolDir '.dot-bridge-active'
     if (Test-Path -LiteralPath $pointer) {
         # After uv tool install --force the public command starts uv's own folder, whatever the pointer still says.
@@ -525,6 +535,9 @@ function Assert-BridgeTool {
     }
     $python = Join-Path $root 'Scripts/python.exe'
     $check = 'import sys; from dot_bridge.distribution import verify_tool; print(verify_tool(*sys.argv[1:]))'
+    if ($script:AllowPending -and (Test-Path -LiteralPath (Join-Path (Get-BridgeStore) '.dot-bridge-rollback/publishing'))) {
+        $check = $check.Replace('verify_tool(*sys.argv[1:])', 'verify_tool(*sys.argv[1:], allow_pending=True)')
+    }
     $current = & $python -IB -c $check $root $bin
     if ($LASTEXITCODE -ne 0 -or !$current -or ($script:Receipt -and $script:Receipt -cne $current)) {
         Write-Output 'Cannot verify the selected uv tool or its receipt changed.'
@@ -1289,15 +1302,20 @@ def holders(target):
 class PublicationDeferred(OSError):
     def __init__(self, blocked, *, automatic=False, refresh_from=None):
         self.blocked = blocked
+        self.selected = False
         names = owner_names({pid for pids in blocked.values() for pid in pids})
         if not names and refresh_from is not None:
             # A pending record can outlive the processes that first held the launchers.
             names = owner_names({pid for name in blocked if name in NAMES for pid in holders(refresh_from / name)})
         windows = ", ".join(sorted(blocked)) or "dot_bridge"
-        self.message = f"Close the windows running {windows}"
+        self.message = f"Waiting to replace {windows}" if automatic else f"Close the windows running {windows}"
         if names:
             self.message += f" in {', '.join(names)}"
-        self.message += ". Publication will resume automatically." if automatic else f". Then {RETRY_MESSAGE}."
+        self.message += (
+            ". Updates can continue. Publication will resume automatically."
+            if automatic
+            else f". Then {RETRY_MESSAGE}."
+        )
         self.record = json.dumps(dict(status="publication_deferred", message=self.message, blocked=blocked))
         super().__init__(json.dumps(dict(status="publication_deferred", message=self.message, blocked=sorted(blocked))))
 
@@ -1359,29 +1377,35 @@ def publication_guard(anchor, bins):
         preview = help_requested or "--dry-run" in args
         updating = args[:1] == ["update"] and exe != "cg_profile.exe"
         plan = {}
+        mixed = False
+        deferred = False
         try:
-            plan = json.loads((stage / "plan.json").read_bytes())
-            pending = (stage / "pending.json").exists()
             if not preview:
                 try:
                     with install_lock(anchor):
                         recover(anchor, bins, immediate=True)
                 except PublicationDeferred:
-                    if plan.get("finish"):
-                        start_publication_retry(anchor, bins, plan["new"])
+                    deferred = True
                 except OSError:
                     pass
-            aside = aside_dir(bins, plan["new"])
-            changed = []
-            for name in NAMES:
-                target, backup = bins / name, aside / name
-                replaced = backup.exists() and (not target.exists() or not target.samefile(backup))
-                added = (aside / ("absent-" + name)).exists() and target.exists()
-                if replaced or added:
-                    changed.append(name)
-            mixed = bool(changed) and (len(changed) < len(NAMES) or current(anchor)[0] != plan["new"])
+            # Recovery may have finished or superseded the plan seen when the .pth hook fired.
+            plan = json.loads((stage / "plan.json").read_bytes())
+            pending = (stage / "pending.json").exists()
+            if plan.get("finish"):
+                if deferred:
+                    start_publication_retry(anchor, bins, plan["new"])
+            else:
+                aside = aside_dir(bins, plan["new"])
+                changed = []
+                for name in NAMES:
+                    target, backup = bins / name, aside / name
+                    replaced = backup.exists() and (not target.exists() or not target.samefile(backup))
+                    added = (aside / ("absent-" + name)).exists() and target.exists()
+                    if replaced or added:
+                        changed.append(name)
+                mixed = bool(changed) and (len(changed) < len(NAMES) or current(anchor)[0] != plan["new"])
         except FileNotFoundError:
-            mixed = pending = False
+            pending = False
         message = "Launcher replacement is in progress." if plan.get("finish") else RETRY_MESSAGE
         if pending and not help_requested and (not plan.get("finish") or updating or args[:1] == ["version"]):
             try:
@@ -1391,8 +1415,7 @@ def publication_guard(anchor, bins):
                 ).message
             except FileNotFoundError:
                 pass
-        selected = current(anchor)[1]
-        if stage.is_dir() and plan.get("finish") and (stage / "publishing").exists():
+        if plan.get("finish") and (stage / "publishing").exists():
             # Every public name uses the same verified candidate while any images are held.
             selected = generation(anchor, plan["new"]) / "tools/dot-bridge"
             command = [selected / "Scripts" / exe, *args]
@@ -1412,7 +1435,7 @@ def publication_guard(anchor, bins):
             if updating and pending and not help_requested:
                 print(message, file=sys.stderr)
             return subprocess.call(command)
-        command = [selected / "Scripts" / exe, *args]
+        command = [current(anchor)[1] / "Scripts" / exe, *args]
         if plan.get("finish") or help_requested:
             return subprocess.call(command)  # Recovery finished while this public launcher was starting.
         if pending or mixed:
@@ -1467,11 +1490,41 @@ def install_guard(prefix, anchor, bins):
     atomic_text(site / "_dot_bridge_publication.pth", hook)
 
 
+def replacement_stage(prefix):
+    if len(prefix.parents) > 2 and prefix.parent.name == "tools":
+        directory = prefix.parents[1]
+        if GENERATION_ID.fullmatch(directory.name):
+            return directory.parent / ".dot-bridge-rollback"
+        if directory.name.startswith(EARLIER) and GENERATION_ID.fullmatch(directory.name[len(EARLIER) :]):
+            prefix = directory.parent / "dot-bridge"
+    return store(prefix) / ".dot-bridge-rollback"
+
+
+def publishing_build(prefix):
+    stage = replacement_stage(prefix)
+    if not (stage / "publishing").is_file():
+        return None
+    try:
+        plan = json.loads((stage / "plan.json").read_bytes())
+        root = Path(json.loads((stage / "owner.json").read_bytes())[0])
+    except FileNotFoundError:
+        return None  # Completion moved the transaction into retirement.
+    if plan.get("finish") and store(root) == stage.parent:
+        target = generation(root, plan["new"]) / "tools/dot-bridge"
+        if prefix in (root, target):
+            return target
+        for name in [plan["old"], *plan.get("superseded", ())]:
+            participant = generation(root, name) / "tools/dot-bridge" if name else root
+            if prefix == participant:
+                return target
+    return None
+
+
 def pending_launcher(prefix, target, local):
     """Only a public hard link saved by this candidate's unfinished publication may still be old."""
     if len(prefix.parents) < 3 or prefix.parent.name != "tools":
         return False
-    stage = prefix.parents[2] / ".dot-bridge-rollback"
+    stage = replacement_stage(prefix)
     if not (stage / "publishing").is_file():
         return False
     root, bins = map(Path, json.loads((stage / "owner.json").read_bytes()))
@@ -1482,8 +1535,33 @@ def pending_launcher(prefix, target, local):
     aside = aside_dir(bins, name)
     staged = aside / ("new-" + target.name)
     return (
-        target.samefile(aside / target.name) and not staged.is_symlink() and filecmp.cmp(staged, local, shallow=False)
+        (aside / target.name).is_file()
+        and target.samefile(aside / target.name)
+        and not staged.is_symlink()
+        and filecmp.cmp(staged, local, shallow=False)
     )
+
+
+def verify_pending_install(root, bins, stage):
+    # The published 0.2.2 verifier only accepts a uniform bin directory. Check each alias
+    # against its own receipt, including the saved hard link for a still-running image.
+    check_stage(stage, root, bins)
+    plan = json.loads((stage / "plan.json").read_bytes())
+    if not plan.get("finish") or not (stage / "publishing").is_file():
+        raise ValueError("Launcher rollback is incomplete. Run the installer again after the listed programs exit.")
+    prefix = generation(root, plan["new"]) / "tools/dot-bridge"
+    receipt = prefix / "uv-receipt.toml"
+    entries = tomllib.loads(receipt.read_text(encoding="utf-8"))["tool"]["entrypoints"]
+    targets = [Path(entry["install-path"]) for entry in entries]
+    if receipt.is_symlink() or sorted(targets) != sorted(bins / name for name in NAMES):
+        raise ValueError("The candidate receipt changed. Inspect its launcher paths before retrying.")
+    for target in targets:
+        local = prefix / "Scripts" / target.name
+        if target.is_symlink() or not (
+            filecmp.cmp(target, local, shallow=False) or pending_launcher(prefix, target, local)
+        ):
+            raise ValueError(f"Public launcher {target} changed. Inspect it before retrying the update.")
+    return prefix
 
 
 def finish_publication(root, bins, stage, plan):
@@ -1521,6 +1599,20 @@ def finish_publication(root, bins, stage, plan):
     (stage / "committed").touch()
 
 
+def resolve_preparation(root, bins, stage, selected):
+    # This receipt is durable before uv starts. An unselected candidate follows ordinary retirement.
+    draft = stage / "preparing"
+    if not draft.exists() or not check_stage(draft, root, bins):
+        return
+    if (draft / "plan.json").exists():
+        name = json.loads((draft / "plan.json").read_bytes())["new"]
+        generation(root, name)
+        if selected != name:
+            rename(draft, store(root) / (".dot-bridge-retire-" + name))
+            return
+    discard(draft)
+
+
 def recover(root, bins, immediate=False):
     stage = store(root) / ".dot-bridge-rollback"
     if not stage.exists() or not (stage / "plan.json").exists():
@@ -1533,7 +1625,13 @@ def recover(root, bins, immediate=False):
         generation(root, plan["old"])
     aside = aside_dir(bins, plan["new"])
     if plan.get("finish") and (stage / "publishing").exists():
+        resolve_preparation(root, bins, stage, plan["new"])
         finish_publication(root, bins, stage, plan)
+        for ancestor in plan.get("superseded", []):
+            generation(root, ancestor)
+            receipt = stage / (".dot-bridge-retire-" + ancestor)
+            if receipt.exists():
+                rename(receipt, stage.parent / receipt.name)
     elif current(root)[0] == plan["new"]:
         (stage / "committed").touch()
     else:
@@ -1568,10 +1666,25 @@ def recover(root, bins, immediate=False):
     rename(stage, stage.with_name(".dot-bridge-retire-" + plan["new"]))
 
 
-def replace(root, bins, install, verify, *, finish=False):
-    recover(root, bins)
+def replace(root, bins, install, verify, *, finish=False, adopt_uv=False, expected=None):
+    stage = store(root) / ".dot-bridge-rollback"
+    prior = None
+    try:
+        recover(root, bins)
+    except PublicationDeferred:
+        prior = json.loads((stage / "plan.json").read_bytes())
+        if not finish or not prior.get("finish") or not (stage / "publishing").is_file():
+            raise
+    if prior:
+        old = prior["new"]
+        active = verify_pending_install(root, bins, stage)
+    else:
+        if adopt_uv:
+            adopt(root, bins)
+        old, active = current(root)
+    if expected is not None and active != expected:
+        raise ValueError("The first installation changed during the update.")
     retire(root, bins)
-    old, active = current(root)
     if active.absolute() != active.resolve():
         raise ValueError(f"Refusing linked tool environment {active}")
     receipt = tomllib.loads((active / "uv-receipt.toml").read_text(encoding="utf-8"))
@@ -1594,11 +1707,13 @@ def replace(root, bins, install, verify, *, finish=False):
     aside = aside_dir(bins, name)
     if os.name == "nt":
         check_windows_target(candidate)
-    stage = store(root) / ".dot-bridge-rollback"
-    stage.mkdir()
-    atomic_text(stage / "owner.json", json.dumps([str(root), str(bins)]))
+    draft = stage / "preparing" if prior else stage
+    draft.mkdir()
+    atomic_text(draft / "owner.json", json.dumps([str(root), str(bins)]))
+    switching = False
     try:
-        atomic_text(stage / "plan.json", json.dumps({"old": old, "new": name, **({"finish": True} if finish else {})}))
+        plan = {"old": old, "new": name, **({"finish": True} if finish else {})}
+        atomic_text(draft / "plan.json", json.dumps(plan))
         folder.mkdir()
         install(candidate, private_bin)
         verify(candidate, private_bin)
@@ -1612,7 +1727,23 @@ def replace(root, bins, install, verify, *, finish=False):
             else:
                 (aside / ("absent-" + entry)).touch()
             shutil.copy2(private_bin / entry, aside / ("new-" + entry))
-        (stage / "publishing").touch()
+        if prior:
+            # The old guard reads plan.json on every public launch. Switch it only after every
+            # alias, including images belonging to older generations, can dispatch the verified candidate.
+            ancestors = [*prior.get("superseded", []), old]
+            for previous in [prior["old"], *ancestors]:
+                prefix = generation(root, previous) / "tools/dot-bridge" if previous else root
+                install_guard(prefix, root, bins)
+            history = stage / (".dot-bridge-retire-" + old)
+            history.mkdir(exist_ok=True)
+            atomic_text(history / "owner.json", json.dumps([str(root), str(bins)]))
+            atomic_text(history / "plan.json", json.dumps({"old": prior["old"], "new": old}))
+            (history / "committed").touch()
+            atomic_text(history / "inactive-since", str(time.time()))
+            atomic_text(stage / "plan.json", json.dumps(dict(plan, superseded=ancestors)))
+        else:
+            (stage / "publishing").touch()
+        switching = True
         if finish:
             return  # The finally block publishes this generation and records any outstanding launchers.
         for entry in sorted(NAMES):
@@ -1626,10 +1757,13 @@ def replace(root, bins, install, verify, *, finish=False):
     finally:
         try:
             recover(root, bins)
-        except PublicationDeferred:
+        except PublicationDeferred as exc:
+            if switching and finish:
+                exc.selected = True
             if finish:
-                start_publication_retry(root, bins, name)
-            raise
+                start_publication_retry(root, bins, name if switching or not prior else old)
+            if not prior or switching:
+                raise
 
 
 def install_candidate(uv, source, candidate, private_bin, *, environment=None):
@@ -1748,13 +1882,20 @@ def main(uv, tools, bin_dir, source, data, revision=None, *, expected=None, envi
         return
     with install_lock(root):
         if source != "--orphans":
-            open_store(root, bins, data, installing=source not in ("--recover", "--uninstall"))
+            open_store(root, bins, data, installing=source not in ("--recover", "--recover-update", "--uninstall"))
         retire_orphans(root, bins, data)
         if source == "--orphans":
             return
-        recover(root, bins)
-        adopt(root, bins)
-        if source in ("--recover", "--uninstall"):
+        if source in ("--recover", "--recover-update", "--uninstall"):
+            try:
+                recover(root, bins)
+            except PublicationDeferred:
+                if source != "--recover-update":
+                    raise
+                verify_pending_install(root, bins, store(root) / ".dot-bridge-rollback")
+                print("verified_pending")
+                return
+            adopt(root, bins)
             for reason, users, file in retire(root, bins, uninstall=source == "--uninstall"):
                 found = ", ".join(owner_names(users or (holders(file) if file else [])))
                 print(reason + (f" Close {found}." if found else ""))
@@ -1771,12 +1912,10 @@ def main(uv, tools, bin_dir, source, data, revision=None, *, expected=None, envi
             for prefix in (current(root)[1], candidate):
                 install_guard(prefix, root, bins)
 
-        if expected is not None and current(root)[1] != expected:
-            raise ValueError("The first installation changed during the update.")
         # Published releases and packaged wheels can finish switching held launchers in the background.
         # Keep the rollback behavior for an installation from a development checkout.
         finish = expected is not None or bool(revision) or source.lower().endswith(".whl")
-        replace(root, bins, install, verify, finish=finish)
+        replace(root, bins, install, verify, finish=finish, adopt_uv=True, expected=expected)
         retire(root, bins)
         if any(root.parent.glob(EARLIER + "*")):
             print(
@@ -1791,7 +1930,11 @@ if __name__ == "__main__":
             resume_publication(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
         else:
             main(*sys.argv[1:])
-    except (PublicationDeferred, BlockingIOError, ValueError) as exc:
+    except PublicationDeferred as exc:
+        if not exc.selected:
+            raise SystemExit(str(exc)) from None
+        print(str(exc))
+    except (BlockingIOError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
 '@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource $env:LOCALAPPDATA $Ref
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1823,7 +1966,11 @@ try {
     }
 if (Test-BridgeRollback) {
     if ($DryRun) { Write-Output 'Interrupted update: the next install restores or cleans its rollback directory.'; exit 0 }
-    Invoke-BridgeReplacement '--recover'
+    if (!$Uninstall -and ($Ref -or $Source -like '*.whl')) {
+        $recovery = @(Invoke-BridgeReplacement '--recover-update')
+        $verifiedPending = $recovery -contains 'verified_pending'
+        $recovery | Where-Object { $_ -ne 'verified_pending' } | Write-Output
+    } else { Invoke-BridgeReplacement '--recover' }
 }
 $replaced = $false
 $flags = @()
@@ -1831,7 +1978,7 @@ $flags = @()
 # generation that they started. Nothing can verify that one again, so uv installs anew and the next update retires it.
 $commands = 'dot_bridge.exe', 'dot-bridge.exe', 'cg_profile.exe' | Where-Object { Test-Path -LiteralPath (Join-Path $bin $_) }
 $abandoned = !$Uninstall -and !$commands -and (Test-Path -LiteralPath (Join-Path $toolDir '.dot-bridge-active'))
-if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml'))) {
+if ($verifiedPending -or (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml')))) {
     if ($Uninstall) {
         Assert-BridgeTool
         & $bridge post-install --uninstall --dry-run
@@ -1893,11 +2040,12 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
         if ($Yes) { & $bridge post-install --dry-run --yes } else { & $bridge post-install --dry-run }
         exit $LASTEXITCODE
     }
-    Assert-BridgeTool
+    if (!$verifiedPending) { Assert-BridgeTool }
     Confirm-BridgeAction "Replace the installed dot-bridge tool with ${Source}?"
     $Source = Resolve-BridgeSource
     Invoke-BridgeReplacement $Source
     $script:Receipt = $null
+    $script:AllowPending = $true
     $replaced = $true
 } else {
     if ($Uninstall) {
