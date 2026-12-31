@@ -12,6 +12,7 @@ import re
 import secrets
 import stat
 import struct
+import tempfile
 import threading
 import time
 import zlib
@@ -20,9 +21,9 @@ from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from pathlib import Path
 
 if __package__:
-    from .copy_policy import machine_state, pid_or_port
+    from .copy_policy import STATE_DIRS, machine_state, pid_or_port
 else:
-    from copy_policy import machine_state, pid_or_port
+    from copy_policy import STATE_DIRS, machine_state, pid_or_port
 
 
 PIECE = 1 << 20
@@ -71,11 +72,71 @@ def replacement_archive(path, operation, *, source=False):
     return True
 
 
-def inventory(root, metadata=None, omitted=None, omitted_state=None, *, replacement=None):
+def state_identities(root, skipped):
+    """Index known machine files by identity without opening their contents."""
+    home = Path.home()
+    locations = {root.parent, home, home / ".ssh", home / "relay", Path(tempfile.gettempdir())}
+    protected = set(skipped)
+    for setting, default in (("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude")):
+        protected.add(home / default / ".dot_bridge")
+        if profile := os.environ.get(setting):
+            protected.add(Path(profile) / ".dot_bridge")
+    for setting, default in (
+        ("XDG_CACHE_HOME", ".cache"),
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_STATE_HOME", ".local/state"),
+        ("XDG_DATA_HOME", ".local/share"),
+    ):
+        locations.add(home / default)
+        if custom := os.environ.get(setting):
+            protected.update(Path(custom) / name for name in STATE_DIRS)
+    if os.name == "nt":
+        if program_data := os.environ.get("PROGRAMDATA"):
+            locations.add(Path(program_data) / "ssh")
+    else:
+        locations.update(map(Path, ("/etc/ssh", "/opt", "/workspace", "/workspace/lease/in", "/tmp", "/var/tmp")))
+    identities = set()
+    unreadable = False
+    for folder in locations:
+        try:
+            protected.update(path for path in folder.iterdir() if machine_state(path) or pid_or_port(path.name))
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            unreadable = True
+
+    pending = list(protected)
+    directories = set()
+    while pending:
+        path = pending.pop()
+        try:
+            info = path.lstat()
+            if redirects(info):
+                info = path.stat()
+                # A directory link inside state can refer back to the user's work tree.
+                if path not in protected and stat.S_ISDIR(info.st_mode):
+                    continue
+            key = info.st_dev, info.st_ino
+            if stat.S_ISDIR(info.st_mode) and key not in directories:
+                if path in protected and pid_or_port(path.name) and not machine_state(path):
+                    continue
+                directories.add(key)
+                pending.extend(path.iterdir())
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                identities.add(key)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            unreadable = True
+    return identities, unreadable
+
+
+def inventory(root, metadata=None, omitted=None, omitted_state=None, warnings=None, *, replacement=None):
     rows = []
     metadata = {} if metadata is None else metadata
     omitted = [] if omitted is None else omitted
     omitted_state = [] if omitted_state is None else omitted_state
+    skipped = set()
     inodes = {}
     link_names = {}
     root = root.absolute()
@@ -89,6 +150,7 @@ def inventory(root, metadata=None, omitted=None, omitted_state=None, *, replacem
         if not directory and pid_or_port(path.name):
             if not parts:
                 raise ValueError("Source is a machine PID or port file. Choose a work file.")
+            skipped.add(path)
             omitted_state.append("/".join(parts))
             return
         size = None if directory else info.st_size
@@ -114,8 +176,6 @@ def inventory(root, metadata=None, omitted=None, omitted_state=None, *, replacem
         elif not directory and not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Expected a regular file or directory: {str(path)!r}")
         elif not directory and info.st_nlink > 1:
-            if not parts:
-                raise ValueError("Source has another hard link. Copy the directory containing all its names.")
             aliases = inodes.setdefault((info.st_dev, info.st_ino), [])
             if aliases:
                 details["hardlink"] = aliases[0][0]
@@ -132,13 +192,24 @@ def inventory(root, metadata=None, omitted=None, omitted_state=None, *, replacem
         if directory:
             for child in sorted(path.iterdir()):
                 if machine_state(child):
+                    skipped.add(child)
                     omitted_state.append("/".join([*parts, child.name]))
                 else:
                     visit(child, [*parts, child.name])
 
     visit(root, [])
-    # An unlisted alias could be an excluded host key. Never read its inode.
-    excluded = {index for aliases in inodes.values() if len(aliases) != aliases[0][1] for index, _ in aliases}
+    excluded = set()
+    if inodes:
+        protected, unreadable = state_identities(resolved_root, skipped)
+        for key, aliases in inodes.items():
+            if key in protected or (unreadable and len(aliases) != aliases[0][1]):
+                excluded.update(index for index, _ in aliases)
+        if unreadable and excluded and warnings is not None:
+            warnings["state_unreadable"] = True
+        if 0 in excluded:
+            if unreadable:
+                raise ValueError("Cannot check machine state for this hard link. Restore access and repeat the copy.")
+            raise ValueError("Source is a hard link to machine state. Choose a work file.")
     if excluded:
         hidden = {tuple(rows[index][0]) for index in excluded}
         excluded.update(int(index) for index, detail in metadata.items() if tuple(detail.get("symlink", ())) in hidden)

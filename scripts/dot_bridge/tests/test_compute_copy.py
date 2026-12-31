@@ -1689,3 +1689,58 @@ def test_windows_receives_a_link_without_needing_to_create_one_at_source(tmp_pat
         assert link.samefile(tmp_path / "file") and not report.get("omitted_links")
     else:
         assert not os.path.lexists(link) and report["omitted_links"] == ["link"]
+
+
+def test_copy_file_with_a_cache_link(folders):
+    src, dst = folders
+    package = src / "package"
+    package.write_bytes(b"package")
+    os.link(package, src.parent / "cached")
+    with relay() as (_, grant):
+        run_pair(package, dst, grant)
+    assert (dst / "package").read_bytes() == b"package"
+    assert not package.samefile(dst / "package")
+
+
+def test_copy_external_state_and_package_links(folders):
+    src, dst = folders
+    home = Path.home()
+    key = home / ".ssh/ssh_host_fixture"
+    key.parent.mkdir()
+    key.touch()
+    os.link(key, src / "alias")
+    store = home / "store"
+    store.write_bytes(b"package")
+    for name in ["file", "another"]:
+        os.link(store, src / name)
+    with relay() as (_, grant):
+        result = run_pair(src, dst, grant)
+    assert set(dst.iterdir()) == {dst / "file", dst / "another"}
+    assert (dst / "file").samefile(dst / "another")
+    assert not store.samefile(dst / "file")
+    assert result["omitted_links"] == ["alias"]
+
+
+def test_unreadable_state_only_withholds_unaccounted_links(tmp_path, monkeypatch):
+    from dot_bridge import copy_peer
+
+    src = tmp_path / "work"
+    src.mkdir()
+    state = tmp_path / ".dot_bridge"
+    state.mkdir()
+    (src / "plain").touch()
+    os.link(src / "plain", src / "inside")
+    (src / "alone").touch()
+    os.link(src / "alone", tmp_path / "elsewhere")
+    listdir = Path.iterdir
+
+    def listing(path):
+        if path == state:
+            raise PermissionError
+        return listdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", listing)
+    _, manifest = copy_peer.listed(src)
+    assert manifest["state_unreadable"]
+    assert manifest["omitted_links"] == ["alone"]
+    assert sorted(parts for parts, _ in manifest["entries"]) == [[], ["inside"], ["plain"]]

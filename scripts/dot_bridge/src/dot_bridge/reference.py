@@ -3235,7 +3235,8 @@ the named directory. A tree keeps internal symbolic links, hard links, empty dir
 Copy names links whose targets are missing or outside the tree. Machine-specific bridge state and SSH host keys stay behind.
 The receipt lists excluded files and directories in `omitted_state`, including PID and port files.
 Special files and top-level symbolic links are refused.
-Copy all hard links together in one tree. A single file with other hard links is refused.
+Copy accepts a file with hard links outside the source. Names inside the copied tree remain linked to one another.
+Hard links to known machine state stay behind. If copy cannot check machine state, it omits hard links with unaccounted names and warns you.
 
 Windows can deny permission to create symbolic links. Copy continues and lists those names in both `omitted_links` and `links_requiring_privilege`.
 Enable Developer Mode on the destination and repeat the copy to include them.

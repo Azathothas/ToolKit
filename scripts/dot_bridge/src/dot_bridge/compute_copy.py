@@ -504,6 +504,8 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
         for key in ("omitted_links", "omitted_state"):
             if omitted := ready[0].get("manifest", {}).get(key):
                 last[key] = [said(path) for path in omitted]
+        if ready[0].get("manifest", {}).get("state_unreadable"):
+            last["state_unreadable"] = True
         if denied:
             # Keep destination privilege failures distinct from unresolved source links.
             last["links_requiring_privilege"] = [said(path) for path in denied]
@@ -794,6 +796,8 @@ def told_end(result):
         text += f"\nSparse files stored at full size: {count}. This destination cannot store holes."
     for path in result.get("omitted_state", []):
         text += f"\nMachine state omitted: {path!r}."
+    if result.get("state_unreadable"):
+        text += "\nCould not check all machine state. Unverified hard links were omitted. Restore access and repeat the copy."
     denied = set(result.get("links_requiring_privilege", []))
     for path in result.get("omitted_links", []):
         reason = "Windows denied link creation" if path in denied else "target outside the copied entries"

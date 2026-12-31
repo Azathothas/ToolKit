@@ -199,7 +199,8 @@ def place(cfg):
 
 def listed(root, replacement=None):
     metadata, omitted, state = {}, [], []
-    rows = files.inventory(root, metadata, omitted, state, replacement=replacement)
+    warnings = {}
+    rows = files.inventory(root, metadata, omitted, state, warnings, replacement=replacement)
     return rows, {
         "name": root.resolve().name,
         "source_path": str(root.resolve()),
@@ -207,6 +208,7 @@ def listed(root, replacement=None):
         "metadata": metadata,
         "omitted_links": omitted,
         "omitted_state": state,
+        **warnings,
     }
 
 
