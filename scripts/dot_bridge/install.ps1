@@ -1184,12 +1184,12 @@ def adopt(root, bins):
     pointer.unlink()
 
 
-def owner_names(pids):
+def owner_counts(pids):
     """Identify the application that started a held launcher, without reading window titles or command lines."""
     if not pids:
-        return []
+        return {}
     launchers = NAMES | {name.removesuffix(".exe") for name in NAMES}
-    names = set()
+    names = {}
     try:
         import psutil
     except ImportError:
@@ -1209,23 +1209,23 @@ def owner_names(pids):
                 timeout=8,
             )
             rows = {row["ProcessId"]: row for row in csv.DictReader(listed.stdout.splitlines())}
-            for pid in pids:
+            for pid in set(pids):
                 key = str(pid)
                 seen = set()
                 while key in rows and key not in seen:
                     seen.add(key)
                     name = rows[key]["Name"]
                     if name.lower() not in launchers and not name.lower().startswith("python"):
-                        names.add(name)
+                        names[name] = names.get(name, 0) + 1
                         break
                     key = rows[key]["ParentProcessId"]
         except (OSError, KeyError, subprocess.SubprocessError):
             pass
-        return sorted(names)
+        return dict(sorted(names.items()))
     try:
         own = {proc.pid for proc in [psutil.Process(), *psutil.Process().parents()]}
     except psutil.Error:
-        return []
+        return {}
     for pid in set(pids) - own:
         try:
             process = psutil.Process(pid)
@@ -1234,10 +1234,15 @@ def owner_names(pids):
             while process and (process.name().lower() in launchers or process.name().lower().startswith("python")):
                 process = process.parent()
             if process:
-                names.add(process.name())
+                name = process.name()
+                names[name] = names.get(name, 0) + 1
         except psutil.Error:
             continue
-    return sorted(names)
+    return dict(sorted(names.items()))
+
+
+def owner_names(pids):
+    return list(owner_counts(pids))
 
 
 def holders(target):
@@ -1282,7 +1287,7 @@ def holders(target):
             rm.RmEndSession(session)
     # Include the long-lived uv trampoline itself for each public alias.
     cmd = (
-        "$image = [Console]::ReadLine() | ConvertFrom-Json; Get-CimInstance Win32_Process | "
+        "$image = [Console]::ReadLine() | ConvertFrom-Json; Get-CimInstance Win32_Process -Property ExecutablePath,ProcessId | "
         "Where-Object { $_.ExecutablePath -eq $image } | ForEach-Object { $_.ProcessId }"
     )
     try:
@@ -1407,7 +1412,14 @@ def publication_guard(anchor, bins):
         except FileNotFoundError:
             pending = False
         message = "Launcher replacement is in progress." if plan.get("finish") else RETRY_MESSAGE
-        if pending and not help_requested and (not plan.get("finish") or updating or args[:1] == ["version"]):
+        # The updater reports live owners for previews. Saved process IDs may already belong to other apps.
+        report_preview = updating and preview and plan.get("finish")
+        if (
+            pending
+            and not help_requested
+            and not report_preview
+            and (not plan.get("finish") or updating or args[:1] == ["version"])
+        ):
             try:
                 blocked = json.loads((stage / "pending.json").read_bytes())["blocked"]
                 message = PublicationDeferred(
@@ -1432,7 +1444,7 @@ def publication_guard(anchor, bins):
                         )
                     )
                 return result.returncode
-            if updating and pending and not help_requested:
+            if updating and pending and not help_requested and not report_preview:
                 print(message, file=sys.stderr)
             return subprocess.call(command)
         command = [current(anchor)[1] / "Scripts" / exe, *args]

@@ -99,6 +99,24 @@ def test_retarget_verified_022_transaction(pending, monkeypatch):
     assert not old_prefix.exists()
 
 
+def test_preview_reports_live_holders_and_selection(pending, monkeypatch):
+    from dot_bridge import updater
+    import sys
+
+    root, bins, _, stage, _, _ = pending
+    prefix = bootstrap.generation(root, json.loads((stage / "plan.json").read_bytes())["new"]) / "tools/dot-bridge"
+    monkeypatch.setattr(bootstrap, "holders", lambda target: [21, 22] if target == bins / "dot_bridge.exe" else [])
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    rows = '"ProcessId","ParentProcessId","Name"\n"21","42","dot_bridge.exe"\n"22","42","dot_bridge.exe"\n"42","0","editor.exe"'
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess([], 0, rows))
+    before = {p: p.read_bytes() for p in stage.iterdir() if p.is_file()}
+    report = updater.publication_preview(prefix, bins, "dot-bridge-v0.2.5", install=True)
+    assert report["launchers"] == {"dot_bridge.exe": {"editor.exe": 2}}
+    assert "dot-bridge-v0.2.5" in report["message"] and "editor.exe (2)" in report["message"]
+    assert "install" in report["message"].lower() and "select" in report["message"].lower()
+    assert before == {p: p.read_bytes() for p in before}
+
+
 def test_public_dispatch_reads_selection_after_recovery(pending, monkeypatch):
     import sys
     from dot_bridge import __main__ as entry

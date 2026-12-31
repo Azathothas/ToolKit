@@ -71,6 +71,7 @@ def test_windows_publication_and_retirement():
 
     text = docs.release_install({"bridge.tag": "TAG"})
     assert "publication_deferred" in text and "open programs" in text
+    assert "0.2.2 guard refuses" in text and "install.ps1 -Ref dot-bridge-v0.2.5" in text and "update --dry-run" in text
     assert f"{GRACE_SECONDS // 3600} hours" in text and "uv tool install --force" in text
 
 

@@ -348,7 +348,7 @@ def test_pending_update_runs_verified_generation(layout, monkeypatch, capsys, ar
     monkeypatch.setattr(upgrade_install, "recover", lambda *_, **__: None)
 
     def current_holders(_):
-        assert "--help" not in args
+        assert "--help" not in args and (not finish or "--dry-run" not in args)
         return [22]
 
     monkeypatch.setattr(upgrade_install, "holders", current_holders)
@@ -360,7 +360,8 @@ def test_pending_update_runs_verified_generation(layout, monkeypatch, capsys, ar
     selected = root.parent / name / "tools/dot-bridge" if finish else root
     assert calls == [[selected / "Scripts/dot_bridge.exe", "update", *args]]
     if finish and "--help" not in args:
-        assert "editor.exe" in capsys.readouterr().err
+        # Preview reports the fresh count in the updater's result. The guard must not print a second, stale identity.
+        assert ("editor.exe" in capsys.readouterr().err) == ("--dry-run" not in args)
 
 
 def test_pending_launcher_requires_old_link_and_new_image(layout):

@@ -1277,6 +1277,35 @@ def blocking_owners(root):
         return []
 
 
+def publication_preview(root, bins, tag, *, install):
+    from .upgrade_install import holders, owner_counts
+
+    stage = replacement_stage(root)
+    try:
+        record = json.loads(read_shared_bytes(stage / "pending.json"))
+        plan = json.loads(read_shared_bytes(stage / "plan.json"))
+        if not plan.get("finish") or not (stage / "publishing").is_file():
+            return None
+    except FileNotFoundError:
+        return None  # The helper may have just finished.
+    launchers = {}
+    details = []
+    for name in sorted(NAMES.intersection(record["blocked"])):
+        counts = owner_counts(holders(bins / name))
+        launchers[name] = counts
+        programs = ", ".join(f"{app} ({count})" for app, count in counts.items())
+        details.append(f"{name}: {programs or 'no holder identified'}")
+    action = "install and select" if install else "select"
+    return {
+        "status": "publication_deferred",
+        "launchers": launchers,
+        "message": (
+            f"The update would {action} {tag}. Launcher replacement will finish automatically. "
+            f"Waiting for {'; '.join(details)}."
+        ),
+    }
+
+
 def update_release(args, *, ask=None):
     report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
     keep_gateways = getattr(args, "keep_gateways", False)
@@ -1404,6 +1433,9 @@ def update_release(args, *, ask=None):
             previous_version=active or base_tag,
             mode="dry_run" if args.dry_run else "apply",
         )
+        if args.dry_run and os.name == "nt":
+            if publication := publication_preview(root, launcher.parent, tag, install=needs_install):
+                report["publication"] = publication
         if target and (row := old_base(base_tag, tag)):
             report["old_base"] = row
         if target and needs_first_publication(base_tag, tag):
