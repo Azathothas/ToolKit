@@ -837,15 +837,24 @@ func TestPrefixWriterIsSafeFromTwoStreams(t *testing.T) {
 		lines = append(lines, s)
 	}}
 
+	// The lines are made before the goroutines start, and Write is called directly.
+	// fmt.Fprintf takes its printer from a pool, and the race detector counts that pool
+	// as an order between the two streams. A missing lock then showed only at some paces.
+	var out [2][][]byte
+	for g := range out {
+		for i := 0; i < 200; i++ {
+			out[g] = append(out[g], []byte(fmt.Sprintf("stream%d line%d\n", g, i)))
+		}
+	}
 	var wg sync.WaitGroup
-	for g := 0; g < 2; g++ {
+	for g := range out {
 		wg.Add(1)
-		go func(g int) {
+		go func(mine [][]byte) {
 			defer wg.Done()
-			for i := 0; i < 200; i++ {
-				fmt.Fprintf(w, "stream%d line%d\n", g, i)
+			for _, line := range mine {
+				_, _ = w.Write(line)
 			}
-		}(g)
+		}(out[g])
 	}
 	wg.Wait()
 	w.Flush()
