@@ -109,7 +109,7 @@ def select(source, speeds, causes, *, expected=None, clone=False):
     return min(choices)[1] if choices else None
 
 
-def resume_start(manager, worker, name, ident, *, before_purchase=None):
+def resume_start(manager, worker, name, ident, *, before_purchase=None, say=lambda text: None):
     """Only a positive create receipt or proof that the request never left permits progress here."""
     from . import compute_draft
 
@@ -136,6 +136,9 @@ def resume_start(manager, worker, name, ident, *, before_purchase=None):
                     "The candidate create request has no confirmed response. Inspect its lease status before resuming.",
                     code="cleanup_pending",
                 )
+            from .compute_maintenance import before_purchase as check_timer
+
+            check_timer(manager.home, say)
             with compute_admission.authority_check(manager, worker, row):
                 if before_purchase:
                     before_purchase()
@@ -250,9 +253,7 @@ def admit(manager, item, save, say=lambda text: None, *, source=None):
         row = manager.record(handle) if handle else None
         if row and row.get("state") == "starting":
             write(handle=handle)
-            resume_start(
-                manager, handle, name, item["id"], **({"before_purchase": before_purchase} if before_purchase else {})
-            )
+            resume_start(manager, handle, name, item["id"], before_purchase=before_purchase, say=say)
         if handle and slot.get("ready"):
             return
         if not handle and item.get("target") == "--unfit":
@@ -278,6 +279,7 @@ def admit(manager, item, save, say=lambda text: None, *, source=None):
             route=member.get("route_requested", "auto"),
             fleet=item["id"],
             replacement_id=item["id"],
+            announce=say,
         )
 
         def bind(worker):
@@ -302,6 +304,12 @@ def admit(manager, item, save, say=lambda text: None, *, source=None):
         handle = owned(manager.records(), name, item["id"])
         write(**({"handle": handle} if handle else {}))
         if code or not handle:
+            if report.get("cause") == "lease_timer_incompatible":
+                raise BridgeError(
+                    report["detail"],
+                    code=report["reason"],
+                    details={"reason": report["cause"], "next_argv": report["next_argv"]},
+                )
             if not handle and report.get("reason") in {"compute_slot_held", "cloud_env_busy", "cloud_env_capacity"}:
                 item["outcome"] = "no_capacity"
                 return

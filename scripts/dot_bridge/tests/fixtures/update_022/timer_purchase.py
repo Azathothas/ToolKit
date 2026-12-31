@@ -3,10 +3,11 @@
 
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
-from dot_bridge import compute_admission, compute_configurations
+from dot_bridge import compute_admission, compute_configurations, compute_draft, compute_replace_candidates
 from dot_bridge.env_access import Environments
 from dot_bridge.errors import BridgeError
 
@@ -43,3 +44,36 @@ def install():
     compute_admission.check_row = compute_admission.local = lambda *args: None
     compute_admission.live_proof = lambda manager, worker, row: ({}, row["compute"]["grant"])
     compute_admission.admit_steadily = checks
+
+
+def candidate(action):
+    home = Path(os.environ["CODEX_HOME"])
+    manager = Environments(home, None, None)
+    plan = dict(operation=action, id="test", names=["candidate"], deadline=time.time() + 7200, candidates={})
+    try:
+        if action == "resume-candidate":
+            worker = "env-" + "b" * 32
+            member = dict(schema=2, generation=worker, alias="candidate", replacement_id="test", fleet="test")
+            manager._store(worker, dict(state="starting", mode="draft", create_intent=False, compute=member))
+            compute_draft.local = lambda *args: None
+            manager._create = purchase
+            compute_replace_candidates.resume_start(manager, worker, "candidate", "test")
+        else:
+            compute_replace_candidates.admit(manager, plan, lambda: None, source={"ttl_seconds": 7200})
+    except BridgeError as exc:
+        print(
+            json.dumps(
+                dict(
+                    reason=exc.code,
+                    detail=str(exc),
+                    cause=exc.details.get("reason"),
+                    next_argv=exc.details.get("next_argv"),
+                )
+            )
+        )
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    install()
+    candidate(sys.argv[1])

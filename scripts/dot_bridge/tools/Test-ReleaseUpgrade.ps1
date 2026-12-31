@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: 0BSD
 # Run from the checkout. Each run keeps its wheels, test profiles and results in a fresh subdirectory.
 [CmdletBinding()]
-param([string]$WorkRoot = (Join-Path (Get-Location) 'upgrade-runs'))
+param([string]$WorkRoot = (Join-Path (Get-Location) 'upgrade-runs'), [switch]$TimerHandover)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -12,6 +12,7 @@ $beforePath = [Environment]::GetEnvironmentVariable('PATH', 'Process')
 if ($windows) { $beforeUserPath = [Environment]::GetEnvironmentVariable('PATH', 'User') }
 $restore = @{}
 $results = @('BAD', 'BAD', 'BAD', 'BAD', 'BAD')
+if ($TimerHandover) { $results = @('BAD', 'BAD', 'BAD') }
 $locationSaved = $false
 
 function Set-RehearsalEnvironment([string]$Name, [string]$Value) {
@@ -84,10 +85,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Frozen sync failed. Check uv.lock and the package download.' }
     $pythonName = if ($windows) { 'Scripts/python.exe' } else { 'bin/python' }
     $python = Join-Path $env:UV_PROJECT_ENVIRONMENT $pythonName
-    & $python -IB (Join-Path $project 'tests/fixtures/update_022/prepare.py') $project $work
+    $prepareArgs = @($project, $work)
+    if ($TimerHandover) { $prepareArgs += '--timer-handover' }
+    & $python -IB (Join-Path $project 'tests/fixtures/update_022/prepare.py') @prepareArgs
     if ($LASTEXITCODE -ne 0) { throw 'Preparing the release archives or locked wheels failed. Check the preceding error.' }
 
     $wheels = @{DOT_BRIDGE_TEST_PREVIOUS_WHEEL='0.2.2'; DOT_BRIDGE_TEST_WHEEL='0.2.3'; DOT_BRIDGE_TEST_ORIGIN_WHEEL='0.1.15'}
+    if ($TimerHandover) { $wheels.Remove('DOT_BRIDGE_TEST_ORIGIN_WHEEL') }
     foreach ($name in $wheels.Keys) {
         $wheel = @(Get-ChildItem -LiteralPath (Join-Path $work ("wheels/" + $wheels[$name])) -Filter '*.whl')
         if ($wheel.Count -ne 1) { throw 'Expected one verified wheel per version.' }
@@ -95,19 +99,26 @@ try {
     }
     Set-RehearsalEnvironment 'DOT_BRIDGE_TEST_PREVIOUS_PROJECT' (Join-Path $work '0.2.2/scripts/dot_bridge')
     Set-RehearsalEnvironment 'UV_CONFIG_FILE' (Join-Path $work 'uv-test.toml')
-    $results[1] = 'ok (checked forward target 0.2.3, rollback excluded by scope)'
-    $results[0] = Invoke-RehearsalFile 'upgrade' 'test_update_from_022.py' 3
-    if ($windows) {
-        # The Windows run injects ENOSPC. The private tmpfs and POSIX lease links are Linux checks.
-        $results[2] = Invoke-RehearsalFile 'recovery' 'test_update_interruptions_022.py' 12 @('-k', 'not full_selection_filesystem')
+    if ($TimerHandover) {
+        $results[0] = Invoke-RehearsalFile 'handover' 'test_allocation_timer_022.py' 2 @('-k', 'not foreign_timer')
+        # One run holds the foreign timer across up, replacement, clone and candidate recovery.
+        $results[1] = Invoke-RehearsalFile 'foreign' 'test_allocation_timer_022.py' 1 @('-k', 'foreign_timer')
+        $results[2] = $results[1]
     } else {
-        $results[2] = Invoke-RehearsalFile 'recovery' 'test_update_interruptions_022.py' 15
-    }
-    $results[3] = Invoke-RehearsalFile 'profiles' 'test_update_two_homes_022.py' 1
-    $pathIntact = $beforePath -ceq [Environment]::GetEnvironmentVariable('PATH', 'Process')
-    if ($windows) { $pathIntact = $pathIntact -and ($beforeUserPath -ceq [Environment]::GetEnvironmentVariable('PATH', 'User')) }
-    if ($pathIntact -and -not ($results[0..3] -match '^BAD')) {
-        $results[4] = 'ok (isolated rehearsal completed)'
+        $results[1] = 'ok (checked forward target 0.2.3, rollback excluded by scope)'
+        $results[0] = Invoke-RehearsalFile 'upgrade' 'test_update_from_022.py' 3
+        if ($windows) {
+            # The Windows run injects ENOSPC. The private tmpfs and POSIX lease links are Linux checks.
+            $results[2] = Invoke-RehearsalFile 'recovery' 'test_update_interruptions_022.py' 12 @('-k', 'not full_selection_filesystem')
+        } else {
+            $results[2] = Invoke-RehearsalFile 'recovery' 'test_update_interruptions_022.py' 15
+        }
+        $results[3] = Invoke-RehearsalFile 'profiles' 'test_update_two_homes_022.py' 1
+        $pathIntact = $beforePath -ceq [Environment]::GetEnvironmentVariable('PATH', 'Process')
+        if ($windows) { $pathIntact = $pathIntact -and ($beforeUserPath -ceq [Environment]::GetEnvironmentVariable('PATH', 'User')) }
+        if ($pathIntact -and -not ($results[0..3] -match '^BAD')) {
+            $results[4] = 'ok (isolated rehearsal completed)'
+        }
     }
 } catch {
     Write-Warning $_.Exception.Message

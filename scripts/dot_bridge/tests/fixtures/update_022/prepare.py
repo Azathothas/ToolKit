@@ -72,14 +72,17 @@ def locked_wheels(project, folder):
                 raise ValueError(f"Checksum mismatch for {filename}")
 
 
-def prepare(project, work):
+def prepare(project, work, *, timer_handover=False):
     # Build the candidate from the supplied base, independent of uncommitted edits to the checkout.
     repo = project.parents[1]
+    base = "HEAD" if timer_handover else BASE
     archive = work / "candidate.zip"
-    subprocess.run(["git", "-C", repo, "archive", "--format=zip", "--prefix=source/", "-o", archive, BASE], check=True)
-    tree = subprocess.check_output(["git", "-C", repo, "rev-parse", BASE + "^{tree}"], text=True).strip()
+    subprocess.run(["git", "-C", repo, "archive", "--format=zip", "--prefix=source/", "-o", archive, base], check=True)
+    tree = subprocess.check_output(["git", "-C", repo, "rev-parse", base + "^{tree}"], text=True).strip()
     projects = {"0.2.3": unpack_project(archive, work / "candidate", expected_tree=tree)}
     for version, (commit, tree) in RELEASES.items():
+        if timer_handover and version != "0.2.2":
+            continue
         archive = work / f"{version}.zip"
         download(f"https://codeload.github.com{urlsplit(REPOSITORY).path}/zip/{commit}", archive)
         projects[version] = unpack_project(archive, work / version, expected_tree=tree)
@@ -97,4 +100,11 @@ def prepare(project, work):
 
 
 if __name__ == "__main__":
-    prepare(*(Path(p).resolve(strict=True) for p in sys.argv[1:]))
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("--timer-handover", action="store_true")
+    args = parser.parse_args()
+    prepare(args.project.resolve(strict=True), args.work.resolve(strict=True), timer_handover=args.timer_handover)

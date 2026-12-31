@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from conftest import write_auth_json
-from test_update_from_022 import TAG, pc as pc, pytestmark as pytestmark
+from test_update_from_022 import FIXTURES, TAG, pc as pc, pytestmark as pytestmark
 
 WORKER = "env-" + "a" * 32
 UP = ["compute", "up", "--ephemeral-tailnet", "--no-autostart", "--json"]
@@ -123,9 +123,15 @@ def test_foreign_timer_refuses_purchase_and_keeps_renewing(pc):
     with released_timer(pc, renewing=True, python=old) as (home, timer, owner):
         pc.run(pc.launcher, "update", "--to", TAG, "--json")
         pc.env["UPGRADE_TEST_PURCHASE"] = "count"
-        report = json.loads(pc.run(pc.launcher, *UP, expected=1).stdout)
-        assert report["reason"] == "lease_busy" and report["cause"] == "lease_timer_incompatible"
-        assert str(owner) in report["detail"] and report["next_argv"][-2:] == ["autostart", "stop"]
+        python = pc.root / ".bridge-versions" / TAG / "tools/dot-bridge" / pc.python
+        reports = {}
+        for action in ("up", "replace", "clone", "resume-candidate"):
+            argv = [pc.launcher, *UP] if action == "up" else [python, "-IB", FIXTURES / "timer_purchase.py", action]
+            reports[action] = json.loads(pc.run(*argv, expected=1).stdout)
+        assert {action: row["reason"] for action, row in reports.items()} == dict.fromkeys(reports, "lease_busy")
+        for report in reports.values():
+            assert report["cause"] == "lease_timer_incompatible" and report["next_argv"][-2:] == ["autostart", "stop"]
+            assert str(owner) in report["detail"] and "autostart stop" in report["detail"]
         assert not (home / "purchases").exists() and timer.poll() is None
         (home / "finish-renewal").touch()
         wait_for(home / "renewed")
