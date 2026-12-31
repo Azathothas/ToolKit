@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # Load the guard without installing the offline directory's automatic sitecustomize.
@@ -53,6 +54,10 @@ def install():
             from faults import arm
 
             arm(fault, "dot-bridge-v0.2.3")
+    if os.environ.get("UPGRADE_TEST_PURCHASE") and "up" in sys.argv:
+        from timer_purchase import install as install_purchase
+
+        install_purchase()
     if "dot_bridge.compute_maintenance" in sys.orig_argv:
         from dot_bridge import __version__, compute_maintenance
 
@@ -60,8 +65,33 @@ def install():
         # and successor launch all come from the installed distribution.
         def look(self):
             manager = self.manager()
+            leases = self.leases()
+            if os.environ.get("UPGRADE_TEST_RENEWAL") and __version__ == "0.2.2":
+                self.begin_renewals(leases, time.time())
+            if os.environ.get("UPGRADE_TEST_RENEWAL") or os.environ.get("UPGRADE_TEST_PURCHASE"):
+                for worker, row in leases.items():
+                    if row["compute"].get("checks_completed_at"):
+                        compute_maintenance.note(manager, worker, last_tick=time.time(), visitor=__version__)
             with (manager.home / "timer-visits").open("a", encoding="ascii") as log:
-                print(__version__, os.getpid(), len(self.leases()), file=log)
+                print(__version__, os.getpid(), time.time(), len(leases), file=log)
             return True
 
         compute_maintenance.Visits.look = look
+
+        if os.environ.get("UPGRADE_TEST_RENEWAL") and __version__ == "0.2.2":
+            from dot_bridge import compute_lifecycle
+
+            def renew(manager, worker, now, ahead):
+                (manager.home / "renewing").touch()
+                until = time.monotonic() + 100
+                while not (manager.home / "finish-renewal").exists():
+                    if time.monotonic() >= until:
+                        raise TimeoutError("Test renewal was never released")
+                    time.sleep(0.05)
+                row = manager.record(worker)
+                row["compute"]["grant"] += 21600
+                manager._store(worker, row)
+                with (manager.home / "renewed").open("a") as receipt:
+                    print(os.getpid(), file=receipt)
+
+            compute_lifecycle.renew = renew

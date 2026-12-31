@@ -507,7 +507,7 @@ def holder(path):
         started = _process_start(note["pid"])
         if started == "" or (started and note.get("birth") and started != note["birth"]):
             return None
-        known = ("action", "pid", "since", "step", "repairing", "build", "timer", "schema")
+        known = ("action", "pid", "since", "step", "repairing", "build", "timer", "schema", "version")
         found = {k: note[k] for k in known if k in note}
     except (OSError, ValueError, KeyError, TypeError):
         return None

@@ -2201,10 +2201,14 @@ def launched(manager, args):
                 direct = asked(manager.home, direct, network)
             if direct:
                 request["direct_tailnet"] = True
+            announce = getattr(args, "announce", None) or say
+            if adding:  # Building another configuration can itself take several minutes.
+                compute_maintenance.before_purchase(manager.home, announce)
             say("allocating the machine")
             from .compute_configurations import allocate
 
             def begin(config):
+                compute_maintenance.before_purchase(manager.home, announce)
                 compute_repeat.phase("starting the machine", start_time("guest_options" in request))
                 options = {"on_compute_claim": args.on_compute_claim} if getattr(args, "on_compute_claim", None) else {}
                 return manager.start(draft=True, compute_config=config, compute_request=request, **options)
@@ -2312,6 +2316,15 @@ def launched(manager, args):
         name = getattr(exc, "compute_config", name)
         added = name if getattr(exc, "configuration_added", False) else added
         reason = getattr(exc, "code", type(exc).__name__)
+        if reason == "lease_busy" and exc.details.get("reason") == "lease_timer_incompatible":
+            out.update(
+                reason=reason,
+                cause="lease_timer_incompatible",
+                error_class="local_precondition",
+                detail=str(exc),
+                next_argv=exc.details["next_argv"],
+            )
+            return out, 1
         if getattr(args, "profile_routing", False) and not worker and not cleanup:
             from .compute_configurations import is_gone, is_taken
 

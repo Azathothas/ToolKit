@@ -20,7 +20,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from .windows_console import NO_WINDOW
-from . import compute_record
+from . import __version__, compute_record
 from .auth import AuthManager
 from .compute_record import HandedOver, clock_text, describe, holder, leaving, noted
 from .diagnostic_state import auth_stamp, revoked_sign_in
@@ -125,6 +125,70 @@ def lock_holder(home):
 def ensure(home):
     """Start the timer if it is down. Returns what was done, for the report."""
     return "running" if spawn(home) is None else "started"
+
+
+def before_purchase(home, say):
+    """Let a released timer finish its renewals and yield its lock before dispatching a new guest."""
+    from .compute_draft import SCHEMA
+    from .compute_session import command_text
+    from .distribution import running_build
+    from .install_mcp import launcher_command
+
+    lock = timer_lock(home)
+    if not Path(lock.lock_file).parent.is_dir():
+        return
+    try:
+        with lock:
+            if not compute_record.note_path(lock.lock_file).exists():
+                return
+    except Timeout:
+        pass  # The timer still holds its lock. An unlocked note can also be a handover in progress.
+    began = time.monotonic()
+    until = began + HAND_OVER_S + 2 * PASS_S + SUCCESSOR_S
+    deadline = current_deadline()
+    if deadline is not None:
+        until = min(until, deadline)
+    child = None
+    announced = False
+    while True:
+        owner = holder(lock.lock_file)
+        if owner and owner.get("action") == "lease timer":
+            compatible = owner.get("version") == __version__ and owner.get("schema") == SCHEMA
+            if compatible and owner.get("build") == running_build():
+                return
+        elapsed = time.monotonic() - began
+        if time.monotonic() >= until:
+            break
+        if not owner and elapsed > 2 * PASS_S and alive(home):
+            break  # A timer that has not identified itself cannot authorize a purchase.
+        if not announced:
+            say("Waiting for lease timer handover before allocating a machine.")
+            announced = True
+        if not alive(home):
+            if child is None:
+                try:
+                    child = spawn(home)
+                except OSError:
+                    break
+            elif child.poll() is not None:
+                break
+        time.sleep(0.2)
+
+    command = [launcher_command(), "--codex-home", str(home.resolve()), "compute", "autostart"]
+    if owner:
+        next_argv = [*command, "status"]
+        detail = (
+            f"Lease timer process {owner['pid']} has not finished handover. No machine was requested. "
+            f"Check progress with {command_text(next_argv)} before retrying."
+        )
+    elif alive(home):
+        next_argv = None
+        find = FIND_TIMER.get(sys.platform, "pgrep -af dot_bridge.compute_maintenance")
+        detail = f"The timer lock for {home} has no verified owner. No machine was requested. Identify the process with {find}."
+    else:
+        next_argv = [*command, "check"]
+        detail = f"The replacement lease timer did not start. No machine was requested. Run {command_text(next_argv)}."
+    raise BridgeError(detail, code="lease_busy", details={"reason": "lease_timer_incompatible", "next_argv": next_argv})
 
 
 def ensure_for_leases(manager):
@@ -707,10 +771,11 @@ def run(home):
         from .asb import AsbClient
         from .backend import DotsBackendClient
         from .compute_draft import SCHEMA
+        from .distribution import running_build
 
         _in_timer = compute_record.in_timer = True
         auth = AuthManager(home)
-        own = noted(lock.lock_file, "lease timer", schema=SCHEMA)
+        own = noted(lock.lock_file, "lease timer", schema=SCHEMA, version=__version__, build=running_build())
         with own, DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
             prepare_handover(visits.manager())

@@ -3532,6 +3532,8 @@ Later, `compute status` and `list` say that all checks pass now. Then `compute u
 Each profile's timer renews every due grant independently, even during a repair or copy. It checks up to four leases
 at once, taking the least recently checked due leases first. Status reports `lease_timer_down` when the timer is down. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 
+After an update, a new purchase waits for the previous lease timer to finish its work and hand over.
+
 Two installations can share a profile. The timer that runs visits the machines of both if it reads their records. If it
 does not, `compute up`, `status`, `list` and `doctor` say so. They name its process if it is known, or a command that
 shows it. End that process, and then run `compute up --resume NAME`.
