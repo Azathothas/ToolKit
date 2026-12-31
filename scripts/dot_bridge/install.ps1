@@ -301,20 +301,24 @@ def git_tag_commit(tag):
 
 def git_ref_commit(name):
     """Read an exact advertised ref, peeling annotated tags."""
-    ref = name.encode("ascii")
+    selector = name.encode("ascii")
+    refs = [selector] if selector.startswith(b"refs/") else [b"refs/heads/" + selector, b"refs/tags/" + selector]
+    wanted = set(refs) | {ref + b"^{}" for ref in refs if ref.startswith(b"refs/tags/")}
     stream = BytesIO(git_reply(REPOSITORY + "/info/refs?service=git-upload-pack", 8 * 1024**2))
     if read_packet(stream) != b"# service=git-upload-pack\n" or read_packet(stream) is not None:
         raise ValueError("Invalid Git ref advertisement. Check the release site and retry.")
     matches = {}
     while (line := read_packet(stream)) is not None:
         oid, _, name = line.rstrip(b"\n").partition(b"\0")[0].partition(b" ")
-        if name == ref or (ref.startswith(b"refs/tags/") and name == ref + b"^{}"):
+        if name in wanted:
             if name in matches or not re.fullmatch(b"[0-9a-f]{40}", oid):
                 raise ValueError("Invalid release tag identity. Check the tag and retry.")
             matches[name] = oid.decode("ascii")
-    if stream.read(1) or ref not in matches:
-        raise ValueError(f"Cannot find the exact Git ref {ref.decode()}. Check the requested release.")
-    return matches.get(ref + b"^{}", matches[ref])
+    if not stream.read(1):
+        for ref in refs:
+            if ref in matches:
+                return matches.get(ref + b"^{}", matches[ref])
+    raise ValueError(f"Cannot find the exact Git ref {selector.decode()}. Check the requested release.")
 
 
 def git_commit_tree(commit):
@@ -412,8 +416,7 @@ def resolve_archive(ref, read=None):
                     raise ValueError("Supply the full 40-digit commit ID or retry the API lookup.")
                 commit = commit_prefix
             else:
-                name = ref if ref.startswith("refs/") else "refs/heads/" + ref
-                commit = git_ref_commit(name)
+                commit = git_ref_commit(ref)
             tree = git_commit_tree(commit)
         except (ValueError, HTTPException, OSError) as git_error:
             raise ValueError(f"{exc} Git verification failed. {git_error}") from None

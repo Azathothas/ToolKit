@@ -310,3 +310,18 @@ def test_update_request_budget_matches_released_api_path(monkeypatch, git):
         assert calls == list(replies)
     finally:
         stop.set()
+
+
+def test_api_unavailable_peels_a_named_tag_with_a_slash(monkeypatch):
+    name = "release/stable"
+    tag = "refs/tags/" + name
+    refs = advertisement(("2" * 40, tag), (COMMIT, tag + "^{}"))
+
+    def fetch(request, timeout):
+        return io.BytesIO(refs if isinstance(request, str) else pack(COMMIT, OBJECT))
+
+    def offline(url):
+        raise archive.ReleaseUnavailable("API unavailable")
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    assert archive.resolve_archive(name, read=offline) == archive.archive_identity(COMMIT, TREE)
