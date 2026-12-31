@@ -1959,7 +1959,7 @@ test_rv_fleet.py	281	test_the_line_holds_when_its_waiters_are_killed	embedded ti
 test_rv_fleet.py	288	test_the_line_holds_when_its_waiters_are_killed	time.sleep	1.5
 test_rv_fleet.py	292	test_the_line_holds_when_its_waiters_are_killed	time.sleep	0.05
 test_rv_fourth.py	159	test_a_program_that_writes_a_log_ends_the_save_and_does_not_hang_it	shell sleep	0.02
-test_rv_shared_reader.py	103	test_unusual_names	time.monotonic() - begun	0.5
+test_rv_shared_reader.py	102	test_unusual_names	fileio.time.sleep	replacement
 test_safe_stop.py	65	box	RETRY_S	0.01
 test_safe_stop.py	218	doubt	ANSWER_S	0.05
 test_safe_stop.py	812	test_unreadable_job_directory_prevents_retirement	shell sleep	60.0

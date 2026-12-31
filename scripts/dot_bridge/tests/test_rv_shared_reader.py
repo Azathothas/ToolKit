@@ -89,7 +89,7 @@ def names(tmp_path):
 
 
 @pytest.mark.parametrize("n", range(5 if WINDOWS else 3))
-def test_unusual_names(tmp_path, n):
+def test_unusual_names(tmp_path, n, monkeypatch):
     path = list(names(tmp_path))[n]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,9 +98,9 @@ def test_unusual_names(tmp_path, n):
         pytest.skip(f"this host has no such path: {exc}")
     assert fileio.read_shared(path) == "text"
     path.unlink()
-    begun = time.monotonic()
-    assert outcome(lambda: fileio.read_shared(path)) is FileNotFoundError
-    assert time.monotonic() - begun < 0.5
+    with monkeypatch.context() as check:
+        check.setattr(fileio.time, "sleep", lambda delay: pytest.fail(f"Unexpected retry after unlink: {delay}"))
+        assert outcome(lambda: fileio.read_shared(path)) is FileNotFoundError
     if WINDOWS:
         assert fileio._being_replaced(path) is False
         new = path.with_name(f".{path.name}.x1.tmp")
