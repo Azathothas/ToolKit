@@ -8775,3 +8775,54 @@ pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=367 passed=3
 - MEASURED with the full suite on Linux: d674d260: 22,254 passed, 256 skipped and none failed, under umask 022 and under 077. ShellCheck and the Go tests passed in the proof.
 - MEASURED with the full suite on Windows: d674d260: all six Windows parts of the GitHub run passed. The run on the Windows host was one commit earlier, f75b2578: 20,131 passed, 2,065 skipped and two failed, both in tests/test_naming_check.py. Cause: a stand-in in tools/naming_fixtures.py had no interpreter entry. Both passed on d674d260, and 23 of 25 rules passed there. The other two rules, go and shellcheck, passed in the proof.
 - Not tried live: compute clone, which stays closed. A real update over an open launcher on a user PC before publication. A second route of a group login over a public relay.
+
+## TOOL-115. Stamp 0.2.4: an installer that finds its release
+
+**Source** The operator.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** done
+
+---
+
+## Problem
+
+0.2.3 was withdrawn. Its installers and its updater asked GitHub for `commits/tags/TAG`. GitHub answers that with HTTP 422, so no release could be installed by `install.ps1 -Ref`, by `install.sh --ref` or by an update from 0.2.3. The tests and the trial kit had a stand-in for GitHub that accepted the wrong address.
+
+## Approach
+
+- Ask for `commits/refs/tags/TAG` in both installers and in the updater.
+- The check of a public installation takes a commit before a release. It installs on Windows and Linux and updates to an earlier public release.
+- A downgrade warning that names the running version by itself.
+- Everything else is the content of TOOL-114.
+
+## Consumers
+
+Everybody who updates from 0.2.2. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py inventory --tree rel020
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree rel020
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_names_020.py tests/test_setup_recipe.py tests/test_lease_names.py tests/test_lease_repair.py tests/test_release_homes.py tests/test_distribution.py tests/test_release_notes.py
+```
+
+Require exit zero from every command.
+
+## Closing
+
+**Closed 2026-12-31 13:13 UTC.** Joined, reviewed and tested. One whole replacement of a leased guest succeeded in 24 minutes. The trial found one fault, a crash when a replacement was taken up while its candidates were starting. It is repaired and has a test. A scheduled gateway check of 0.2.2 on a Windows 11 PC opened a window at each of five runs. Changed to pythonw.exe it ran without one.
+
+```text
+-m dot_bridge.docs --check: exit 0. Bridge coverage 100%: 180 commands, 364 options, 29 profile verbs, 71 tools, 160 variants, 25 routes, 189 inputs, 340 files, 283 codes, 1546 examples
+-I -B tools/naming_check.py inventory --tree rel020: exit 0. verdict: PASS
+-I -B tools/naming_check.py fixtures --tree rel020: exit 0. 133 fixtures verified
+pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=368 passed=363 failed=0 errors=0 skipped=5
+```
+
+- MEASURED live: The trial at GitHub installed this commit on Windows and Linux and updated to 0.2.2. From 0.2.3: Two fresh guests with the installed program: copy and comparison of 386 MB and seven repositories in 65 s, and five kinds of interruption of the exchange in both directions. One replacement: killed once in the copy and taken up by the same command, a changed and a new file came over, 3,035 files equal in content, mode and time, the name moved, 19 other candidates ended. An earlier one was given up whole.
+- MEASURED with the full suite on Linux: 50bb12ea: 22,255 passed, 256 skipped and none failed, under umask 022 and under 077. ShellCheck and the Go tests passed in the proof.
+- MEASURED with the full suite on Windows: 50bb12ea: 20,134 passed, 2,065 skipped and none failed, and 23 of 25 rules passed there. The other two rules, go and shellcheck, passed in the proof.
+- Not tried live: compute clone, which stays closed. A real update over an open launcher on a user PC before publication. A second route of a group login over a public relay.
