@@ -839,3 +839,62 @@ def test_watcher_starts_before_first_registry_publication(tmp_path, monkeypatch)
     monkeypatch.setattr(pool, "sweep", lambda *args: swept.append(True))
     pool.watch(tmp_path, exe, token)
     assert swept == [True]
+
+
+def test_profile_move_drains_watcher_started_before_first_publication(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    home, destination = tmp_path / "profile", tmp_path / "removed"
+    exe = tmp_path / "client"
+    exe.touch()
+    service = pool.Pool(home, exe)
+    token = "1" * 32
+    (service.root / token).mkdir(parents=True)
+    entering, draining = Event(), Event()
+    lock = service.lock
+
+    class FirstReservation:
+        def __enter__(self):
+            entering.set()
+            assert draining.wait(5)
+            return lock.__enter__()
+
+        def __exit__(self, *exc):
+            return lock.__exit__(*exc)
+
+    service.lock = FirstReservation()
+    monkeypatch.setattr(pool, "Pool", lambda *args: service)
+    monkeypatch.setattr(login.Mux, "stop", lambda self: None)
+    watcher = pool.identity(os.getpid())
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        watching = executor.submit(pool.watch, home, exe, token)
+        try:
+            assert entering.wait(5)
+            pool.write(
+                service.path,
+                dict(
+                    token=token,
+                    watcher=watcher,
+                    version=str(exe),
+                    generation=pool.generation(exe),
+                    machines={},
+                    owners=[],
+                ),
+            )
+
+            def wait_for_watcher(owners, timeout):
+                if owners:
+                    assert owners == [watcher]
+                    assert pool.read(service.path)["drain"]
+                    draining.set()
+                    watching.result(timeout=5)
+                return True
+
+            monkeypatch.setattr(pool, "wait_gone", wait_for_watcher)
+            pool.move_profile(home, destination, home)
+        finally:
+            draining.set()
+        watching.result(timeout=5)
+    assert destination.is_dir() and not home.exists()
+    assert not (destination / ".dot_bridge" / "podssh" / "active.json").exists()
