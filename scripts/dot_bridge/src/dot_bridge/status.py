@@ -3,6 +3,7 @@
 
 import json
 import os
+import sys
 import tomllib
 from pathlib import Path
 
@@ -311,6 +312,11 @@ def quick_status(argv):
     return run_status(args)
 
 
+def cli_failure(exc, **fields):
+    """Keep the machine-readable reason alongside the human diagnostic."""
+    return {**fields, "error": str(exc), "code": getattr(exc, "code", "unexpected_error")}
+
+
 def run_status(args):
     from .profiles import resolve_profile
 
@@ -322,7 +328,9 @@ def run_status(args):
         ).codex_home
     except (BridgeError, OSError, ValueError) as exc:
         error = str(exc) if isinstance(exc, BridgeError) else "Cannot select the profile. Run dot_bridge profiles."
-        print(json.dumps({"status": "unknown", "error": error}) if args.as_json else error)
+        payload = cli_failure(exc, status="unknown")
+        payload["error"] = error
+        print(json.dumps(payload) if args.as_json else error, file=sys.stderr)
         return 1
     screen = status_screen(home, live=args.live)
     print(json.dumps(screen, indent=2) if args.as_json else status_text(screen))

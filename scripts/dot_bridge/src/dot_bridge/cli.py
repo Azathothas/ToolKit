@@ -82,7 +82,7 @@ from .runtime_env import (
     resolve_iana_timezone,
 )
 from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager, cli_window, parse_context_window_arg
-from .status import add_profile_arguments, add_status_arguments
+from .status import add_profile_arguments, add_status_arguments, cli_failure
 from .usage_report import (
     DEFAULT_SESSION_LIMIT,
     GROUP_BY_CHOICES,
@@ -3521,7 +3521,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.flush()
     except NotOffered as exc:
         if "--json" in raw_args:
-            _emit({"error": str(exc), "code": exc.code, **exc.details}, as_json=True)
+            _emit(cli_failure(exc, **exc.details), as_json=True)
         else:
             sys.stderr.write(f"dot_bridge: {exc}\n")
         return 2
@@ -3534,7 +3534,7 @@ def main(argv: list[str] | None = None) -> int:
                 failure.update(schema="compute-fleet/1", machines=[], given_out=[])
             _emit(failure, as_json=True)
             return 2
-        _emit({"error": str(exc), "code": exc.code, **exc.details}, as_json=True)
+        _emit(cli_failure(exc, **exc.details), as_json=True)
         return 2
 
     if args.command == "dot":
@@ -5592,7 +5592,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         fault = transport.failure(exc)
         exc = classify_upstream(exc, resources)
-        payload = {"error": str(exc), "code": exc.code}
+        payload = cli_failure(exc)
         if args.command == "machine" and args.machine_action in ("run", "send"):
             from .machine_rules import limit_times
 
@@ -5641,7 +5641,8 @@ def main(argv: list[str] | None = None) -> int:
             name = getattr(args, "handle", None)
             msg = told(exc, name=name if isinstance(name, str) else None)
         if args.as_json:
-            payload = {"error": msg, "code": "unexpected_error"}
+            payload = cli_failure(exc)
+            payload["error"] = msg
             if fault := transport.failure(exc):
                 payload.update(ok=False, code=fault["fault_code"], **fault)
             print(json.dumps(payload, ensure_ascii=False), flush=True)
