@@ -1053,7 +1053,7 @@ def invalidate(manager, worker, exc):
         pass
 
 
-def authorize(manager, host, *, purpose, live=True):
+def authorize(manager, host, *, purpose):
     """The decision behind `compute proxy` and `compute known-host` (and so stock ssh, scp and rsync).
 
     - Never before the first full admission, except for the admission pass's own certification ticket.
@@ -1062,7 +1062,7 @@ def authorize(manager, host, *, purpose, live=True):
     - A complete live proof of the last STANDING_PROOF_S stands for a new one, whoever made it (standing_proof). The
       caller then proves the lease itself if the portal does not take it, so a replaced machine is named as before.
     - known-host accepts the proof that its own connection's ProxyCommand used, FRESH_LIVE_S later.
-    - Otherwise a live proof now; a cached proof only while the authority is unavailable. Without `live`: None.
+    - Otherwise obtain a live proof, using a cached proof only while the authority is unavailable.
 
     Nothing is relayed or printed before this returns, so while the lease timer holds the lease lock (a checkpoint
     can hold it about a minute) the decision is retried within the caller's deadline and then reported as
@@ -1075,7 +1075,7 @@ def authorize(manager, host, *, purpose, live=True):
     while True:
         try:
             with request_deadline(retry_until) if changed else nullcontext():
-                return _authorize(manager, host, purpose, live)
+                return _authorize(manager, host, purpose)
         except LeaseRowChanged as exc:
             if time.monotonic() >= retry_until or isinstance(exc, AdmissionChanged):
                 raise
@@ -1273,12 +1273,12 @@ def login_row(manager, worker, *, wait=True):
         time.sleep(min(2, remaining))
 
 
-def _authorize(manager, host, purpose, live):
+def _authorize(manager, host, purpose):
     from .registry import process as bridge_env
 
     worker = compute_session.resolve_handle(manager, host)
     token = bridge_env.get(compute_session.TICKET_ENV)
-    row = login_row(manager, worker, wait=live and not token and purpose != "host-proxy")
+    row = login_row(manager, worker, wait=not token and purpose != "host-proxy")
     from .env_access import DRAFT_SETTLE_S
 
     state_now = (row or {}).get("state")
@@ -1326,8 +1326,6 @@ def _authorize(manager, host, purpose, live):
     if (entry and entry["kind"] == "session") or standing_proof(member, worker, limit):
         enough_time(row, member["grant"])
         return worker, row
-    if not live:
-        return None
     # The live proof runs outside the handle lock, so parallel stock connections (scp, rsync, several
     # channels) do not queue behind each other; only the stored outcome is fenced.
     evidence = AdmissionEvidence.read(manager, worker, row)

@@ -139,13 +139,13 @@ def _note_start(*, runs: bool) -> None:
         pass  # Then the next one asks Windows again.
 
 
-def _start_by_windows(argv: list[str], *, env: dict[str, str] | None = None, wait: bool = True) -> int | None:
+def _start_by_windows(argv: list[str], *, wait: bool = True) -> int | None:
     if _refused():
         return None
     root = Path(bridge_env.get("SYSTEMROOT", r"C:\Windows"))
     shell = root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     call = [str(shell), "-NoProfile", "-NonInteractive", "-Command", _BY_WINDOWS]
-    env = dict(env or bridge_env.copy(), DOT_BRIDGE_RENEWAL_COMMAND=subprocess.list2cmdline([*argv, "--by-windows"]))
+    env = dict(bridge_env.copy(), DOT_BRIDGE_RENEWAL_COMMAND=subprocess.list2cmdline([*argv, "--by-windows"]))
     quiet = {"stdin": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "creationflags": NO_WINDOW, "env": env}
     _note_start(runs=False)
     try:
@@ -178,12 +178,12 @@ def start(
     return start_outside(argv, wait=wait)
 
 
-def start_outside(argv: list[str], *, env: dict[str, str] | None = None, wait: bool = True) -> int | None:
+def start_outside(argv: list[str], *, wait: bool = True) -> int | None:
     """The PID of a process that the end of this one and of its job does not end. None: there is no such way.
 
     One that Windows starts gets `--by-windows` as its last word, and calls `runs_by_windows` first."""
     if held_by_job():
-        return _start_by_windows(argv, env=env, wait=wait)
+        return _start_by_windows(argv, wait=wait)
     free = (
         {"creationflags": NO_WINDOW | NEW_GROUP | BREAKAWAY}
         if os.name == "nt"
@@ -191,7 +191,7 @@ def start_outside(argv: list[str], *, env: dict[str, str] | None = None, wait: b
     )
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
-        return subprocess.Popen(argv, env=env, cwd=str(Path(sys.executable).parent), **quiet, **free).pid
+        return subprocess.Popen(argv, cwd=str(Path(sys.executable).parent), **quiet, **free).pid
     except OSError:
         return None
 

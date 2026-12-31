@@ -452,14 +452,6 @@ def test_manual_restart_and_first_login_join_the_same_recovery(guest, monkeypatc
     assert code == 0 and result.get("detail") == admission.GUEST_RESTARTS
     assert "next_argv" not in result
     assert lifecycle.waits_for_admission(guest.member)
-    with monkeypatch.context() as fast:
-        fast.setattr(
-            admission.time, "sleep", lambda seconds: pytest.fail("A cached login check must return immediately.")
-        )
-        with pytest.raises(session.BridgeError) as pending:
-            admission.authorize(guest.m, HANDLE, purpose="proxy", live=False)
-        assert pending.value.code == "lease_restarted"
-
     from contextvars import Context
 
     guest.boots()

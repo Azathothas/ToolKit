@@ -8,22 +8,16 @@ import os
 import stat
 
 NAME_OF_ANOTHER = 0x20000000  # The reparse tags of symbolic links and junctions have it. Cloud placeholders do not.
-# Make or remove something in it, or change its rights, its owner or the thing itself.
-CHANGES = 0x500D0046
 
 
-def shared(path, *, readers=True):
-    """Somebody else can change it, or with `readers` also read it, or a link is in its place. `path` can be the
-    descriptor of an open file, so that nobody can change it between this look and its reading.
-
-    Without `readers` a group may have the right: under the usual umask of some systems each folder gives it to the
-    group that only this user is in. What another one makes in there still is his, and that is seen."""
-    info = os.fstat(path) if isinstance(path, int) else os.lstat(path)
+def shared(path):
+    """Return True for links and paths that another user can read or change."""
+    info = os.lstat(path)
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) & NAME_OF_ANOTHER:
         return True
     if os.name == "nt":
-        return _on_windows(path, 0xFFFFFFFF if readers else CHANGES)
-    return info.st_uid not in (0, os.getuid()) or bool(info.st_mode & (0o077 if readers else 0o002))
+        return _on_windows(path, 0xFFFFFFFF)
+    return info.st_uid not in (0, os.getuid()) or bool(info.st_mode & 0o077)
 
 
 def owned_by_user(path):
@@ -53,16 +47,13 @@ def _on_windows(path, rights):
         same = advapi32.EqualSid(pointer(sid), pointer(user))
         return same or any(advapi32.IsWellKnownSid(pointer(sid), kind) for kind in known)
 
-    if isinstance(path, int):
-        import msvcrt
-
-        look, what = advapi32.GetSecurityInfo, pointer(msvcrt.get_osfhandle(path))
-    else:
-        look, what = advapi32.GetNamedSecurityInfoW, ctypes.c_wchar_p(os.fspath(path))
+    what = ctypes.c_wchar_p(os.fspath(path))
     owner, entries, found, entry = pointer(), pointer(), pointer(), pointer()
     # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
     flags = 0x1 if rights is None else 0x1 | 0x4
-    if look(what, 1, flags, ref(owner), None, ref(entries) if rights is not None else None, None, ref(found)):
+    if advapi32.GetNamedSecurityInfoW(
+        what, 1, flags, ref(owner), None, ref(entries) if rights is not None else None, None, ref(found)
+    ):
         raise PermissionError("Windows does not show the rights.")
     try:
         if rights is None:
