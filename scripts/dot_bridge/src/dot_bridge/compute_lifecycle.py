@@ -1408,7 +1408,7 @@ def reap_running(manager, worker, *, dry_run):
         return True
 
 
-def projection(home, worker, row, *, launcher=None, timer_state=None):
+def projection(home, worker, row, *, launcher=None, timer_state=None, holder_profile=None):
     from .compute_admission import unfinished
     from .compute_maintenance import held
     from .compute_platform import shown_routes
@@ -1419,7 +1419,7 @@ def projection(home, worker, row, *, launcher=None, timer_state=None):
 
     out = result(home, worker, launcher=launcher)
     if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
-        out["holder"] = slot_holder(home, worker, "draft")
+        out["holder"] = slot_holder(home, worker, "draft", profile=holder_profile)
     if other_build(row):
         out.update(
             name=alias_of(row["compute"]), condition="other build", reason="lease_from_other_build", next_argv=None

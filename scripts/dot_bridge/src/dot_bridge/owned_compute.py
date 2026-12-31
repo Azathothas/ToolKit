@@ -34,7 +34,7 @@ from .gateway import _saved_settings
 from .install_mcp import launcher_command
 from .profiles import _pool_entries, validate_pool_name
 from .slot_holders import holder as slot_holder
-from .slot_holders import profile_holder, profile_name, shared_holder, unknown_holder
+from .slot_holders import holder_profile, profile_holder, shared_holder, unknown_holder
 from .status import _local_record
 from .worker_plane import WorkerRegistry, _parse_registry, key_hash, managed_worker_block, standalone_blocks_managed
 
@@ -409,7 +409,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             attempt_row["reason"] = (
                 "Nobody confirmed this fork. dot_bridge dot-worker gc checks it again. Add --dry-run to list it there."
             )
-    profile = profile_name(home) if leases else None
+    profile = holder_profile(home) if leases else None
     for handle, lease in leases.items():
         state = lease.get("state") or "unverified"
         command = ["env", "stop", "--worker", handle]
@@ -445,7 +445,10 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             from .compute_lifecycle import projection
 
             item.update(
-                compute=projection(home, handle, lease, launcher=launcher, timer_state=timer_state), profile=profile
+                compute=projection(
+                    home, handle, lease, launcher=launcher, timer_state=timer_state, holder_profile=profile
+                ),
+                profile=profile or "current",
             )
             if other_build(lease):
                 command = None
@@ -535,7 +538,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             keys = [k for k in registry if k.startswith(worker["holder"])]
             bound = bindings.get(keys[0], {}) if len(keys) == 1 else {}
             item = entry("slot", scope, worker["state"], source="managed worker registry", reason=worker["reason"])
-            item["holder"] = slot_holder(home, keys[0], "worker") if len(keys) == 1 else unknown_holder()
+            item["holder"] = (
+                slot_holder(home, keys[0], "worker", profile=profile) if len(keys) == 1 else unknown_holder()
+            )
             item.update({k: bound[k] for k in ("action", "action_argv", "action_tool", "remote_state") if k in bound})
         elif scope == "account" and (
             lease_handle := next(
@@ -553,7 +558,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             bound = bindings[lease_handle]
             item = entry("slot", scope, "held", source="standalone fork lease", owner_state=bound["state"])
             item.update(
-                action=bound["action"], action_argv=bound["action_argv"], holder=slot_holder(home, lease_handle, "fork")
+                action=bound["action"],
+                action_argv=bound["action_argv"],
+                holder=slot_holder(home, lease_handle, "fork", profile=profile),
             )
         elif scope == "account" and (
             blocking := next((h for h, v in leases.items() if standalone_blocks_managed(v)), None)
@@ -567,7 +574,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 reason="Standalone lease blocks managed startup.",
                 holder=unknown_holder()
                 if lease.get("reservation_released")
-                else slot_holder(home, blocking, lease["mode"]),
+                else slot_holder(home, blocking, lease["mode"], profile=profile),
             )
         elif failed := [k for k in ("workers", "leases") if k in errors]:
             entry("slot", scope, "unverified", reason="Could not verify " + ", ".join(failed) + ".")

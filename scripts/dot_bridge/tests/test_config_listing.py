@@ -223,3 +223,24 @@ def test_inventory_shares_the_launcher_and_timer_state_across_leases(tmp_path, a
     assert [r["compute"]["autostart"] for r in report["resources"] if r["kind"] == "lease"] == ["off", "off"]
     command.assert_called_once()
     timer.assert_called_once_with(tmp_path)
+
+
+def test_inventory_discovers_the_holder_profile_once(tmp_path, account, monkeypatch):
+    from dot_bridge import compute_draft, slot_holders
+    from unittest.mock import Mock
+
+    profiles = Mock(return_value={tmp_path: "local"})
+    monkeypatch.setattr(slot_holders, "_profiles", profiles)
+    member = {"class": "dot_draft", "schema": compute_draft.SCHEMA, "reservation": {"session": "held"}}
+    registry = tmp_path / ".dot_bridge/env/leases.json"
+    lease = dict(mode="draft", state="running", compute=member)
+    registry.write_text(json.dumps({"env-" + ch * 32: lease for ch in "ab"}))
+
+    def labels():
+        report = owned_compute.inventory(tmp_path, None, account, offline=True)
+        return [row["compute"]["holder"]["profile"] for row in report["resources"] if row["kind"] == "lease"]
+
+    assert labels() == ["local", "local"]
+    profiles.assert_called_once()
+    profiles.return_value = {tmp_path: None}
+    assert labels() == [None, None]

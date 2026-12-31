@@ -27,9 +27,14 @@ def _profiles():
         return None
 
 
+def holder_profile(home):
+    homes = _profiles()
+    return homes.get(home, "current") if homes is not None else None
+
+
 def profile_name(home):
     """The name that the user gave this profile."""
-    return (_profiles() or {}).get(home) or "current"
+    return holder_profile(home) or "current"
 
 
 def unknown_holder():
@@ -61,8 +66,7 @@ def holder(home, handle, kind, *, profile=None):
     if kind == "worker":
         handle = handle[:12]
     if profile is None:
-        homes = _profiles()
-        profile = homes.get(home, "current") if homes is not None else None
+        profile = holder_profile(home)
     if profile is None:
         return unknown_holder()
     return dict(handle=handle, profile=profile, kind=kind)
