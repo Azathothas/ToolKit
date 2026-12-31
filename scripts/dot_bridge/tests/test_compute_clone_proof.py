@@ -386,3 +386,29 @@ def test_final_inspection_reads_stage_once_and_rejects_stale_receipt(tmp_path, m
     data.write_text("other")
     with pytest.raises(prepared.files.Conflict):
         check()
+
+
+def test_bundled_guest_can_open_the_next_control_login(tmp_path):
+    from pathlib import Path
+    import shutil
+    import subprocess
+    import sys
+    from dot_bridge import compute_clone_wire as wire
+
+    if sys.platform != "linux":
+        import pytest
+
+        pytest.skip("The source guest opens the second guest login on Linux")
+    package = tmp_path / "dot_bridge"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    for module in wire.MODULES:
+        shutil.copy(Path(wire.__file__).with_name(module + ".py"), package)
+    program = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from dot_bridge.compute_clone_wire import call
+reply = "import sys; sys.stdin.buffer.read(); print('{\\"value\\":true}')"
+assert call([sys.executable, "-IS", "-c", reply], {"verb": "ping"}, timeout=15) is True
+"""
+    subprocess.run([sys.executable, "-IS", "-c", program, str(tmp_path)], check=True, timeout=30)

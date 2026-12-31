@@ -69,29 +69,39 @@ def header(stream, value):
 
 
 class Peer:
-    def __init__(self, argv, proc=subprocess.Popen):
-        self.child = proc(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    def __init__(self, argv, proc=None):
+        if proc is None:
+            from . import ssh_family
+
+            proc, self.stop = ssh_family.open_ssh, ssh_family.stop
+        else:
+            self.stop = lambda child: child.kill()
+        self.connection = proc(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.deadline = math.inf
         self.closed = threading.Event()
         self.watcher = threading.Thread(target=self.watch, daemon=True)
-        self.watcher.start()
 
     def watch(self):
         while not self.closed.wait(1):
             if time.monotonic() > self.deadline:
-                self.child.kill()
+                self.stop(self.child)
                 return
 
     def __enter__(self):
+        self.child = self.connection.__enter__()
+        try:
+            self.watcher.start()
+        except BaseException:
+            self.stop(self.child)
+            self.connection.__exit__(*sys.exc_info())
+            raise
         return self
 
     def __exit__(self, *args):
         self.closed.set()
-        self.child.kill()
-        self.child.wait()
-        self.child.stdin.close()
-        self.child.stdout.close()
         self.watcher.join()
+        self.stop(self.child)
+        self.connection.__exit__(*args)
 
     def request(self, action, *args, data=b""):
         self.deadline = time.monotonic() + TIMEOUT
