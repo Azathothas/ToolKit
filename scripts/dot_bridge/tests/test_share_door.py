@@ -619,30 +619,40 @@ def test_no_number_of_a_receiver_takes_the_order_from_the_lists(machine):
         (machine.top / "revision").unlink()
 
 
+@pytest.mark.parametrize("claimed", ["init", "parent", "unmarked"])
 @pytest.mark.parametrize("hint", ["listener", ".log", ".jobs"])
-def test_a_note_cannot_claim_an_unrelated_process(tmp_path, monkeypatch, hint):
+def test_a_note_cannot_claim_an_unrelated_process(tmp_path, monkeypatch, hint, claimed):
     monkeypatch.setattr(share_door, "root", lambda: tmp_path)
     folder = tmp_path / A
     (folder / "run").mkdir(parents=True)
     unmarked = subprocess.Popen(["sleep", "60"])
-    marked = subprocess.Popen(["sleep", "60"], env={**os.environ, share_door.MARK: A})
+    # The pipe announces that exec installed the mark and that the unmarked child is running.
+    program = "import subprocess, sys; child = subprocess.Popen(['sleep', '60'], env={}); print(child.pid, flush=True); sys.stdin.read(); child.terminate(); child.wait()"
+    marked = subprocess.Popen(
+        [sys.executable, "-c", program],
+        env={**os.environ, share_door.MARK: A},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    child_pid = int(marked.stdout.readline())
     sent = set()
     monkeypatch.setattr(share_door, "strike", lambda pid, *_: sent.add(pid))
     monkeypatch.setattr(share_door.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=""))
     monkeypatch.setattr(share_door.time, "sleep", lambda _: None)
     try:
-        note = f"{unmarked.pid}-{share_door.birth(unmarked.pid)}"
+        pid = {"init": 1, "parent": os.getppid(), "unmarked": unmarked.pid}[claimed]
+        note = f"{pid}-{share_door.birth(pid)}"
         if hint == "listener":
             (folder / hint).write_text(note)
             share_door.close_listener(folder)
         else:
             (folder / "run" / f"0-{note}{hint}").touch()
-        share_door.end(lambda: share_door.members(A))
-        assert sent == {marked.pid}
+        share_door.end(lambda: share_door.members(A) - sent)
+        assert sent == {marked.pid, child_pid}
     finally:
-        for child in (unmarked, marked):
-            child.kill()
-            child.wait()
+        marked.communicate()
+        unmarked.kill()
+        unmarked.wait()
 
 
 def test_protected_roots_do_not_open_their_subtrees(monkeypatch):
