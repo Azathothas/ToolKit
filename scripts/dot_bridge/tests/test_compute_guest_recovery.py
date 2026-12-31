@@ -604,3 +604,29 @@ def test_reap_never_delivered_persistent_key(lease, monkeypatch, tmp_path, consu
             execute("join")
         service.api.revoke_key.assert_called_once_with("test-key-id")
     service._delete_node.assert_not_called()
+
+
+def test_unenrolled_guest_can_follow_the_reported_resume_command(lease, monkeypatch):
+    from dot_bridge import cloud_worker_env, compute_maintenance
+
+    row = admitted_row(lease, guest_options=dict(persistent=False, enrollment_optional=True))
+    row["compute"]["publication"]["name"] = cloud_worker_env.COMPUTE_CONFIG_NAME
+    row["compute"]["checks"]["guest_tailnet"] = dict(ok=False, reason="skipped_unconfigured")
+    lease.m._store(HANDLE, row)
+    report = admission.derive(lease.m, HANDLE, row)
+    repair = f"dot_bridge compute up --resume {HANDLE} --tailscale-credential-file FILE"
+    assert sum(repair in line for line in report["advice"]) == 1
+    path = lease.m.home / "synthetic"
+    path.write_text("tskey-api-synthetic", encoding="utf-8")
+    lease.m.tailscale_credential_file = str(path)
+    seen = []
+
+    def readmit(manager, worker, row):
+        seen.append((worker, row["compute"]["tailscale_credential_file"], dict(row["compute"]["guest_options"])))
+        return False
+
+    monkeypatch.setattr(compute_maintenance, "spawn", lambda home: None)
+    monkeypatch.setattr(admission, "admit_steadily", readmit)
+    args = _build_parser().parse_args(["compute", "up", "--resume", HANDLE, "--tailscale-credential-file", str(path)])
+    admission.launch(lease.m, args)
+    assert seen == [(HANDLE, str(path.resolve()), dict(persistent=True, enrollment_optional=False))]

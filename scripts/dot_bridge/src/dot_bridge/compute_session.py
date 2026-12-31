@@ -1152,10 +1152,10 @@ def open_portal(connect_once, deadline):
 JUST_PROVEN_S = 15
 
 
-def dial(manager, worker, row, connect, deadline, caller_ticket):
+def dial(manager, worker, row, connect, deadline, caller_ticket, *, host_plane=False):
     """Open the portal. If that fails, a login on a proof of the last minutes asks what became of the machine, and
     the relay of a guest starts again. A failed dial is never a proof that the lease works."""
-    from .compute_admission import LeaseRowChanged, proof_age, prove, standing_proof, ticket_entry
+    from .compute_admission import LeaseRowChanged, proof_age, prove, standing_proof, standing_host_proof, ticket_entry
     from .compute_errors import Outcome, classify_failure
     from .upstream import request_deadline
 
@@ -1163,21 +1163,37 @@ def dial(manager, worker, row, connect, deadline, caller_ticket):
     entry = ticket_entry(member, caller_ticket)
     if entry and entry["kind"] != "session":
         return open_portal(connect, deadline)
-    standing = standing_proof(member, worker)
+    if host_plane:
+        if not standing_host_proof(member):
+            return open_portal(connect, deadline)
+        standing, age = True, time.time() - member["host_proof"]["wall"]
+    else:
+        standing, age = standing_proof(member, worker), proof_age(member)
     try:
         return connect()
     except Exception as exc:
-        no_machine = "guest_options" in member and http_status(exc) in (502, 503, 504)
+        no_machine = not host_plane and "guest_options" in member and http_status(exc) in (502, 503, 504)
         final = classify_failure(exc, scope="portal") != Outcome.TRANSIENT
         # The machine can have stopped right after the last proof, so a refusal always asks for a new one.
-        asks = standing and (final or proof_age(member) > JUST_PROVEN_S)
+        asks = standing and (final or age > JUST_PROVEN_S)
         if final and not asks:
             raise
     with request_deadline(deadline):
         if asks:
             try:
-                prove(manager, worker, row, renews=False)  # Raises what a proof before the dial had raised.
+                if host_plane:
+                    from .compute_admission import AdmissionEvidence, authority_check, enough_time, live_proof
+
+                    with authority_check(manager, worker, row, locked=False):
+                        _, grant = live_proof(manager, worker, row, container=True)
+                    current, grant = AdmissionEvidence.partial(member, grant).commit_read(manager, worker, row)
+                    require(standing_host_proof(current["compute"]), "Container proof expired or changed.")
+                    enough_time(current, grant)
+                else:
+                    prove(manager, worker, row, renews=False)
             except LeaseRowChanged:
+                if host_plane:
+                    raise
                 pass  # Another login repaired it meanwhile, or the next dial says what it is.
             except Exception as exc:
                 exc.from_the_proof = True  # So it is about the machine and not about the portal.
@@ -1344,7 +1360,7 @@ def _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_
                 raise
 
         if host_plane:
-            return open_portal(connect, deadline)
+            return dial(manager, worker, row, connect, deadline, caller_ticket, host_plane=True)
         return dial(manager, worker, row, connect, deadline, caller_ticket)
 
     around = manager, worker, row, deadline
@@ -1451,8 +1467,10 @@ def write_ssh_names(home, read):
     from .fileio import _ensure_private_dir, atomic_write_bytes
 
     path = names_file(home)
-    if not path.exists() and not guest_aliases(read()):
-        return  # Nobody has a name, so nothing is made for it.
+    if not path.exists():
+        rows = read()
+        if not guest_aliases(rows):
+            return rows  # Nobody has a name, so nothing is made for it.
     _ensure_private_dir(path.parent.parent)
     _ensure_private_dir(path.parent)
     with FileLock(str(path) + ".lock", timeout=NAMES_WAIT_S):
@@ -1464,12 +1482,17 @@ def write_ssh_names(home, read):
             before = None
         if data != before and (before is not None or guest_aliases(rows)):
             atomic_write_bytes(path, data, require_private=True)
+    return rows
 
 
-def check_config_route(route, host=None):
+def check_config_route(home, route, host=None):
     if route == "tailnet":
         raise ValidationError(
-            f"SSH configuration uses a proxy. Connect directly with dot_bridge compute ssh {host or 'LEASE'} --route tailnet."
+            f"SSH configuration uses a proxy. Connect directly with dot_bridge compute ssh {host or 'LEASE'} --route tailnet.",
+            details={
+                "argument": "--route",
+                "next_argv": [*installed_argv(home), "compute", "ssh", host or "LEASE", "--route", "tailnet"],
+            },
         )
 
 
@@ -1477,7 +1500,7 @@ def ssh_config(home, route="auto", *, host=None, worker=None, replacement_copy=N
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr or NAME.dbr with the pinned key."""
     from .compute_rendezvous import selected
 
-    check_config_route(route, host)
+    check_config_route(home, route, host)
     target = handle_of(worker) + SUFFIX if bind else "%n"
     base = installed_argv(home)
     proxy = [*base, "compute", "proxy"]

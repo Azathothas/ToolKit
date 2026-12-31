@@ -185,7 +185,9 @@ def test_tailnet_refuses_before_writing(setup, capsys, all_profiles):
         argv.remove("--all-profiles")
     config.write_bytes(b"# existing")
     assert cli.main([*argv, "--route", "tailnet", "--json"]) != 0
-    assert "compute ssh LEASE --route tailnet" in json.loads(capsys.readouterr().out)["detail"]
+    report = json.loads(capsys.readouterr().out)
+    assert "compute ssh LEASE --route tailnet" in report["detail"]
+    assert report["next_argv"][-5:] == ["compute", "ssh", "LEASE", "--route", "tailnet"]
     assert config.read_bytes() == b"# existing"
 
 

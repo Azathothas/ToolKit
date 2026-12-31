@@ -668,6 +668,11 @@ def derive(manager, worker, row, *, report=True):
         admission=member.get("admission"),
     )
     out["advice"] = advice(member, checks)
+    if checks.get("guest_tailnet", {}).get("reason") == "skipped_unconfigured":
+        name = out.get("name") or worker
+        out["advice"].append(
+            f"Running without a tailnet. To join later, run dot_bridge compute up --resume {name} --tailscale-credential-file FILE."
+        )
     if "guest_options" in member:
         out["guest_end"] = compute_machine.guest_end(member)
         plan = member.get("guest_allocation") or {}
@@ -2111,14 +2116,19 @@ def launch(manager, args):
     return out, code
 
 
-def enrollment_credential(given, enrollment, route, direct):
+def enrollment_credential(given, enrollment, route, direct, *, optional=False):
     from .tailnet_worker import TailnetConfig
 
     path = TailnetConfig.credential_path(given)
     if path is None:
-        if enrollment is not None or route == "tailnet" or direct:
+        if enrollment is not None and not optional or route == "tailnet" or direct:
+            flag = (
+                ("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
+                if enrollment is not None
+                else ("--direct-tailnet" if direct else "--route tailnet")
+            )
             raise BridgeError(
-                "Tailnet enrollment needs a credential. Supply --tailscale-credential-file FILE.", code="invalid_input"
+                f"{flag} needs a credential. Supply --tailscale-credential-file FILE.", code="invalid_input"
             )
         return None
     try:
@@ -2212,26 +2222,27 @@ def launched(manager, args):
                 "route": args.route,
                 "outputs": paths(args.output or ["outputs"]),
             }
+            direct = getattr(args, "direct_tailnet", False)
+            if not getattr(args, "replacement_id", None):
+                direct = asked(manager.home, direct, getattr(args, "net", None))
             if not getattr(args, "plain", True):
+                optional = getattr(args, "enrollment_optional", False)
                 path = enrollment_credential(
                     getattr(manager, "tailscale_credential_file", None),
                     enrollment,
                     args.route,
-                    getattr(args, "direct_tailnet", False),
+                    direct,
+                    optional=optional,
                 )
                 if path:
                     request["tailscale_credential_file"] = str(path)
-                else:
-                    say(
-                        f"Starting without a tailnet. To join later, run dot_bridge compute up --resume {alias or 'LEASE'} --tailscale-credential-file FILE."
-                    )
                 size = getattr(args, "size", None)
                 request["guest_options"] = dict(
                     net=getattr(args, "net", None) or "podnet",
                     ram_percent=getattr(args, "ram_percent", None) or 80,
                     size=size,
                     persistent=bool(path) and enrollment is not False,
-                    enrollment_optional=path is None,
+                    enrollment_optional=optional or path is None,
                 )
             if alias is not None:
                 request["alias"] = alias
@@ -2245,11 +2256,12 @@ def launched(manager, args):
                 request["fleet"] = fleet  # Not given out yet (compute_fleet).
             if ident := getattr(args, "replacement_id", None):
                 request["replacement_id"] = ident
-            network = request.get("guest_options", {}).get("net")
-            direct = getattr(args, "direct_tailnet", False)
-            if not request.get("replacement_id"):
-                direct = asked(manager.home, direct, network)
             if direct:
+                if "guest_options" not in request:
+                    path = enrollment_credential(
+                        getattr(manager, "tailscale_credential_file", None), enrollment, args.route, direct
+                    )
+                    request["tailscale_credential_file"] = str(path)
                 request["direct_tailnet"] = True
             announce = getattr(args, "announce", None) or say
             if adding:  # Building another configuration can itself take several minutes.
@@ -2496,7 +2508,8 @@ def connect_host(manager, worker, args):
     """Check the container authorities before handing one pinned login to SSH."""
     row = manager.record(worker)
     require(row and row.get("state") == "running" and args.route in ("auto", "portal"), "No container route.")
-    member = local(manager, worker, row)
+    local(manager, worker, row)
+    member = row["compute"]
     if member.get("replaced"):
         raise replaced_error(member)
     if member.get("restart"):

@@ -4889,16 +4889,9 @@ def main(argv: list[str] | None = None) -> int:
                     host = args.name.removesuffix(SUFFIX) if args.name else None
                     worker = resolve_handle(manager, args.name) if args.name is not None else None
                     config = ssh_config(pctx.codex_home, route=args.route, host=host, worker=worker)
-                    rows = {}
-
-                    def records():
-                        nonlocal rows
-                        rows = manager.records()
-                        return rows
-
                     try:
                         if host is None:
-                            write_ssh_names(pctx.codex_home, records)
+                            rows = write_ssh_names(pctx.codex_home, manager.records)
                         if args.output is not None:
                             atomic_write_bytes(args.output, config.encode("utf-8"), require_private=True)
                     except OSError as exc:
@@ -5582,6 +5575,8 @@ def main(argv: list[str] | None = None) -> int:
             from .compute_lifecycle import input_failure
 
             failure = input_failure(raw_args, exc)
+            if args.compute_action == "ssh-config" and exc.details.get("argument") == "--route":
+                failure.update(error_class="local_precondition", next_argv=exc.details["next_argv"])
             if isinstance(exc, ValidationError) and exc.details.get("argument") == "--setup":
                 failure.update(error_class="local_precondition", next_argv=None)
             if args.compute_action == "up" and args.count is not None:

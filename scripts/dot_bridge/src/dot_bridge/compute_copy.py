@@ -2,6 +2,7 @@
 """Control two copy endpoints over pinned lease SSH and the user's outside SSH configuration."""
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -738,15 +739,10 @@ def attempts(way, ends, argv, forward, streams, show, say, stop):
             raise RuntimeError(STOPPED)
         opening = {RELAY: over_relay, PC: over_pc, RENDEZVOUS: lambda: pairing(streams), None: contextlib.nullcontext}
         commands = [argv(end) for end in ends]
+        opened = False
         try:
-            with contextlib.ExitStack() as stack:
-                try:
-                    grant = stack.enter_context(opening[way]())
-                except OSError:
-                    missing = next((end for end in ends if end.missing), None)
-                    if missing:
-                        raise compute_session.missing_lease(missing.host.removesuffix(".dbr")) from None
-                    raise
+            with opening[way]() as grant:
+                opened = True
                 result = transfer(ends, commands, forward, grant, streams, show, stop=stop)
                 if warning := result.get("endpoint_warning"):
                     say(warning)
@@ -775,6 +771,12 @@ def attempts(way, ends, argv, forward, streams, show, say, stop):
                 return None, 75
             say("connection lost, reconnecting")
             pause(breaks, stop)
+        except OSError:
+            if not opened:
+                missing = next((end for end in ends if end.missing), None)
+                if missing:
+                    raise compute_session.missing_lease(missing.host.removesuffix(".dbr")) from None
+            raise
 
 
 def pause(seconds, stop):
@@ -986,6 +988,7 @@ def several(args, pairs, argv, forward, manager=None):
 
 
 def command(manager, args):
+    pairs = []
     try:
         places = [args.destination, *(getattr(args, "copy_to", None) or ())]
         if len(set(places)) != len(places):
@@ -1050,6 +1053,18 @@ def command(manager, args):
         print(f"compute copy: {exc}", file=sys.stderr)
         return {"reason": exc.code, "detail": str(exc)}, 1
     except (ValueError, OSError, RuntimeError) as exc:
-        detail = copy_error(exc)
+        reason, detail = "copy_failed", copy_error(exc)
+        if isinstance(exc, OSError) and exc.errno in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH):
+            for place, ends in pairs:
+                for value, end in zip((args.source, place), ends):
+                    if end.kind == "local" or value.startswith("ssh://") or manager is None:
+                        continue
+                    name = end.host.removesuffix(".dbr")
+                    if compute_session.valid_alias(name) and not manager.records(alias=name):
+                        reason = compute_session.NO_ACTIVE_RECORD
+                        detail = f"{detail}. {compute_session.missing_lease_text(name)}"
+                        break
+                if reason == compute_session.NO_ACTIVE_RECORD:
+                    break
         print(f"compute copy: {detail}", file=sys.stderr)
-        return ({"reason": "copy_failed", "detail": detail} if args.as_json else None), 1
+        return ({"reason": reason, "detail": detail} if args.as_json else None), 1

@@ -2146,14 +2146,15 @@ def test_two_bundled_peers_update_the_existing_inode(folders):
     assert receipt["sent"] == 0 and os.path.samestat(original, (dst / "file").stat())
 
 
-def test_absent_lease_offline_has_json_recovery(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("name", ["absent.dbr", "absent"])
+def test_absent_lease_offline_has_json_recovery(tmp_path, monkeypatch, capsys, name):
     import errno
 
     def offline(*args, **kwargs):
         raise OSError(errno.ENETUNREACH, "Network is unreachable")
 
     monkeypatch.setattr(copy, "over_relay", offline)
-    code = cli.main(["--codex-home", str(tmp_path), "compute", "copy", "absent.dbr:/a", "ssh://remote/b", "--json"])
+    code = cli.main(["--codex-home", str(tmp_path), "compute", "copy", f"{name}:/a", "ssh://remote/b", "--json"])
     assert code == 1
     report = json.loads(capsys.readouterr().out)
     assert report["reason"] == "no_active_record"

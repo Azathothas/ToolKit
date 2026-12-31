@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Container admission with timed authority reads and a simulated SSH transport."""
 
+import json
 import time
 from types import SimpleNamespace
 
@@ -42,6 +43,7 @@ def host(lease, monkeypatch):  # noqa: F811
 
         return run
 
+    originals = []
     for module, attr, name in [
         (draft, "proof", "proof"),
         (admission, "proof", "proof"),
@@ -51,6 +53,7 @@ def host(lease, monkeypatch):  # noqa: F811
         (session, "origin", "origin"),
         (admission.compute_lifecycle, "grant_deadline", "grant"),
     ]:
+        originals.append((module, attr, getattr(module, attr)))
         monkeypatch.setattr(module, attr, call(name))
 
     def ssh(manager, worker, row, route, command, **kwargs):
@@ -71,6 +74,7 @@ def host(lease, monkeypatch):  # noqa: F811
     return SimpleNamespace(
         manager=manager,
         args=args,
+        originals=originals,
         events=events,
         delays=delays,
         values=values,
@@ -79,8 +83,82 @@ def host(lease, monkeypatch):  # noqa: F811
     )
 
 
-def test_container_login_calls_and_time(host):
-    host.delays.update(dict.fromkeys([*host.values, "probe", "command"], 0.05))
+def test_container_login_calls_and_time(host, lease, monkeypatch):  # noqa: F811
+    # Use the real ownership, manifest, listener, portal and grant readers. Delay each service method at its boundary.
+    for module, name, original in host.originals:
+        monkeypatch.setattr(module, name, original)
+    member = lease.m.record(HANDLE)["compute"]
+    endpoint = member["host_ssh"]
+    observations = dict(
+        daemon=True,
+        complete_tables=True,
+        lease_listening=True,
+        lease_loopback_only=True,
+        lease_socket_owned=True,
+        port=endpoint["port"],
+        boot_id=endpoint["boot_id"],
+        host_fingerprint=compute_keys.fingerprint(endpoint["host_key"]),
+        penalty_exempt=[",".join(sorted(session.EXEMPT))],
+    )
+    service_calls = [
+        "list_computers",
+        "status",
+        "READ_ONBOARDING",
+        "manifest",
+        "platform_key",
+        "listener",
+        "ListPortals",
+        "ReadEnvironmentSpec",
+    ]
+    host.delays.update(dict.fromkeys([*service_calls, "probe", "command"], 0.05))
+
+    def record(name):
+        host.events.append((name, time.monotonic()))
+        time.sleep(host.delays[name])
+
+    def response(name, value):
+        def read(*args, **kwargs):
+            record(name)
+            return value
+
+        return read
+
+    lease.backend.list_computers.side_effect = response("list_computers", {"items": []})
+    lease.m.service.status.side_effect = response("status", lease.m.service.status.return_value)
+    lease.service._call.side_effect = response("READ_ONBOARDING", lease.reply)
+    fixture_execute = lease.m.service.execute.side_effect
+
+    def execute(env, argv, **kwargs):
+        if session.GUEST_IDENTITY in argv:
+            record("listener")
+            return {"exit_code": 0, "stdout": json.dumps(observations)}
+        record("platform_key" if argv[0] == "/bin/cat" else "manifest")
+        return fixture_execute(env, argv, **kwargs)
+
+    lease.m.service.execute.side_effect = execute
+
+    def unary(method, request, **kwargs):
+        name = method.rsplit("/", 1)[-1]
+        record(name)
+        if name == "ListPortals":
+            return dict(
+                portals=dict(
+                    values=[
+                        dict(
+                            container_port=8080,
+                            protocol="PORTAL_PROTOCOL_HTTP",
+                            access=dict(scope="PORTAL_SCOPE_OWNER"),
+                            url=member["ssh"]["origin"],
+                        )
+                    ]
+                )
+            )
+        assert name == "ReadEnvironmentSpec"
+        return dict(
+            spec=dict(lease_expires_at=dict(seconds=int(member["grant"])), install_script=lease.cfg["install_script"])
+        )
+
+    lease.m.asb.unary.side_effect = unary
     runs = []
     for mode in ("cold", "standing"):
         host.events.clear()
@@ -92,7 +170,7 @@ def test_container_login_calls_and_time(host):
         assert result == (None, 0), result
         runs.append(calls)
     cold, warm = runs
-    assert sorted(cold[:-1]) == sorted(host.values) and cold[-1] == "command"
+    assert sorted(cold[:-1]) == sorted(service_calls) and cold[-1] == "command"
     assert warm == ["command"]
 
 
@@ -160,4 +238,34 @@ def test_host_reads_overlap(host, monkeypatch):
         (admission.compute_lifecycle, "grant_deadline"),
     ]:
         monkeypatch.setattr(module, name, overlap(getattr(module, name)))
+    assert host.login() == (None, 0)
+
+
+def test_failed_host_dial_records_live_replacement_before_retry(host):
+    assert host.login() == (None, 0)
+    row = host.manager.record(HANDLE)
+    host.values["identity"] = session.replacement(["host_key"])
+    attempts = []
+
+    def refused():
+        attempts.append(1)
+        raise BridgeError("Portal refused", code="environment_unverified")
+
+    with pytest.raises(session.Replaced):
+        session.dial(host.manager, HANDLE, row, refused, time.monotonic() + 5, None, host_plane=True)
+    assert attempts == [1] and host.manager.record(HANDLE)["compute"]["replaced"]
+
+
+def test_host_ticket_cannot_be_reused_while_command_runs(host, monkeypatch):
+    login = session.ssh
+
+    def active(*args, **kwargs):
+        result = login(*args, **kwargs)
+        with monkeypatch.context() as mp:
+            mp.setenv(session.TICKET_ENV, host.tokens[-1])
+            with pytest.raises(BridgeError, match="ticket"):
+                admission.authorize(host.manager, HANDLE, purpose="host-proxy")
+        return result
+
+    monkeypatch.setattr(session, "ssh", active)
     assert host.login() == (None, 0)

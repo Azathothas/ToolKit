@@ -272,6 +272,7 @@ def admit(manager, item, save, say=lambda text: None, *, source=None):
             size=guest.get("size"),
             ram_percent=guest.get("ram_percent"),
             persistent_tailnet=guest.get("persistent"),
+            enrollment_optional=guest.get("enrollment_optional", not guest.get("persistent")),
             direct_tailnet="direct_tailnet" in member,
             session_bound=member.get("session_bound", False),
             ttl="2h" if source is not None else str(max(1, int(item["deadline"] - service_time()))),
