@@ -224,6 +224,10 @@ def admit(manager, item, save, say=lambda text: None, *, source=None):
             slot["handle"] = handle
             item["outcome"] = "candidate_unconfirmed"
             return False
+        if row and slot.get("ready") and source is None and item.get("operation") != "clone":
+            from .compute_exchange import require_recovery
+
+            require_recovery(manager, row)
         return True
 
     def one(name):

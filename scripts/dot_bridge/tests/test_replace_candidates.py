@@ -365,3 +365,33 @@ def test_missing_recovery_releases_an_unspent_source_claim(tmp_path, monkeypatch
     assert code == 1 and report["machines"][0]["reason"] == "exchange_recovery_unverified"
     assert "replacement_source_claim" not in row["compute"]
     assert swap.Plan.for_target(tmp_path, "work").read()["finished"]
+
+
+def test_resumed_batch_checks_reserved_guest_before_another_purchase(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as candidates
+    from dot_bridge.errors import BridgeError
+
+    source = {"compute": {"guest_options": {}}}
+    reserved = {
+        "state": "running",
+        "compute": {"alias": "first", "guest_options": {}, "replacement_id": "op", "fleet": "op"},
+    }
+    rows = {"old": source, "paid": reserved}
+    manager = SimpleNamespace(record=rows.get, records=lambda: rows)
+    item = dict(
+        handle="old",
+        id="op",
+        names=["first", "second"],
+        candidates={"first": {"handle": "paid", "ready": True}},
+        deadline=10**10,
+    )
+    monkeypatch.setattr(
+        candidates.look,
+        "on_machine",
+        lambda m, row, *a: {"exit_code": 0, "stdout": "ready" if row is source else "missing"},
+    )
+    monkeypatch.setattr(candidates.compute_admission, "launch", lambda *a: pytest.fail("bought another candidate"))
+    with pytest.raises(BridgeError) as stopped:
+        candidates.admit(manager, item, lambda: None)
+    assert stopped.value.code == "exchange_recovery_unverified"
