@@ -56,7 +56,7 @@ def registration(home, action, *, dry_run=False, service=Gateway):
     spec = scheduler.settings(home.resolve(), launcher, service.kind)
     helper = Path(spec["helper"])
     receipt = helper.with_name("receipt.json")
-    source = Path(scheduler.__file__).read_bytes()
+    source = scheduler.check_source()
     try:
         saved = json.loads(receipt.read_bytes()) if receipt.exists() else None
         if saved and (saved.get("name") != spec["name"] or saved.get("home") != spec["home"]):

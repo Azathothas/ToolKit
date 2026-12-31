@@ -321,6 +321,14 @@ def _register_xml(name, xml, existing):
         run(["schtasks.exe", "/Create", "/TN", name, "/XML", str(path), *(["/F"] if existing else [])])
 
 
+def check_source():
+    script = Path(__file__)
+    if sys.platform != "win32":
+        # The bytes are part of the user's registration. Preserve existing POSIX tasks across this update.
+        script = script.parent / "scheduler_templates/posix_check.py"
+    return script.read_bytes()
+
+
 def shipped_check(content):
     shipped = "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf"
     return hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest() == shipped
@@ -367,7 +375,7 @@ def upgrade_gateway_task(home, launcher, *, preview=False):
             if windows_registration(spec) != (True, False, spec["python"]):
                 raise OSError("The gateway task differs after registration.")
         if refresh:
-            atomic(helper, Path(__file__).read_bytes())
+            atomic(helper, check_source())
         if saved != spec:
             atomic(receipt, json.dumps(spec).encode())
     return change_action or refresh or saved != spec

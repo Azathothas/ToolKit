@@ -220,3 +220,21 @@ def test_enable_uses_registered_task_state(profile, monkeypatch, retained):
         with pytest.raises(ValidationError, match="still disabled"):
             autostart.registration(home, "enable")
     assert ["schtasks.exe", "/Change", "/TN", spec["name"], "/ENABLE"] in calls
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_posix_registration_keeps_its_standalone_check_bytes(profile, platform, monkeypatch):
+    import hashlib
+
+    home, _ = profile
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(autostart.Gateway, "require_ready", lambda *_: None)
+    present = []
+    monkeypatch.setattr(user_scheduler, "inspect", lambda _: (bool(present), False))
+    monkeypatch.setattr(user_scheduler, "enable", lambda *_: present.append(True))
+    helper = Path(autostart.registration(home, "enable")["helper"])
+    assert (
+        hashlib.sha256(helper.read_bytes()).hexdigest()
+        == "f0884251451fdb87974de61ffbf53c13d34460291c30f219d36df1d7b22348de"
+    )
+    assert not autostart.registration(home, "status")["drift"]
