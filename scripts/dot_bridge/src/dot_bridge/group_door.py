@@ -201,7 +201,7 @@ def serve(peer, number):
 def running():
     """The process that holds the door, or None."""
     note = door.read(TOP / "runs").strip()
-    return int(note.split("-")[0]) if note and door.alive("0-" + note) else None
+    return door.door_pid(note, TOP / "group_door.py", "run")
 
 
 def shut():

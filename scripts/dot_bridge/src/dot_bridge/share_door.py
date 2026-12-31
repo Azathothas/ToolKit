@@ -109,27 +109,35 @@ def birth(pid):
     return fields[19] if len(fields) > 19 and fields[0] != "Z" else None
 
 
-def alive(note, ident, verb):
-    """`note` is SECONDS-PID-BIRTH, the name of the log of a connection. A receiver can write there too."""
-    parts = note.split("-")
-    if len(parts) != 3 or not parts[1].isascii() or not parts[1].isdecimal() or not parts[2].isdecimal():
-        return False
+def door_pid(note, program, *words, listener_fd=False, session_leader=False):
+    """Resolve a PID-BIRTH hint only for the expected live door command."""
+    pid, _, born = note.partition("-")
+    if not pid.isascii() or not pid.isdecimal() or not born.isdecimal():
+        return None
     try:
-        argv = Path(f"/proc/{parts[1]}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
-        # keep() forks from serve and starts a new session. Older doors have the same argv.
-        if verb == "listen":
-            if not argv.pop().isdigit():
-                return False
-        if len(argv) != 5 or argv[1:] != [b"-IB", os.fsencode(root() / "door.py"), verb.encode(), os.fsencode(ident)]:
-            return False
-        return (
-            re.fullmatch(rb"python[0-9.]*", os.path.basename(argv[0])) is not None
-            and os.getsid(int(parts[1])) == int(parts[1])
-            and int(parts[1]) not in ancestors()
-            and birth(parts[1]) == parts[2]
-        )
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        if listener_fd and not argv.pop().isdigit():
+            return None
+        if argv[1:] != [b"-IB", os.fsencode(program), *map(os.fsencode, words)]:
+            return None
+        number = int(pid)
+        if re.fullmatch(rb"python[0-9.]*", os.path.basename(argv[0])) is None:
+            return None
+        if session_leader and os.getsid(number) != number:
+            return None
+        return number if number not in ancestors() and birth(number) == born else None
     except (OSError, ValueError, OverflowError):
-        return False
+        return None
+
+
+def alive(note, ident, verb):
+    # keep() forks from serve and starts a new session. Older doors have the same argv.
+    return (
+        door_pid(
+            note.partition("-")[2], root() / "door.py", verb, ident, listener_fd=verb == "listen", session_leader=True
+        )
+        is not None
+    )
 
 
 def ancestors():

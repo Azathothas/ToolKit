@@ -493,3 +493,20 @@ def test_group_transfer_starts_on_both_ways(team):
     result = team.ssh("a", None, str(source), f"b:{team.top}/received", program="scp")
     assert result.returncode == 0 and (team.top / "received").read_bytes() == source.read_bytes()
     assert (relay / "attempts").read_text().splitlines() == ["both"]
+
+
+def test_group_process_record_needs_the_live_group_command(tmp_path, monkeypatch):
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door, "TOP", tmp_path)
+    (tmp_path / "group_door.py").write_text("import sys; print('ready', flush=True); sys.stdin.read()")
+    with subprocess.Popen(
+        [sys.executable, "-IB", str(tmp_path / "group_door.py"), "run"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as group:
+        try:
+            assert group.stdout.readline() == b"ready\n"
+            for pid, expected in ((group.pid, group.pid), (os.getpid(), None)):
+                (tmp_path / "runs").write_text(f"{pid}-{group_door.door.birth(pid)}")
+                assert group_door.running() == expected
+        finally:
+            group.communicate()
