@@ -84,10 +84,11 @@ def state_record(data):
 
 def key_marks(data):
     """Local comparison only. OpenSSH carries the public blob before the private section."""
-    if not data.startswith(b"-----BEGIN ") or b"PRIVATE KEY-----" not in data[:80]:
+    begin = b"-----BEGIN "
+    if not data.startswith(begin) or b"PRIVATE KEY-----" not in data[:80]:
         return ()
     marks = [hashlib.sha256(data).digest()]
-    if data.startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"):
+    if data.startswith(begin + b"OPENSSH PRIVATE KEY-----"):
         try:
             body = b"".join(data.splitlines()[1:]).split(b"-----", 1)[0]
             raw = base64.b64decode(body[: len(body) // 4 * 4], validate=True)

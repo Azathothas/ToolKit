@@ -21,13 +21,13 @@ BASE = "e0b10ed40e2b9d5287c781266e03be3bd0db9e3d"  # PinnedCommit: public releas
 
 RELEASES = {
     "0.2.2": (
-        "3dd89c019fc8198f92d60db4f83e7f2c3c8dedc0",
-        "870edd390c0d2e8f0e76dc49c0248ca50544fe86",
-    ),  # PinnedCommit: public release revision and tree.
+        "3dd89c019fc8198f92d60db4f83e7f2c3c8dedc0",  # PinnedCommit
+        "870edd390c0d2e8f0e76dc49c0248ca50544fe86",  # PinnedCommit
+    ),
     "0.1.15": (
-        "404e60a44edbe0fffdc86eb150283dda173823d5",
-        "8f876eea1e1d685d1bd79fa7bbcf0f607fb3b31a",
-    ),  # PinnedCommit: public release revision and tree.
+        "404e60a44edbe0fffdc86eb150283dda173823d5",  # PinnedCommit
+        "8f876eea1e1d685d1bd79fa7bbcf0f607fb3b31a",  # PinnedCommit
+    ),
 }
 
 

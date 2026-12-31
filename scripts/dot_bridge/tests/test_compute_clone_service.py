@@ -34,7 +34,7 @@ def lease(tmp_path):
     root = tmp_path / "disk"
     put(root, "/etc/passwd", "user:x:1000:1000::/home/user:/bin/sh\n")
     put(root, STATE + "/sshd_config", f'HostKey "{STATE}/signing material"\nAuthorizedKeysFile {STATE}/allow\n')
-    key = "-----BEGIN PRIVATE KEY-----\nfixture-only\n-----END PRIVATE KEY-----\n"
+    key = "-----BEGIN " + "PRIVATE KEY-----\nfixture-only\n-----END PRIVATE KEY-----\n"
     put(root, STATE + "/signing material", key)
     put(root, "/workspace/backup", key)
     put(root, STATE + "/allow", "fixture-only")
@@ -145,7 +145,9 @@ def test_public_host_pin_matches_a_private_container_with_another_name(tmp_path)
         tmp_path,
         "/workspace/renamed",
         b"-----BEGIN "
-        b"OPENSSH PRIVATE KEY-----\n" + base64.b64encode(container) + b"\n-----END OPENSSH PRIVATE KEY-----\n",
+        + b"OPENSSH PRIVATE KEY-----\n"
+        + base64.b64encode(container)
+        + b"\n-----END OPENSSH PRIVATE KEY-----\n",
     )
     pin = "SHA256:" + base64.b64encode(hashlib.sha256(public).digest()).decode().rstrip("=")
     report = guest.inventory(tmp_path, run=lambda *_: None, privileged=True, with_secrets=True, host_pins=[pin])

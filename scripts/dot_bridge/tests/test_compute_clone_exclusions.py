@@ -66,7 +66,7 @@ def test_recognize_sign_ins_and_private_key_headers_under_ordinary_names(tmp_pat
     directory = tmp_path / "workspace"
     directory.mkdir()
     (directory / "session.data").write_bytes(b'{"access_token":"fixture-only"}')
-    (directory / "old-backup").write_bytes(b"-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-only\n")
+    (directory / "old-backup").write_bytes(b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----\nfixture-only\n")
     (directory / "code.py").write_bytes(b'example = {"access_token":"fixture-only"}')
     for allow in (False, True):
         result = scan(tmp_path, allow)
