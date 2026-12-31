@@ -5108,6 +5108,16 @@ def create_http_server(
                             if not exc.replayed:
                                 refused.append((ctx, bundle, fields, exc))
                             raise
+                        if resume and attempt.retry_terminal and receipt.detached():
+                            # The member may refuse to attach a worker while its turn history remains readable.
+                            asb = state.bridge.state(ctx, bundle).pool.asb
+                            if receipt.settle(ctx.codex_home, asb, deadline, wait=False) is None:
+                                if "settled_text" in receipt.data:
+                                    receipt.render_settled(request, self._messages)
+                                if receipt.data.get("state") == "complete":
+                                    return receipt
+                                exc.turn_closed = "dropped"
+                                raise
                         if replay.undispatched(receipt.data):
                             # Nothing of this attempt went out. Free the member for another choice.
                             held[0] = SimpleNamespace(data=receipt.data)

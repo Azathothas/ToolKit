@@ -3309,11 +3309,19 @@ class WorkerBridge:
         else:
             known = {saved.get("last_hash"), *prefix, *(binding.prefix if binding else ())}
             news = bool(hashes) and req.items[-1].get("role") == "user" and hashes[-1] not in known
-        if not news and waited < UNCERTAIN_S and receipt.settle(pctx.codex_home, st.pool.asb, time.monotonic()):
-            # A changed envelope alone must not consume the original retry, which can still get its answer.
-            error = receipt.prior_error("has the same input and waits for its own retry", waited=waited)
-            error.reason = "prior_request_open"
-            raise error
+        if not news and waited < UNCERTAIN_S:
+            # A different key cannot consume a tool delivery or an answer belonging to the original retry.
+            if receipt.detached():
+                result = replay._operator_lookup(pctx.codex_home, st.pool.asb, saved.copy())
+                if result.status != "completed":
+                    receipt.retire(result, require_proof=True)
+            fence = receipt.data
+            if not (
+                fence.get("state") == "retired" and fence.get("phase") == "terminal" and "settled_text" not in fence
+            ):
+                error = receipt.prior_error("has the same input and waits for its own retry", waited=waited)
+                error.reason = "prior_request_open"
+                raise error
         evicted = binding is None
         binding = binding or st.store.create(key, "header", scope)
         if binding.lock.locked():

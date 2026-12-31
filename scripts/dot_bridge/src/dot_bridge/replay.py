@@ -1409,7 +1409,7 @@ class Receipt:
         error.retry_after = OUTAGE_RETRY_S
         return error
 
-    def settle(self, home, asb, deadline):
+    def settle(self, home, asb, deadline, *, wait=True):
         """Close this receipt if the service proves that its turn is over. Otherwise return the last lookup."""
         from .upstream import request_deadline
 
@@ -1425,7 +1425,7 @@ class Receipt:
                 if self.retire(result, require_proof=True, asb=asb, thread=saved_thread(home, saved)):
                     return None
                 remaining = end - time.monotonic()
-                if result.status != "in_progress" or remaining <= 0:
+                if not wait or result.status != "in_progress" or remaining <= 0:
                     return result
                 time.sleep(min(POLL_S, remaining))
 
@@ -1712,21 +1712,16 @@ def claim(home, key, *, expire=True, recover_missing=False, persist_restored=Tru
         if expire and receipt.data.get("phase") == "not_admitted":
             # Settled as never submitted, so the request may still run.
             receipt.rejected()
-        if (
+        can_replace = (
             retry_terminal
             and receipt.data.get("state") == "retired"
             and receipt.data.get("phase") == "terminal"
             and "settled_text" not in receipt.data
-        ):
-            # The pool holds the current conversation. Preserve proof until it commits a fresh intent.
-            if recover_missing:
-                closed = BridgeError(
-                    "The earlier turn ended without an answer. Retry the request.", code="conversation_conflict"
-                )
-                closed.turn_closed = "dropped"
-                raise closed
+        )
+        if can_replace and not recover_missing:
+            # The pool committed a fresh intent, so this receipt now belongs to its new submission.
             receipt.rejected()
-        if expire and (seconds := receipt.data.get("reader_timeout")):
+        if expire and not can_replace and (seconds := receipt.data.get("reader_timeout")):
             raise BridgeError(
                 f"The gateway stopped this turn after {seconds / 60:g} minutes without a reader. "
                 "Send a new message in this conversation to continue.",
@@ -1737,11 +1732,16 @@ def claim(home, key, *, expire=True, recover_missing=False, persist_restored=Tru
             and "settled_text" not in receipt.data
             and (receipt.retire() or receipt.data.get("state") == "retired")
         ):
-            closed = BridgeError(
-                "The recovery window expired. Check the prior result before starting a new conversation.",
-                code="conversation_conflict",
+            terminal = receipt.data.get("phase") == "terminal"
+            message = (
+                "The earlier turn ended without a saved answer. Send a new message in this conversation."
+                if terminal
+                else "The recovery window expired. Check the prior result before starting a new conversation."
             )
+            closed = BridgeError(message, code="conversation_conflict")
             closed.reason = "receipt_closed"
+            if can_replace:
+                closed.turn_closed = "dropped"
             raise closed
         if (
             expire

@@ -21,8 +21,6 @@ from test_pool_recovery import (
 
 
 def cut_at_limit(h, client, monkeypatch):
-    monkeypatch.setattr(replay, "READER_GRACE_S", 0)
-    monkeypatch.setattr(replay, "POLL_S", 0.05)
     h.service.steps = 0
 
     def partial(turn):
@@ -131,6 +129,9 @@ def test_ended_turn_on_limited_member_moves_to_open_member(h, monkeypatch, advan
     turn["row"]["status"] = INTERRUPTED
     dot_limits.remember_worker(home, typed("limit"), turn=turn["row"]["id"])
     h.service.limited.add(h.where()[0])
+    from dot_bridge.worker_plane import DotWorkerLimitError
+
+    h.refuse["a"] = lambda: DotWorkerLimitError("No new worker on this account.")
     if advance:
         client.say()
     answer = client.post()
