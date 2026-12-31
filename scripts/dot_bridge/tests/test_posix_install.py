@@ -532,6 +532,9 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
         if reply != "<html>temporarily unavailable</html>"
         else reply
     )
+    from test_release_git import advertisement
+
+    refs = advertisement(("a" * 40, "refs/tags/" + tag))
     # Execute the actual embedded resolver with offline HTTP replies. The build stub records the verified source bytes.
     python = bins / "python"
     python.write_text(
@@ -539,6 +542,7 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
         "import io, os, sys, urllib.request, zipfile, subprocess\nfrom pathlib import Path\n"
         "home = Path(os.environ['HOME'])\n"
         "def fetch(url, timeout):\n"
+        f"    if url.endswith('/info/refs?service=git-upload-pack'): return io.BytesIO({refs!r})\n"
         f"    if url.endswith('/commits/refs/tags/{tag}?per_page=1'): return io.BytesIO({metadata.encode()!r})\n"
         f"    assert url == {archive_url!r}\n    return (home / 'archive.zip').open('rb')\n"
         "def build(argv, **kwargs):\n"

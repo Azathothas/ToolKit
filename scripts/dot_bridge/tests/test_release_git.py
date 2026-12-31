@@ -74,3 +74,36 @@ def test_pack_with_different_commit_cannot_supply_a_tree(monkeypatch):
     monkeypatch.setattr(archive, "open_release", lambda *_a, **_kw: io.BytesIO(pack(wrong, OBJECT)))
     with pytest.raises(ValueError, match="commit"):
         archive.git_commit_tree(wrong)
+
+
+def test_resolve_under_typed_limit_uses_git_without_changing_pin(monkeypatch):
+    monkeypatch.setattr(archive, "git_tag_commit", lambda ref: COMMIT if ref == TAG else pytest.fail(ref))
+    monkeypatch.setattr(archive, "git_commit_tree", lambda oid: TREE if oid == COMMIT else pytest.fail(oid))
+
+    def limited(url):
+        raise archive.ReleaseLimit("quota")
+
+    expected = archive.REPOSITORY + f"/archive/{COMMIT}.zip#subdirectory=scripts/dot_bridge", "tree-" + TREE
+    for ref in (TAG, COMMIT):
+        assert archive.resolve_archive(ref, read=limited) == expected
+        assert (
+            archive.resolve_archive(ref, read=lambda url: {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}})
+            == expected
+        )
+
+
+def test_moved_tag_aborts_before_download(monkeypatch):
+    monkeypatch.setattr(archive, "git_tag_commit", lambda tag: "4" * 40)
+    with pytest.raises(ValueError, match="tag.*differs"):
+        archive.resolve_archive(TAG, read=lambda url: {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}})
+
+
+def test_unknown_publication_status_never_offers_a_git_tag(monkeypatch):
+    from dot_bridge import updater
+
+    monkeypatch.setattr(
+        updater, "release_metadata", lambda url: (_ for _ in ()).throw(archive.ReleaseLimit("Retry at reset."))
+    )
+    for pin in (None, "dot-bridge-v0.2.3"):
+        with pytest.raises(ValueError, match="Cannot confirm a published stable release"):
+            updater.release(pin)

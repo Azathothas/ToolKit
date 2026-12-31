@@ -71,7 +71,10 @@ def release(pin):
     tags = []
     while True:
         url = f"{API}/tags/{pin}" if pin else f"{API}?per_page=100&page={page}"
-        rows = release_metadata(url)
+        try:
+            rows = release_metadata(url)
+        except release_archive.ReleaseLimit as exc:
+            raise ValueError(f"Cannot confirm a published stable release. {exc}") from None
         rows = [rows] if pin else rows
         if not isinstance(rows, list):
             raise ValueError("Invalid release list. Check access to the release site, then retry.")

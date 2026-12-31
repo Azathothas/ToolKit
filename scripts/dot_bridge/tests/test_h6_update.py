@@ -1161,6 +1161,10 @@ def test_install_pins_archive_before_starting_uv(tmp_path, monkeypatch, sha):
     tag = "dot-bridge-v0.2.5"
     calls = []
 
+    monkeypatch.setattr(
+        updater.release_archive, "git_tag_commit", lambda ref: "a" * 40 if ref == tag else pytest.fail(ref)
+    )
+
     def commit(url, timeout):
         assert url.endswith("/commits/refs/tags/" + tag + "?per_page=1")
         return BytesIO(json.dumps(dict(sha=sha, commit={"tree": {"sha": "b" * 40}})).encode())
