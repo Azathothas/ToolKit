@@ -713,7 +713,9 @@ def observe_desktop(home, agent, method, status, body=""):
             body.strip(),
             re.I,
         ):
-            _desktop_refusals[home] = (version, method, time.monotonic())
+            # Keep the latest diagnostics when the gateway has seen many distinct profiles.
+            _desktop_refusals.pop(home, None)
+            remember(_desktop_refusals, home, (version, method, time.monotonic()))
 
 
 def desktop_refused(home):

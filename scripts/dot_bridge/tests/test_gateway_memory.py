@@ -329,3 +329,24 @@ def test_binary_version_cache_releases_old_paths(tmp_path, monkeypatch):
     for index in range(129):
         assert runtime_env.codex_binary_version(str(tmp_path / str(index))) == "1.2.3"
     assert len(runtime_env._BINARY_VERSIONS) == 128
+
+
+def test_repeated_desktop_refusals_keep_the_recent_profiles(tmp_path, monkeypatch):
+    from dot_bridge import runtime_env
+
+    monkeypatch.setattr(runtime_env, "_desktop_refusals", {})
+    monkeypatch.setattr(runtime_env, "detect_codex_desktop_version", lambda: "1.0")
+
+    def refuse(index):
+        runtime_env.observe_desktop(
+            tmp_path / str(index), "Codex Desktop/1.0 test", "Read", 426, "Unsupported Codex Desktop version 1.0"
+        )
+
+    for index in range(128):
+        refuse(index)
+    refuse(0)
+    refuse(128)
+    assert len(runtime_env._desktop_refusals) == 128
+    assert runtime_env.desktop_refused(tmp_path / "0") == "1.0"
+    assert runtime_env.desktop_refused(tmp_path / "1") is None
+    assert runtime_env.desktop_refused(tmp_path / "128") == "1.0"
