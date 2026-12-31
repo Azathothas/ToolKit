@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: 0BSD
+"""Installed upgrade from the public 0.2.2 release to the candidate wheel."""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+from conftest import write_auth_json
+from ports import free_port
+import home_021
+import pytest
+
+FIXTURES = Path(__file__).parent / "fixtures/update_022"
+WHEEL = os.environ.get("DOT_BRIDGE_TEST_WHEEL")
+PREVIOUS = os.environ.get("DOT_BRIDGE_TEST_PREVIOUS_WHEEL")
+SOURCE = os.environ.get("DOT_BRIDGE_TEST_PREVIOUS_PROJECT")
+pytestmark = pytest.mark.skipif(
+    not (WHEEL and PREVIOUS and SOURCE), reason="requires both release wheels and 0.2.2 tests"
+)
+TAG = "dot-bridge-v0.2.3"
+
+
+@pytest.fixture
+def pc(tmp_path, request):
+    home = tmp_path / "home/user"
+    home.mkdir(parents=True)
+    bins, tools = tmp_path / "bin", tmp_path / "tools"
+    exe = ".exe" if os.name == "nt" else ""
+    launcher = bins / ("dot_bridge" + exe)
+    root = tools / "dot-bridge"
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("DOT_BRIDGE", "CG_", "CLAUDE", "CODEX"))}
+    env.update(
+        HOME=str(home),
+        USERPROFILE=str(home),
+        LOCALAPPDATA=str(home / "Local"),
+        APPDATA=str(home / "Roaming"),
+        CODEX_HOME=str(home / ".codex"),
+        CG_PROFILES_CONFIG=str(home / "profiles.json"),
+        XDG_DATA_HOME=str(home / "data"),
+        XDG_CACHE_HOME=str(home / "cache"),
+        XDG_CONFIG_HOME=str(home / "config"),
+        UV_TOOL_DIR=str(tools),
+        UV_TOOL_BIN_DIR=str(bins),
+        PATH=os.pathsep.join([str(bins), os.environ["PATH"]]),
+        UPGRADE_TEST_ROOT=str(tmp_path),
+        UPGRADE_TEST_CANDIDATE=str(Path(WHEEL).resolve()),
+        UPGRADE_TEST_PREVIOUS=str(Path(PREVIOUS).resolve()),
+        PYTHONPATH=str(FIXTURES),
+        GIT_ALLOW_PROTOCOL="file",
+        DOT_BRIDGE_BASE_URL="http://127.0.0.1:1",
+        DOT_BRIDGE_ASB_URL="http://127.0.0.1:1",
+    )
+    Path(env["CODEX_HOME"]).mkdir()
+    for var in ("VIRTUAL_ENV", "PYTHONHOME"):
+        env.pop(var, None)
+
+    def run(*args, expected=0, stdin="", extra=None):
+        done = subprocess.run(
+            args, cwd=tmp_path, env=env | (extra or {}), input=stdin, capture_output=True, encoding="utf-8", timeout=150
+        )
+        if expected is not None and done.returncode != expected:
+            # Never dump JSON records, credentials or gateway command output in a failed assertion.
+            try:
+                reason = json.loads(done.stdout).get("error")
+            except (ValueError, AttributeError):
+                reason = None
+            pytest.fail(
+                f"{Path(args[0]).name} returned {done.returncode} (expected {expected}): "
+                f"{reason or done.stderr[-1200:]}",
+                pytrace=False,
+            )
+        return done
+
+    legacy = getattr(request, "param", None) == "legacy"
+    origin = os.environ.get("DOT_BRIDGE_TEST_ORIGIN_WHEEL")
+    if legacy and not origin:
+        pytest.skip("requires the 0.1.15 wheel to create the original installation")
+    run("uv", "tool", "install", "--python", "3.13", str(Path(origin if legacy else PREVIOUS).resolve()))
+    run(
+        root / ("Scripts/python.exe" if os.name == "nt" else "bin/python"),
+        "-c",
+        "import sys; from pathlib import Path; from installed_guard import protect; protect(Path(sys.prefix))",
+    )
+    if legacy:
+        assert json.loads(run(launcher, "version", "--json").stdout)["version"] == "0.1.15"
+        run(launcher, "gateway", "configure", "--mode", "worker", "--port", "18124")
+        run(launcher, "update", "--to", "dot-bridge-v0.2.2", "--json")
+    assert json.loads(run(launcher, "version", "--json").stdout)["version"] == "0.2.2"
+    return SimpleNamespace(
+        run=run,
+        root=root,
+        launcher=launcher,
+        env=env,
+        home=home,
+        tmp=tmp_path,
+        python=Path("Scripts/python.exe" if os.name == "nt" else "bin/python"),
+    )
+
+
+def make_home(pc, *, seed="seed.py", name="made"):
+    # Run the release's own fleet fixture with its matching source and stand-in service.
+    release = Path(SOURCE).resolve()
+    tests = pc.tmp / (name + "-tests")
+    tests.mkdir()
+    shutil.copy2(release / "tests/conftest.py", tests)
+    (tests / "seed_fleet.py").write_text(home_021.MAKER, encoding="utf-8")
+    shutil.copyfile(FIXTURES / seed, tests / "test_seed.py")
+    base = pc.tmp / name
+    paths = (release / "src", release / "tests", release / "tests/offline")
+    result = pc.run(
+        sys.executable,
+        "-m",
+        "pytest",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts=",
+        "-q",
+        "--tb=short",
+        "--basetemp",
+        base,
+        tests / "test_seed.py",
+        extra={
+            "PYTHONPATH": os.pathsep.join(map(str, paths)),
+            "UPGRADE_TEST_USER_HOME": str(pc.home),
+            "UPGRADE_TEST_PROFILE": name,
+        },
+        expected=None,
+    )
+    assert result.returncode == 0, result.stdout[-2200:]
+    (made,) = {p.parent.resolve() for p in base.glob("*/made.json")}
+    return made
+
+
+@contextmanager
+def services(pc, home):
+    cli = pc.launcher
+    port = free_port()
+    members = {n: pc.home / n for n in ("left", "right")}
+    for name, path in members.items():
+        write_auth_json(path, account_id="workspace", user_id=name)
+    config = {"profiles": {n: {"codexHomeDir": str(h)} for n, h in members.items()}}
+    Path(pc.env["CG_PROFILES_CONFIG"]).write_text(json.dumps(config), encoding="utf-8")
+    pc.run(cli, "pool", "create", "team", "--members", "left,right", "--same-workspace", "--share-history")
+    pc.run(
+        cli, "gateway", "configure", "--mode", "worker", "--port", str(port), "--dot-pool", "team", "--no-idle-refresh"
+    )
+    pc.run(
+        pc.root / pc.python,
+        "-IB",
+        "-c",
+        "import sys; from pathlib import Path; from dot_bridge.install_mcp import update_codex_provider_config; "
+        "update_codex_provider_config(Path(sys.argv[1]), base_url=sys.argv[2], set_default=True)",
+        home,
+        f"http://127.0.0.1:{port}/v1",
+    )
+    with subprocess.Popen(
+        [pc.root / pc.python, "-IB", "-m", "dot_bridge.compute_maintenance", home],
+        env=pc.env,
+        cwd=pc.tmp,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as timer:
+        try:
+            wait_for_visit(home, "0.2.2")
+            pc.run(cli, "gateway", "start")
+            time.sleep(5.5)  # The updater requires five idle seconds before it can restart an owned gateway.
+            yield timer
+        finally:
+            pc.run(cli, "gateway", "stop", expected=None)
+            pc.run(cli, "compute", "autostart", "stop", expected=None)
+            if timer.poll() is None:
+                timer.terminate()
+
+
+def wait_for_visit(home, version):
+    log = home / "timer-visits"
+    end = time.monotonic() + 45
+    while time.monotonic() < end:
+        if log.exists() and any(
+            line.startswith(version + " ") and line.endswith(" 3") for line in log.read_text().splitlines()
+        ):
+            return
+        time.sleep(0.1)
+    pytest.fail(f"The {version} timer did not visit the three leases")
+
+
+def test_installed_upgrade_preserves_released_home(pc):
+    home = make_home(pc)
+    pc.env["CODEX_HOME"] = str(home)
+    cli = pc.launcher
+    registry = home / ".dot_bridge/env/leases.json"
+    saved = [registry, home / "auth.json"]
+    pc.run(cli, "compute", "ssh-config", "--output", home / "saved.conf")
+    saved.append(home / "saved.conf")
+    before = [hashlib.sha256(p.read_bytes()).digest() for p in saved]
+    with services(pc, home) as timer:
+        report = json.loads(pc.run(cli, "update", "--json").stdout)
+        gateway = report["gateways"][str(home)]
+        assert gateway["healthy"] and gateway["running_version"].startswith("0.2.3")
+        status = json.loads(pc.run(cli, "gateway", "status", "--json").stdout)
+        assert status["healthy"] and status["settings"]["dot_pool"] == "team"
+        wait_for_visit(home, "0.2.3")
+        assert timer.wait(15) == 0
+    assert report["install_required"] and report["path_version"] == "0.2.3" and not report["profile_errors"]
+    assert (home / "mirror-used").exists()
+    assert json.loads(pc.run(cli, "version", "--json").stdout)["version"] == "0.2.3"
+    assert [hashlib.sha256(p.read_bytes()).digest() for p in saved] == before
+    inventory = json.loads(pc.run(cli, "compute", "list", "--offline", "--json").stdout)
+    assert not inventory["errors"]
+    assert {r["name"] for r in inventory["resources"] if r["kind"] == "lease"} == json.loads(
+        registry.read_bytes()
+    ).keys()
+    python = pc.root / ".bridge-versions" / TAG / "tools/dot-bridge" / pc.python
+    pc.run(python, "-IB", FIXTURES / "read_home.py", home)
+
+
+@pytest.mark.parametrize("pc", ["legacy"], indirect=True)
+def test_installation_started_at_0115(pc):
+    cli = pc.launcher
+    report = json.loads(pc.run(cli, "update", "--to", TAG, "--json").stdout)
+    assert report["previous_version"] == "dot-bridge-v0.2.2" and report["path_version"] == "0.2.3"
+    assert json.loads(pc.run(cli, "version", "--json").stdout)["version"] == "0.2.3"
+    settings = json.loads((Path(pc.env["CODEX_HOME"]) / ".dot_bridge/gateway-settings.json").read_bytes())
+    assert settings["port"] == 18124 and settings["mode"] == "worker"
