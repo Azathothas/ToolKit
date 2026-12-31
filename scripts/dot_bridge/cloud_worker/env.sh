@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # env.sh: the dot-bridge cloud worker's shell environment. POSIX sh; read by ~/.profile, by the top
 # of ~/.bashrc and, when the setup had root, by /etc/profile.d. Reading it twice changes nothing.
 
