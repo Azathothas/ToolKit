@@ -2240,8 +2240,14 @@ def manage(
         if not log_rotated:
             extra["log_rotation"] = "skipped: a previous log is held open; appended instead"
         deadline = time.monotonic() + START_TIMEOUT_SECONDS
-        while proc.poll() is None and time.monotonic() < deadline:
-            if _active(root) and _probe(settings.port, token, instance):
+        owner_seen = False
+        while proc.poll() is None:
+            owns_home = _active(root)
+            if owns_home and not owner_seen:
+                # The supervisor has claimed the home. Its listener now has to start and answer the health probe.
+                owner_seen = True
+                deadline = time.monotonic() + START_TIMEOUT_SECONDS
+            if owns_home and _probe(settings.port, token, instance):
                 done = dict(out, running=True, healthy=True, serving="gateway", settings_match=True, **extra)
                 done.update(
                     running_version=checkout_version,
@@ -2257,6 +2263,8 @@ def manage(
                 if not token_only or not (root / "gateway-settings.json").is_file():
                     _save_settings(root, settings)
                 return {"token": token} if token_only else done
+            if time.monotonic() >= deadline:
+                break
             time.sleep(0.1)
         if proc.poll() is None:
             # Graceful first: the child honours its stop file and closes its dispatcher.
