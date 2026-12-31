@@ -1838,3 +1838,23 @@ def test_copy_uv_package_from_local_cache(folders):
     assert {p.relative_to(dst) for p in dst.rglob("*") if p.is_file()} == expected
     for name in expected:
         assert (site / name).read_bytes() == (dst / name).read_bytes()
+
+
+@pytest.mark.parametrize("multiple", [False, True])
+def test_last_copy_line_counts_omissions(many, monkeypatch, multiple):
+    missing = {"omitted_links": ["broken", "denied"], "omitted_state": ["listener.pid"]}
+
+    def transfer(ends, *args, **kwargs):
+        if ends[1].host.startswith("other"):
+            return {"bytes": 0}
+        return {"bytes": 0, **missing, "links_requiring_privilege": ["denied"], "extra_files": 1}
+
+    monkeypatch.setattr(copy, "transfer", transfer)
+    more = ("--to", "other:/dst") if multiple else ()
+    result, code, err = many.run("./src", "lease:/dst", *more, "--json")
+    assert code == 0
+    row = result["receivers"][0] if multiple else result
+    assert all(row[key] == value for key, value in missing.items())
+    final = err.splitlines()[-1]
+    assert "3 entries omitted" in final
+    assert all(repr(name) in final for name in ("listener.pid", "broken", "denied"))

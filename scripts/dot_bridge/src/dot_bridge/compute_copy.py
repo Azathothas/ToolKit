@@ -776,6 +776,21 @@ def copy_status(result):
     return "complete"
 
 
+def omission_warning(results):
+    total = 0
+    examples = []
+    for result in results:
+        for key in ("omitted_state", "omitted_links"):
+            paths = result.get(key, ())
+            total += len(paths)
+            where = f" at {result['destination']!r}" if "destination" in result else ""
+            examples.extend(repr(path) + where for path in paths[: 3 - len(examples)])
+    if total:
+        noun = "entry" if total == 1 else "entries"
+        return f"Warning, {total} {noun} omitted, including " + ", ".join(examples) + "."
+    return ""
+
+
 def told_end(result):
     """`300.0 MB in 14.2 s, 21.1 MB/s over the relay with 10 connections`"""
     if "seconds" not in result:
@@ -949,6 +964,8 @@ def several(args, pairs, argv, forward, manager=None):
             tell(f"For {other}: {command_text(words, powershell=not powershell)}")
         status = "complete" if all(copy_status(r) == "complete" for r in results) else "verified, some with omissions"
         tell(f"{len(results) - len(failed)} of {len(results)} are {status}. For the rest: {command_text(words)}")
+    if warning := omission_warning(results):
+        tell(warning)
     codes = {r["exit_code"] for r in failed}
     code = 0 if not failed else codes.pop() if len(codes) == 1 else 1
     return ({"source": args.source, "receivers": results} if args.as_json else None), 130 if stop.is_set() else code
@@ -1004,6 +1021,8 @@ def command(manager, args):
             result, code = one(pairs[0][1], argv, forward, args.streams, via=args.via, manager=manager)
             if result and (text := told_end(result)):
                 print(f"compute copy: {copy_status(result)}. {text}", file=sys.stderr)
+                if warning := omission_warning([result]):
+                    print(warning, file=sys.stderr)
             return (result if args.as_json else None), code
     except KeyboardInterrupt:
         return None, 130
