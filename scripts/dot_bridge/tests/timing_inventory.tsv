@@ -1936,9 +1936,8 @@ test_runtime_hardening.py	142	_until	time.sleep	0.01
 test_runtime_hardening.py	157	test_turn_cap_ignores_time_spent_in_client_tools	time.sleep	0.3
 test_runtime_hardening.py	168	test_turn_cap_still_stops_a_turn_that_uses_too_much_server_time	AsbTurnDriver(interrupt_grace_s)	0.0
 test_runtime_hardening.py	364	test_concurrent_catalog_misses_share_one_fetch	time.sleep	0.1
-test_runtime_hardening.py	389	test_expired_rows_are_served_stale_while_one_background_refresh_runs	time.monotonic() - started	1.0
-test_runtime_hardening.py	404	test_models_cache_is_parsed_once_per_file_version	time.sleep	0.01
-test_runtime_hardening.py	434	test_janitor_thread_runs_and_stops_on_close	SWEEP_INTERVAL_S	0.05
+test_runtime_hardening.py	412	test_models_cache_is_parsed_once_per_file_version	time.sleep	0.01
+test_runtime_hardening.py	442	test_janitor_thread_runs_and_stops_on_close	SWEEP_INTERVAL_S	0.05
 test_rv_crew.py	52	test_wait_beside_a_start_that_is_under_way	embedded time.sleep	6.0
 test_rv_crew.py	53	test_wait_beside_a_start_that_is_under_way	shell sleep	8.0
 test_rv_crew.py	54	test_wait_beside_a_start_that_is_under_way	time.sleep	2.0

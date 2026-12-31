@@ -370,25 +370,33 @@ def test_concurrent_catalog_misses_share_one_fetch(tmp_path):
 
 
 def test_expired_rows_are_served_stale_while_one_background_refresh_runs(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
     clock = FakeClock()
-    gate, calls = threading.Event(), []
+    fetching, release = threading.Event(), threading.Event()
+    calls = []
 
     def fetch(client_version=None):
         calls.append(1)
         if len(calls) > 1:
-            gate.wait(5)
+            fetching.set()
+            release.wait()
         return {"models": [{"slug": f"m{len(calls)}"}]}
 
     backend = SimpleNamespace(get_wham_models=fetch)
     catalog = ModelCatalog(clock=clock)
     assert catalog.rows(backend, tmp_path, None) == ([{"slug": "m1"}], "live")
     clock.t += catalog.ttl_s + 1
-    started = time.monotonic()
-    assert catalog.rows(backend, tmp_path, None) == ([{"slug": "m1"}], "live_stale")
-    assert catalog.rows(backend, tmp_path, None) == ([{"slug": "m1"}], "live_stale")
-    assert time.monotonic() - started < 1.0, "a request never waits for the refresh"
-    gate.set()
-    _until(lambda: catalog.rows(backend, tmp_path, None)[0] == [{"slug": "m2"}])
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        first = reader.submit(catalog.rows, backend, tmp_path, None)
+        try:
+            assert fetching.wait(30), "Background refresh never started"
+            assert first.result(timeout=30) == ([{"slug": "m1"}], "live_stale")
+            second = reader.submit(catalog.rows, backend, tmp_path, None)
+            assert second.result(timeout=30) == ([{"slug": "m1"}], "live_stale")
+        finally:
+            release.set()
+    assert catalog.rows(backend, tmp_path, None, fresh=True) == ([{"slug": "m2"}], "live")
     assert len(calls) == 2
 
 
