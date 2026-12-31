@@ -281,6 +281,29 @@ def launch(root, argv, facts):
     return child.returncode
 
 
+def end_hung_portal(root, record):
+    pid = record.get("pid")
+    if type(pid) is not int or pid <= 1:
+        return False
+    proc = Path("/proc") / str(pid)
+    try:
+        fd = os.pidfd_open(pid)
+        try:
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+            program = [os.fsencode(portal_program()), b"serve"]
+            # An interpreter precedes the program for a script installation.
+            if argv[:2] != program and argv[1:3] != program:
+                return False
+            if not (proc / "cwd").samefile(root) or not runs(record):
+                return False
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+            return True
+        finally:
+            os.close(fd)
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return False
+
+
 def replace(root, argv, facts):
     """The same line for the first start, for a new podportal and after a crash. The caller holds the lock."""
     old = recorded(root)
@@ -291,9 +314,7 @@ def replace(root, argv, facts):
         if code in SETTINGS_WRONG:
             raise RelayRefused(f"podportal refused its settings (exit {code})")
         if code == PORT_TAKEN:
-            if old.get("digest") and runs(old) and running_pid(root) != old["pid"]:
-                os.kill(int(old["pid"]), signal.SIGKILL)  # It hangs, so it cannot hand over.
-            else:
+            if not (old.get("digest") and running_pid(root) != old.get("pid") and end_hung_portal(root, old)):
                 for relay in dbrelays(root.name):
                     retire(relay)
         else:

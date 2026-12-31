@@ -517,3 +517,18 @@ def test_the_installer_follows_the_pin(tmp_path, version):
     """
     subprocess.run(["sh", "-c", textwrap.dedent(script) + body], check=True)
     assert (tmp_path / "bin/podportal").exists() is (version != "-")
+
+
+@LINUX
+def test_handover_ignores_a_record_for_an_unrelated_process(tmp_path, monkeypatch):
+    from dot_bridge.guest_kit import portal
+
+    pid = os.getpid()
+    monkeypatch.setattr(portal, "recorded", lambda root: dict(pid=pid, birth=birth(pid), digest="old"))
+    codes = iter([portal.PORT_TAKEN, None])
+    monkeypatch.setattr(portal, "launch", lambda *_: next(codes))
+    monkeypatch.setattr(portal, "dbrelays", lambda _: [])
+    monkeypatch.setattr(portal, "running_pid", lambda _: None)
+    monkeypatch.setattr(portal.os, "kill", lambda *_: pytest.fail("unrelated process selected"))
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda *_: pytest.fail("unrelated process selected"))
+    portal.replace(tmp_path, [], {})
