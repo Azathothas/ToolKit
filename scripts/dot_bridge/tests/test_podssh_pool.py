@@ -731,3 +731,31 @@ def test_real_host_key_change(admitted, daemon, monkeypatch, capsys):  # noqa: F
             other.kill()
             finish(manager, worker, manager.record(worker), "expired")
             wait_until(lambda: not (manager.home / ".dot_bridge/podssh/active.json").exists())
+
+
+def test_watcher_starts_before_first_registry_publication(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    exe = tmp_path / "program"
+    exe.touch()
+    service = pool.Pool(tmp_path, exe)
+    token = "0" * 32
+    (service.root / token).mkdir(parents=True)
+
+    @contextmanager
+    def publication():
+        # reserve holds this lock while launching the watcher and then publishing active.json.
+        pool.write(
+            service.path,
+            dict(
+                token=token, watcher=pool.identity(os.getpid()), generation=pool.generation(exe), machines={}, owners=[]
+            ),
+        )
+        yield
+
+    service.lock = publication()
+    monkeypatch.setattr(pool, "Pool", lambda *args: service)
+    swept = []
+    monkeypatch.setattr(pool, "sweep", lambda *args: swept.append(True))
+    pool.watch(tmp_path, exe, token)
+    assert swept == [True]

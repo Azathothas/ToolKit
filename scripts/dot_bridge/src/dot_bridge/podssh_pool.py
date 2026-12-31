@@ -413,9 +413,12 @@ def watch(home, exe, token):
         me.append(identity(os.getppid()))
     leases = home / ".dot_bridge" / "env" / "leases.json"
     try:
-        while pool.path.is_file():
+        # reserve launches us under this lock before publishing the first active.json.
+        while pool.root.is_dir():
             try:
                 with pool.lock:
+                    if not pool.path.is_file():
+                        break
                     data = read(pool.path)
                     if data["token"] != token or data["watcher"] not in me:
                         return
