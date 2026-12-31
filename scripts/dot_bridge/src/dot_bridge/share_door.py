@@ -125,23 +125,40 @@ def alive(note, ident, verb):
         return (
             re.fullmatch(rb"python[0-9.]*", os.path.basename(argv[0])) is not None
             and os.getsid(int(parts[1])) == int(parts[1])
+            and int(parts[1]) not in ancestors()
             and birth(parts[1]) == parts[2]
         )
     except (OSError, ValueError, OverflowError):
         return False
 
 
-def descendants(pids):
+def ancestors():
+    protected = {1, os.getpid()}
+    pid = os.getppid()
+    while pid and pid not in protected:
+        protected.add(pid)
+        fields = read(Path(f"/proc/{pid}/stat")).rpartition(")")[2].split()
+        if len(fields) < 2:
+            break
+        pid = int(fields[1])
+    return protected
+
+
+def descendants(pids=None):
+    """Descendants of verified roots. With no roots supplied, clean up this keeper's own children."""
+    if pids is not None and not pids:
+        return set()
+    protected = ancestors()
     children = {}
     for name in os.listdir("/proc"):
         if name.isdigit():
             fields = read(Path(f"/proc/{name}/stat")).rpartition(")")[2].split()
             if len(fields) > 1 and fields[0] != "Z":
                 children.setdefault(int(fields[1]), []).append(int(name))
-    found, todo = set(), list(pids)
+    found, todo = set(), list(children.get(os.getpid(), []) if pids is None else pids)
     while todo:
         pid = todo.pop()
-        if pid not in found:
+        if pid not in protected and pid not in found:
             found.add(pid)
             todo += children.get(pid, [])
     return found
@@ -197,7 +214,7 @@ def strike(pid, born, number):
 def end(find, spared=set):
     """End all processes that `find` names and `spared` does not, and look again until there are none. Returns how many
     ended, and those that did not."""
-    seen, running, mine = set(), {}, {os.getpid(), os.getppid()}
+    seen, running, mine = set(), {}, ancestors()
     for attempt in range(30):
         # What was found once stays on the list: a keeper can end before the jobs that only it could name.
         before = [pid for pid, born in running.items() if birth(pid) == born]
@@ -324,7 +341,7 @@ def keep(ident, folder, tell):
     finally:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
         while True:
-            _, left = end(lambda: descendants([pid]))
+            _, left = end(descendants)
             with contextlib.suppress(ChildProcessError):
                 while os.waitpid(-1, os.WNOHANG)[0]:
                     pass  # A machine whose first process reaps nobody would keep them in its list.

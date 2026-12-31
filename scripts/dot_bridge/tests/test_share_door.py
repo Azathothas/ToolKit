@@ -643,3 +643,19 @@ def test_a_note_cannot_claim_an_unrelated_process(tmp_path, monkeypatch, hint):
         for child in (unmarked, marked):
             child.kill()
             child.wait()
+
+
+def test_protected_roots_do_not_open_their_subtrees(monkeypatch):
+    roots = {1, os.getpid(), os.getppid()}
+    child = subprocess.Popen(["sleep", "60"])
+    sent = set()
+    monkeypatch.setattr(share_door, "strike", lambda pid, *_: sent.add(pid))
+    monkeypatch.setattr(share_door.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=""))
+    monkeypatch.setattr(share_door.time, "sleep", lambda _: None)
+    try:
+        assert share_door.descendants(roots) == set()
+        share_door.end(lambda: roots | {child.pid})
+        assert sent == {child.pid}
+    finally:
+        child.kill()
+        child.wait()
