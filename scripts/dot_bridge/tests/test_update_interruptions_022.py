@@ -72,7 +72,9 @@ def test_client_holds_installed_file(pc):
         if os.name == "nt":
             result = pc.run(*args, expected=1)
             report = json.loads(result.stdout)
-            assert str(package).casefold() in report["error"].casefold() and report["retry"]
+            path = str(package)
+            assert any(form.casefold() in report["error"].casefold() for form in (path, repr(path)[1:-1]))
+            assert report["retry"]
             assert version(pc) == "0.2.2"
         else:
             pc.run(*args)
