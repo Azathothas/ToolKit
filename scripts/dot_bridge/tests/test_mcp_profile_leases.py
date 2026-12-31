@@ -40,7 +40,7 @@ def publication(home, name):
 
 
 def test_compute_mutations_resolve_the_home_after_restart(tmp_path, monkeypatch):
-    from dot_bridge import compute_calls
+    from dot_bridge import compute_calls, mcp_profiles
     from test_mcp_compute import call
 
     server, made = multi(tmp_path, 4, tool_set="compute")
@@ -51,6 +51,8 @@ def test_compute_mutations_resolve_the_home_after_restart(tmp_path, monkeypatch)
     put_lease(homes[3], other, "last")
     server.close()
     server, made = multi(tmp_path, 4, tool_set="compute")
+    # Every registry answers in this scenario. Only explicit test time can expire the sampling window.
+    monkeypatch.setattr(mcp_profiles, "time", SimpleNamespace(monotonic=lambda: 0.0))
     original = right.path.read_bytes()
     touched = []
 
@@ -66,13 +68,13 @@ def test_compute_mutations_resolve_the_home_after_restart(tmp_path, monkeypatch)
             tool = "compute_" + action
             for name in ("shared.dbr", other):
                 out, failed = call(server, tool, lease=name, **args)
-                assert failed and "Supply profile" in out["error"], out
+                assert failed and out["code"] == "validation_error" and "Supply profile" in out["error"], out
             before = len(touched)
             out, failed = call(server, tool, lease=HANDLE, **args)
-            assert not failed and out["profile"] == "p1"
+            assert not failed and out["profile"] == "p1", out
             assert touched[before:] == [(left.home, HANDLE)]
             out, failed = call(server, tool, profile="p1", lease=HANDLE, **args)
-            assert not failed and out["profile"] == "p1"
+            assert not failed and out["profile"] == "p1", out
         out, failed = call(server, "compute_reap")
         assert failed and "profile" in out["error"]
         out, failed = call(server, "compute_reap", profile="p1")
