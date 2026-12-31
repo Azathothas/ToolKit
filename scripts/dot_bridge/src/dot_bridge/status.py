@@ -319,10 +319,9 @@ def run_status(args):
             codex_home=args.codex_home,
             profile=args.profile,
             config_path=args.cg_config,
-            require_existing_codex_home=False,
         ).codex_home
-    except (BridgeError, OSError, ValueError):
-        error = "Cannot select the profile. Run dot_bridge profiles."
+    except (BridgeError, OSError, ValueError) as exc:
+        error = str(exc) if isinstance(exc, BridgeError) else "Cannot select the profile. Run dot_bridge profiles."
         print(json.dumps({"status": "unknown", "error": error}) if args.as_json else error)
         return 1
     screen = status_screen(home, live=args.live)
