@@ -60,7 +60,7 @@ try {
         & robocopy $seedCache $cache /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS *> $null
         if ($LASTEXITCODE -ge 8) { throw 'Copying the uv cache failed. Check free space in the working folder.' }
     } else {
-        & cp -a -- $seedCache $cache
+        & /bin/cp -a -- $seedCache $cache
         if ($LASTEXITCODE -ne 0) { throw 'Copying the uv cache failed. Check free space in the working folder.' }
     }
 
