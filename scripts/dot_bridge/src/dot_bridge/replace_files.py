@@ -584,6 +584,13 @@ def clear_incoming(target, archive, intent=None):
     receipt.unlink()
 
 
+def archive_time(place, member, *args, **kwargs):
+    if os.utime in os.supports_follow_symlinks:
+        os.utime(place, *args, follow_symlinks=False, **kwargs)
+    elif not member.issym():
+        os.utime(place, *args, **kwargs)
+
+
 def install(target, archive, expected, previous=None, *, intent=None):
     clear_incoming(target, archive)
     placeholder = previous is None and empty_outputs(target)
@@ -643,7 +650,7 @@ def install(target, archive, expected, previous=None, *, intent=None):
                 os.symlink(member.linkname, place)
             if not mode & stat.S_IWUSR:
                 os.chmod(place.parent, mode)
-            os.utime(place, (member.mtime, member.mtime), follow_symlinks=False)
+            archive_time(place, member, (member.mtime, member.mtime))
             if place.parent != Path(folder):
                 os.utime(place.parent, ns=(times.st_atime_ns, times.st_mtime_ns))
         for member in reversed(members if privileged() else ()):
@@ -659,7 +666,7 @@ def install(target, archive, expected, previous=None, *, intent=None):
         for member in reversed(members):
             if "mtime_ns" in member.pax_headers:
                 times = (int(member.pax_headers["atime_ns"]), int(member.pax_headers["mtime_ns"]))
-                os.utime(Path(folder) / member.name, ns=times, follow_symlinks=False)
+                archive_time(Path(folder) / member.name, member, ns=times)
         tree = Path(folder) / "tree"
         if digest(tree) != expected:
             raise ValueError("The copied content or permissions changed.")

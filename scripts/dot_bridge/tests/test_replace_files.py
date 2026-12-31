@@ -584,3 +584,25 @@ def test_workspace_transfer_preserves_file_and_directory_access_times(tmp_path):
     for entry in (target / "input", target):
         assert entry.stat().st_atime_ns == accessed
         assert entry.stat().st_mtime_ns == modified
+
+
+def test_regular_file_times_without_nofollow_utime(tmp_path, monkeypatch):
+    from dot_bridge import replace_files as files
+
+    source = tmp_path / "input"
+    source.write_bytes(b"work")
+    os.utime(source, ns=(1600000000000000000, 1600000000000000000))
+    digest = files.digest(source)
+    archive = tmp_path / "work.tar"
+    files.pack(source, archive, digest)
+    utime = os.utime
+
+    def limited(path, *args, **kwargs):
+        if not kwargs.get("follow_symlinks", True):
+            raise NotImplementedError
+        return utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", limited)
+    copied = tmp_path / "copied"
+    files.install(copied, archive, digest)
+    assert copied.stat().st_mtime_ns == source.stat().st_mtime_ns
