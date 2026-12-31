@@ -1283,13 +1283,19 @@ def blocking_owners(root):
 def pending_launchers(root):
     stage = replacement_stage(root)
     try:
-        record = json.loads(read_shared_bytes(stage / "pending.json"))
         plan = json.loads(read_shared_bytes(stage / "plan.json"))
         if not plan.get("finish") or not (stage / "publishing").is_file():
             return []
+        from . import upgrade_install
+
+        if blocked := upgrade_install.pending_holders(stage, read_shared_bytes):
+            return sorted(blocked)
+        # A cut can leave the verified plan without its advisory holder snapshot.
+        _, bins = json.loads(read_shared_bytes(stage / "owner.json"))
+        aside = upgrade_install.aside_dir(Path(bins), plan["new"])
+        return sorted(name for name in NAMES if (aside / ("new-" + name)).is_file())
     except FileNotFoundError:
         return []  # The helper may have just finished.
-    return sorted(NAMES.intersection(record["blocked"]))
 
 
 def publication_preview(blocked, bins, tag, *, install):

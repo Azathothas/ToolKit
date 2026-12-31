@@ -837,13 +837,10 @@ def publication_guard(anchor, bins):
             and not report_preview
             and (not plan.get("finish") or updating or args[:1] == ["version"])
         ):
-            try:
-                blocked = json.loads((stage / "pending.json").read_bytes())["blocked"]
+            if blocked := pending_holders(stage):
                 message = PublicationDeferred(
                     blocked, automatic=plan.get("finish"), refresh_from=bins if updating else None
                 ).message
-            except FileNotFoundError:
-                pass
         if plan.get("finish") and (stage / "publishing").exists():
             # Every public name uses the same verified candidate while any images are held.
             selected = generation(anchor, plan["new"]) / "tools/dot-bridge"
@@ -993,12 +990,24 @@ def verify_pending_install(root, bins, stage):
     return prefix
 
 
+def pending_holders(stage, read=Path.read_bytes):
+    """The holder snapshot is advisory. Publication verifies the files again on each attempt."""
+    try:
+        blocked = json.loads(read(stage / "pending.json"))["blocked"]
+    except (FileNotFoundError, ValueError, TypeError, KeyError):
+        return None
+    if not isinstance(blocked, dict) or not blocked or blocked.keys() - NAMES:
+        return None
+    if not all(
+        isinstance(pids, list) and all(type(pid) is int and pid > 0 for pid in pids) for pids in blocked.values()
+    ):
+        return None
+    return blocked
+
+
 def finish_publication(root, bins, stage, plan):
     aside = aside_dir(bins, plan["new"])
-    try:
-        previous = json.loads((stage / "pending.json").read_bytes())["blocked"]
-    except FileNotFoundError:
-        previous = {}
+    previous = pending_holders(stage) or {}
     blocked = {}
     private = generation(root, plan["new"]) / "bin"
     for name in sorted(NAMES):
@@ -1065,7 +1074,7 @@ def recover(root, bins, immediate=False):
         (stage / "committed").touch()
     else:
         pending_file = stage / "pending.json"
-        blocked = json.loads(pending_file.read_bytes())["blocked"] if pending_file.exists() else {}
+        blocked = pending_holders(stage) or {}
         remaining = {}
         for name in sorted(NAMES):
             backup = aside / name

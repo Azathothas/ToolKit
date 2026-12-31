@@ -327,3 +327,25 @@ def test_timer_in_verified_base_stays_selected_while_its_public_alias_is_held(pe
     assert distribution.is_selected()
     monkeypatch.setattr(sys, "prefix", str(root))
     assert not distribution.is_selected()
+
+
+@pytest.mark.parametrize("damage", [b"{", b"null", b'{"blocked": []}', b'{"blocked":{"dot_bridge.exe":12}}', None])
+def test_damaged_holder_snapshot_is_rebuilt_from_the_verified_launchers(pending, damage):
+    from dot_bridge import updater
+
+    root, bins, _, stage, held, _ = pending
+    record = stage / "pending.json"
+    if damage is None:
+        record.unlink()
+    else:
+        record.write_bytes(damage)
+    assert updater.pending_launchers(root) == sorted(held)
+    assert record.read_bytes() == damage if damage is not None else not record.exists()
+    with pytest.raises(bootstrap.PublicationDeferred):
+        bootstrap.recover(root, bins)
+    assert set(json.loads(record.read_bytes())["blocked"]) == held
+    assert (bins / "dot_bridge.exe").read_text() == "original"
+    held.clear()
+    bootstrap.recover(root, bins)
+    assert not stage.exists()
+    assert (bins / "dot_bridge.exe").read_text() == "0.2.2"
