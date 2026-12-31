@@ -37,7 +37,11 @@ def test_a_lead_starts_waits_and_reads_and_the_pc_sees_the_same(crew):
     farm = crew.farm
     part = crew.order("m1", f"{farm.count('part')}MODEL the part\n")
     finished = farm.folder / "finished"
-    calls = (crew.home("m2") / "calls").read_text()
+
+    def pc_calls():
+        return [line for line in (crew.home("m2") / "calls").read_text().splitlines() if not line.endswith(" tunnel")]
+
+    calls = pc_calls()
     order = farm.folder / "lead.md"
     order.write_text(
         f"SH dot_bridge machine run m2 part {part} --json\n"
@@ -55,13 +59,17 @@ def test_a_lead_starts_waits_and_reads_and_the_pc_sees_the_same(crew):
         ),
         seconds=120,
     )
+    # The background supervisor may reconnect independently of the lead.
+    farm.away("m2")
+    farm.back("m2")
+    farm.up("m2")
     finished.touch()
     text = farm.one("boss", seconds=150)["text"]
     assert "worker/m2/part" in text and "The turn finished" in text and "model says the part" in text, text
     assert "None of your workers runs" in text  # Each end is told once.
     assert farm.runs("part") == 1
-    # The PC was in no connection between the two, and it finds the worker of the lead by itself.
-    assert (crew.home("m2") / "calls").read_text() == calls
+    # The lead reached its worker directly. Reopening the supervisor tunnel is independent.
+    assert pc_calls() == calls
     # Start, observe the finished turn, read its answer. The second wait needs no connection.
     assert (crew.home("m2") / "from-group").read_text().split() == ["m1"] * 3
     (row,) = [row for row in crew.pc("status", "m2") if row["name"] == "part"]
