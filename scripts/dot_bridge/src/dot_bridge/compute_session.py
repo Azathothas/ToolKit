@@ -1092,7 +1092,7 @@ def run_proxy(manager, host, route="auto", **options):
     # Stock scp starts ssh, which runs this ProxyCommand. Its stdout carries the SSH protocol.
     with suppress(psutil.Error, OSError):
         if any(p.name().lower() in ("scp", "scp.exe") for p in psutil.Process().parents()):
-            print("For faster transfers, use dot_bridge compute copy.", file=sys.stderr)
+            print("For verified copies, see dot_bridge compute copy --help.", file=sys.stderr)
     return helper("proxy", manager, host, lambda: proxy(manager, host, route, **options))
 
 

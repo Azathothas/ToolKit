@@ -129,11 +129,14 @@ def test_an_older_guest_is_refused_with_the_way_out_before_anything_changes(gues
 
 
 def test_an_older_kernel_takes_the_disk_at_its_next_start(guest):
+    from dot_bridge.msys_paths import bridge_command
+
     guest.check = compute_grow.OLD_KERNEL
     out, code = guest.run("dev", "80", "--at-restart")
     assert code == 0 and (out["state"], out["reason"]) == ("pending", "lease_disk_at_restart"), out
     assert guest.image == 80 * GB and guest.calls == ["check", "extend"]
     assert out["next_argv"][-3:] == ["guest", "restart", HANDLE] and "Login waits for admission." in out["detail"]
+    assert bridge_command(out["next_argv"]) in out["detail"]
     assert "--resume" not in out["detail"]
     guest.check, guest.calls[:] = compute_grow.OLD_IMAGE, []
     out, code = guest.run("dev", "90", "--at-restart")  # An older image would never take it.

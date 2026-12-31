@@ -465,6 +465,15 @@ def test_stock_copy_hint_is_only_on_stderr(ancestor, monkeypatch, capsys):
     assert session.run_proxy(None, "dev.dbr") == 0
     stdout, stderr = capsys.readouterr()
     assert not stdout
-    assert stderr.splitlines() == (
-        ["For faster transfers, use dot_bridge compute copy."] if ancestor.startswith("scp") else []
-    )
+    if ancestor.startswith("scp"):
+        from dot_bridge.cli import _build_parser
+        import shlex
+
+        [hint] = stderr.splitlines()
+        command = hint[hint.index("dot_bridge ") :].removesuffix(".")
+        assert command == "dot_bridge compute copy --help"
+        with pytest.raises(SystemExit) as result:
+            _build_parser().parse_args(shlex.split(command)[1:])
+        assert result.value.code == 0
+    else:
+        assert not stderr

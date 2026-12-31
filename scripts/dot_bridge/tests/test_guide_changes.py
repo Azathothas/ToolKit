@@ -326,3 +326,33 @@ def test_windows_release_updates_do_not_require_stopping_clients():
     )
     assert "Release updates can run beside open clients." in manual
     assert "Before removal, run `dot_bridge gateway stop`" in manual
+
+
+def test_windows_release_command_runs_from_the_verified_script_folder(tmp_path):
+    import os
+    import re
+    import subprocess
+
+    tag = "dot-bridge-v0.2.3"
+    (tmp_path / "install.ps1").write_text("param([string]$Ref)\nWrite-Output $Ref\n", encoding="utf-8")
+    for skill in (False, True):
+        guide = docs.release_install({"bridge.tag": tag}, skill=skill)
+        command = re.search(r"`([^`]*install\.ps1 -Ref [^`]+)`", guide)[1]
+        assert command.startswith("powershell.exe -NoProfile -ExecutionPolicy Bypass -File ")
+        prefix = "" if os.name == "nt" else "Set-Alias powershell.exe pwsh\n"
+        result = subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", prefix + command],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == 0 and result.stdout.strip() == tag, result.stderr
+
+
+def test_optional_client_download_has_a_recovery_row_in_the_exit_table():
+    from dot_bridge.post_install import CODEX_DOWNLOAD_FAILED
+
+    rows = docs.exit_codes_text().splitlines()
+    row = next((line for line in rows if line.startswith(f"| `{CODEX_DOWNLOAD_FAILED}` |")), "")
+    assert "dot_bridge post-install" in row and "download" in row

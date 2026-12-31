@@ -216,6 +216,24 @@ def quick(args):
         os.utime(listing)  # The listings that nobody uses go first.
     except OSError:
         pass
+    try:
+        closed = _cached_handshake(known)
+    except KeyboardInterrupt:
+        reason, code = "interrupted", 130
+    except (OSError, ValueError) as exc:
+        reason, code = type(exc).__name__, 1
+    else:
+        if closed is None:
+            return _serve(args)
+        reason, code = closed
+    try:
+        print(f"MCP server closed: {reason}.", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+    return code
+
+
+def _cached_handshake(known):
     sys.stdout.reconfigure(newline="\n")
     lines, answered = [], []
     for line in sys.stdin:
@@ -228,7 +246,7 @@ def quick(args):
             message = None
         question = _question(message)
         if len(lines) <= 16 and question is not None and question in known:
-            sys.stdout.write(
+            line = (
                 json.dumps(
                     dict(jsonrpc="2.0", id=message["id"], result=known[question]),
                     ensure_ascii=False,
@@ -236,7 +254,13 @@ def quick(args):
                 )
                 + "\n"
             )
-            sys.stdout.flush()
+            try:
+                written = sys.stdout.write(line)
+                if isinstance(written, int) and written != len(line):
+                    raise OSError("Incomplete MCP response write.")
+                sys.stdout.flush()
+            except (OSError, ValueError) as exc:
+                return f"standard output failed ({type(exc).__name__})", 1
             answered.append(json.dumps(message["id"]))
         elif not (
             len(lines) <= 16
@@ -246,5 +270,5 @@ def quick(args):
             and str(message.get("method")).startswith("notifications/")
         ):
             sys.stdin, sys.stdout = _Input(lines, sys.stdin), _Output(answered, sys.stdout)
-            return _serve(args)
-    return 0
+            return None
+    return "standard input reached EOF", 0

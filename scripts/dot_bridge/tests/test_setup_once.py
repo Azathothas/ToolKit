@@ -833,6 +833,9 @@ def test_setup_deadline_applies_on_the_machine(cloud, machine, setup_transport):
     handle = cloud.lease("box")
     result = setup(cloud.manager, handle, "script", b"sleep 5\necho late > late\n", timeout=args.setup_timeout)
     assert result["exit_code"] == 124 and result["timeout_s"] == 1
+    from dot_bridge.msys_paths import bridge_command
+
+    assert bridge_command(result["next_argv"]) in result["detail"]
     assert not (machine.home / "late").exists()
 
 

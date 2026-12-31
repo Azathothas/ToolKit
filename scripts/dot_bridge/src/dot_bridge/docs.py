@@ -361,6 +361,7 @@ def exit_codes_text():
         12: "The installer found a process using the installation. Close the listed programs and retry.",
         13: "The release is installed and doctor or a client profile has something left. Read the last lines and follow them.",
         14: "The POSIX installer timed out waiting for another writer. Wait for the named operation to finish and retry.",
+        post_install.CODEX_DOWNLOAD_FAILED: "The optional Codex CLI download failed. When the release site is reachable, run `dot_bridge post-install`.",
         compute_job.LOST: "The job was lost. Check its last recorded output.",
         compute_job.STILL_RUNS: "A wait has no final result, a connection is temporarily unavailable or copy retries ran out. Check state before resuming.",
         compute_session.REFUSED: "The lease refused the connection. Check its status.",
@@ -1410,10 +1411,11 @@ END_TIMER = "Stop-Process -Id $timerProcessId -Confirm"
 def release_install(known, *, skill=False, profile=False):
     url = f"git+https://github.com/Azathothas/ToolKit@{known['bridge.tag']}#subdirectory=scripts/dot_bridge"
     tag = known["bridge.tag"]
+    installer = f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\install.ps1 -Ref {tag}"
     if skill:
         return (
             f'For a direct installation, run `uv tool install --python 3.13 "{url}"`. '
-            f"On Windows, verify the setup script and run `install.ps1 -Ref {tag}`. "
+            f"On Windows, verify the setup script. From its folder, run `{installer}`. "
             "The installer registers its command directory on the user PATH. "
             "Start a fresh terminal after installation.\n\n"
             "Upgrading from 0.2.2 requires Git or the verified release ZIP. "
@@ -1438,7 +1440,7 @@ def release_install(known, *, skill=False, profile=False):
         "Run `dot_bridge update` to upgrade and repair managed profiles. "
         "This includes Codex and Claude profiles. "
         "Forwarding PATH wrappers identify their launcher with `version --json`.\n\n"
-        f"On Windows, take the current installer. Select a release with `install.ps1 -Ref {tag}`."
+        f"On Windows, open PowerShell in the folder containing the verified installer. Run `{installer}`."
         f"\n\n{archives}\n\n"
         "A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. "
         "For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.\n\n"

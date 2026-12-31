@@ -892,10 +892,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         if seconds := attempt.get("timeout_s"):
             result["timeout_s"] = seconds
             if result["exit_code"] in (124, 137):
-                result["detail"] = (
-                    f"Setup exited {result['exit_code']} with a {seconds} s limit. "
-                    f"Inspect its output with compute job log {lease} setup."
-                )
+                result["detail"] = f"Setup exited {result['exit_code']} with a {seconds} s limit."
         if "signal" in job:
             result["signal"] = job["signal"]
         if pruned:
@@ -936,7 +933,12 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
     if result.get("timeout_s") and result.get("exit_code") in (124, 137):
         from .compute_admission import prefix
 
-        return {**result, "next_argv": [*prefix(manager), "job", "log", lease, "setup"]}
+        from .msys_paths import bridge_command
+
+        command = [*prefix(manager), "job", "log", lease, "setup"]
+        result = {**result, "next_argv": command}
+        if not pruned:
+            result["detail"] += f" Inspect its output with {bridge_command(command)}."
     return result
 
 

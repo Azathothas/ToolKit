@@ -7,7 +7,6 @@ import json
 import logging
 import math
 import re
-import shlex
 import sys
 import socket
 import ssl
@@ -1027,9 +1026,17 @@ class Receipt:
 
     def command(self, action="resolve"):
         """The way out for an operator. The receipt of a pooled request is in the home of its member."""
+        from .msys_paths import bridge_command, windows_line
+
         member = self.pooled or self.data.get("pooled")
-        profile = f"--profile {shlex.quote(member)} " if isinstance(member, str) else ""
-        return f"dot_bridge {profile}replay {action} {self.reference()}"
+        args = ["replay", action]
+        if action != "status":
+            args.append(self.reference())
+        if not isinstance(member, str):
+            return " ".join(["dot_bridge", *args])
+        selector = ["--profile=" + member] if member.startswith("-") else ["--profile", member]
+        argv = ["dot_bridge", *selector, *args]
+        return windows_line(argv) or bridge_command(argv)
 
     def _elapsed_seconds(self):
         created = self.data.get("created_at") or self.data.get("first_seen") or self.path.stat().st_mtime
@@ -2259,11 +2266,11 @@ def pool_status(base):
             )
             if receipt and receipt.data and not undispatched(receipt.data):
                 receipt.pooled = member.name
-                action = receipt.command()
-                if receipt.restored or receipt.data.get("running_activity"):
-                    # The member's status checks the service before offering a stop.
-                    action = f"dot_bridge --profile {shlex.quote(member.name)} replay status"
-                row.update(phase=receipt.data.get("phase"), age_s=receipt.age(), suggested_action=action)
+                # The member's status checks the service before offering a stop.
+                action = "status" if receipt.restored or receipt.data.get("running_activity") else "resolve"
+                row.update(
+                    phase=receipt.data.get("phase"), age_s=receipt.age(), suggested_action=receipt.command(action)
+                )
             elif member:
                 action = "Send the request again. Nothing runs for it, and the gateway starts it anew."
                 row.update(phase="unsent", suggested_action=action)

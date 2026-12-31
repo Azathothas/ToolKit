@@ -244,3 +244,37 @@ def test_every_quick_listing_matches_the_general_parser(session, tool_set):
 
 def test_invalid_tool_set_still_goes_to_the_parser(session):
     assert session(HELLO, LIST, options=("--tool-set", "invalid"), code=2, wire=True) == b""
+
+
+@pytest.mark.parametrize(
+    ("failure", "code", "reason"),
+    [
+        (None, 0, "standard input reached EOF"),
+        (ConnectionResetError(), 1, "ConnectionResetError"),
+        (KeyboardInterrupt(), 130, "interrupted"),
+    ],
+)
+def test_cached_handshake_reports_why_it_ended(tmp_path, monkeypatch, capsys, failure, code, reason):
+    from dot_bridge import mcp_front
+    from io import BytesIO, TextIOWrapper
+
+    def messages():
+        yield json.dumps(LIST)
+        if failure is not None:
+            raise failure
+
+    listing = tmp_path / "listing"
+    monkeypatch.setattr(mcp_front, "_place", lambda args: listing)
+    monkeypatch.setattr(mcp_front, "_read_listing", lambda _: {mcp_front._question(LIST): {"tools": []}})
+    monkeypatch.setattr(sys, "stdin", messages())
+
+    class Output(TextIOWrapper):
+        def write(self, line):
+            # Some file-like outputs accept the whole line without returning a count.
+            super().write(line)
+
+    wire = Output(BytesIO(), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", wire)
+    assert mcp_front.quick(["mcp"]) == code
+    assert json.loads(wire.buffer.getvalue())["id"] == LIST["id"]
+    assert capsys.readouterr().err.splitlines() == [f"MCP server closed: {reason}."]

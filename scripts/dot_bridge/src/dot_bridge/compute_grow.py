@@ -190,12 +190,15 @@ def grow(manager, lease, size, *, at_restart=False, say=lambda text: None):
                 "guest, or save them elsewhere.",
             )
         if at_restart:
+            from .msys_paths import bridge_command
+
+            restart = [*pre, "guest", "restart", worker]
             out.update(
                 state="pending",
                 reason="lease_disk_at_restart",
                 detail=f"The disk is {amount(disk['bytes'])} long now. The guest takes it at its next start, which "
-                f"ends its programs and keeps its files. Run compute guest restart {name}. Login waits for admission.",
-                next_argv=[*pre, "guest", "restart", worker],
+                f"ends its programs and keeps its files. Run {bridge_command(restart)}. Login waits for admission.",
+                next_argv=restart,
             )
             return out, 0
         say("waiting until the guest has the room")

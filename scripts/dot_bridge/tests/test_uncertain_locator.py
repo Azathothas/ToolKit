@@ -382,3 +382,32 @@ def test_local_nonadmission_survives_an_unreadable_worker_index(tmp_path):
     folder.mkdir()
     (folder / "registry.json").write_text("{")
     assert replay.resolve(tmp_path, ref, confirm_not_admitted=True)["status"] == "cleared"
+
+
+@pytest.mark.parametrize("action", ["resolve", "stop", "status"])
+def test_printed_replay_reference_selects_one_profile_in_both_shells(tmp_path, action):
+    import json
+    import shlex
+    import shutil
+    import subprocess
+    from dot_bridge.replay import Receipt
+
+    receipt = Receipt(tmp_path / "receipt")
+    receipt.pooled = "team's lab"
+    command = receipt.command(action)
+    expected = ["--profile", receipt.pooled, "replay", action]
+    if action != "status":
+        expected.append(receipt.reference())
+    assert shlex.split(command) == ["dot_bridge", *expected]
+    if not shutil.which("pwsh"):
+        pytest.skip("PowerShell is required for the native argument check")
+    echo = "function dot_bridge { ConvertTo-Json -Compress -InputObject @($args) }\n"
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", echo + command],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert json.loads(result.stdout) == expected
