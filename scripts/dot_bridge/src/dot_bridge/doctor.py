@@ -144,7 +144,7 @@ def readiness(home: Path, *, catalog_age: int | None, dot_limited: bool, codex_c
 
 def ssh_path_advisory(home):
     if sys.platform == "win32" and any(char in str(home) for char in "$&"):
-        return "On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git’s SSH can misread it."
+        return "On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git's SSH can misread it."
     return None
 
 
