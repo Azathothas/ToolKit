@@ -56,7 +56,9 @@ def _transient(exc: OSError) -> bool:
 _T = TypeVar("_T")
 
 
-def retry_sharing_violation(operation: Callable[[], _T], *, attempts: int = REPLACE_ATTEMPTS) -> _T:
+def retry_sharing_violation(
+    operation: Callable[[], _T], *, attempts: int = REPLACE_ATTEMPTS, deadline: float | None = None
+) -> _T:
     """Retry only transient Windows sharing errors while the caller retains ownership."""
     for attempt in range(1, max(1, attempts) + 1):
         try:
@@ -64,7 +66,13 @@ def retry_sharing_violation(operation: Callable[[], _T], *, attempts: int = REPL
         except OSError as exc:
             if attempt >= attempts or not _transient(exc):
                 raise
-            time.sleep(REPLACE_BACKOFF_SECONDS * attempt)
+            delay = REPLACE_BACKOFF_SECONDS * attempt
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                delay = min(delay, remaining)
+            time.sleep(delay)
 
 
 def open_shared(path: Path) -> int:
@@ -89,7 +97,7 @@ def open_shared(path: Path) -> int:
     return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
 
 
-def read_shared_bytes(path: Path) -> bytes:
+def read_shared_bytes(path: Path, *, deadline: float | None = None) -> bytes:
     """The contents of a file that another process may replace at this moment."""
 
     def read() -> bytes:
@@ -106,17 +114,19 @@ def read_shared_bytes(path: Path) -> bytes:
         return read()
 
     end = time.monotonic() + REPLACED_S
+    if deadline is not None:
+        end = min(end, deadline)
     replaced = True
     while True:
         try:
-            return retry_sharing_violation(read, attempts=READ_ATTEMPTS)
+            return retry_sharing_violation(read, attempts=READ_ATTEMPTS, deadline=deadline)
         except FileNotFoundError:
             # Without a writer one more read decides: it can have finished between the read and the question.
-            if not replaced or time.monotonic() > end:
+            if not replaced or time.monotonic() >= end:
                 raise
             replaced = _being_replaced(path)
         if replaced:
-            time.sleep(0.01)
+            time.sleep(min(0.01, max(0, end - time.monotonic())))
 
 
 def _being_replaced(path: Path) -> bool:
@@ -158,9 +168,9 @@ def _being_replaced(path: Path) -> bool:
         kernel.FindClose(wintypes.HANDLE(handle))
 
 
-def read_shared(path: Path, encoding: str = "utf-8") -> str:
+def read_shared(path: Path, encoding: str = "utf-8", *, deadline: float | None = None) -> str:
     """The text of such a file, with the line ends of Path.read_text."""
-    return read_shared_bytes(path).decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+    return read_shared_bytes(path, deadline=deadline).decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def in_use(exc: BaseException) -> bool:

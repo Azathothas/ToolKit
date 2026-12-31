@@ -93,3 +93,51 @@ def test_timed_connection_shares_the_deadline_with_the_ssh_backend(monkeypatch):
     monkeypatch.setattr(compute_admission, "connect", connect)
     with request_deadline(11):
         compute_calls.run(None, "dev", ["true"], timeout_ms=1000)
+
+
+def test_job_wait_during_first_lease_registry_write(tmp_path, monkeypatch):
+    from dot_bridge import env_access, lock_holder
+    from dot_bridge.errors import BridgeError
+
+    now = [10.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    for module in (env_access, compute_admission, compute_job, compute_calls):
+        monkeypatch.setattr(module, "time", clock)
+    manager = env_access.Environments(tmp_path, None, None)
+    monkeypatch.setattr(manager, "_no_map", lambda: False)
+    monkeypatch.setattr(lock_holder, "refusal", lambda _: "Registry in use")
+    try:
+        report, _ = compute_job.tool(manager, "dev", "wait", name="run", timeout_s=1)
+        reason = report["reason"]
+    except BridgeError as exc:
+        reason = exc.code
+    assert (now[0], reason) == (11.0, "wait_timeout")
+
+
+@pytest.mark.parametrize("observed", [FileNotFoundError, PermissionError])
+def test_wait_bounds_windows_lease_registry_retries(tmp_path, monkeypatch, observed):
+    from dot_bridge import env_access, fileio
+
+    now = [10.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    def unavailable(_path):
+        raise observed()
+
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    for module in (env_access, fileio, compute_admission, compute_job, compute_calls):
+        monkeypatch.setattr(module, "time", clock)
+    manager = env_access.Environments(tmp_path, None, None)
+    monkeypatch.setattr(fileio, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(fileio, "_transient", lambda exc: isinstance(exc, PermissionError))
+    monkeypatch.setattr(fileio, "open_shared", unavailable)
+    monkeypatch.setattr(fileio, "_being_replaced", lambda _: True)
+    monkeypatch.setattr(manager, "_no_map", lambda: False)
+    report, _ = compute_job.tool(manager, "dev", "wait", name="run", timeout_s=1)
+    assert (now[0], report["reason"]) == (11.0, "wait_timeout")

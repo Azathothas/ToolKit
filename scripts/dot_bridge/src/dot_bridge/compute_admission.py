@@ -2611,7 +2611,10 @@ def connect(manager, args, *, attempt=0):
 
         if key := kind(exc):
             out["service_kind"] = key
-        if incident := login(manager, worker, exc):
+        if reason == "timeout" and (until := current_deadline()) is not None and time.monotonic() >= until:
+            # A recovery lookup can need the same unreadable lease registry.
+            out["next_argv"] = prefix(manager) + ["status", worker]
+        elif incident := login(manager, worker, exc):
             out.update(
                 state="pending",
                 reason="service_unreachable",

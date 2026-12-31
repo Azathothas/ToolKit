@@ -1591,12 +1591,22 @@ class Environments:
     def _read_lease_map(self):
         """One complete version of the map. Writers replace the file, so a failed read is repeated, bounded."""
         attempt, first_store, busy = 0, None, None
+        deadline = current_deadline()
         while attempt < REGISTRY_READS:
-            if attempt or first_store:
-                time.sleep(REGISTRY_READ_WAIT_S)
+            if attempt or first_store is not None:
+                delay = REGISTRY_READ_WAIT_S
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise BridgeError(
+                            "The lease list did not become readable in time. Check the lease status again.",
+                            code="timeout",
+                        )
+                    delay = min(delay, remaining)
+                time.sleep(delay)
             busy = None
             try:
-                rows = json.loads(read_shared(self.path))
+                rows = json.loads(read_shared(self.path, deadline=deadline))
                 if isinstance(rows, dict):
                     return rows
                 break
@@ -1604,7 +1614,8 @@ class Environments:
                 if self._no_map():
                     return {}
                 # Somebody holds the lock and there is no list: the first lease of this profile is being stored.
-                first_store = first_store or time.monotonic()
+                if first_store is None:
+                    first_store = time.monotonic()
                 if time.monotonic() - first_store < FIRST_STORE_S:
                     continue
                 from .lock_holder import refusal
