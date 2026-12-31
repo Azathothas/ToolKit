@@ -275,3 +275,9 @@ def test_update_from_another_base_python(task):
     assert scheduler.upgrade_gateway_task(*args)
     assert json.loads(receipt.read_bytes()) == spec
     assert scheduler.fields(state["xml"])[1] == spec["python"]
+
+
+def test_release_notes_describe_the_scheduled_check_upgrade():
+    notes = (Path(__file__).resolve().parents[1] / "NOTES-new.md").read_text(encoding="utf-8")
+    assert "the update changes the scheduled gateway check" in notes.lower()
+    assert "background programs open no console window" not in notes

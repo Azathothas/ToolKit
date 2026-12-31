@@ -1736,6 +1736,8 @@ def requirements_text(known):
             "Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. "
             "Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions. "
             "Run `dot_bridge gateway autostart enable` to re-enable a task disabled in Task Scheduler.",
+            "On Windows, the update moves the enabled, unedited gateway check from 0.2.2 to pythonw.exe. "
+            "The gateway and lease checks run without opening a console window.",
             f"For the bootstrap scripts below, use `--ref {known['bridge.tag']}` on Unix "
             f"or `-Ref {known['bridge.tag']}` on Windows.",
             "Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. "

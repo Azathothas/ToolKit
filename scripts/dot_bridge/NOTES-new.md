@@ -46,7 +46,7 @@ These are the middle values from nine alternating pairs of Linux runs.
 - In MCP, `compute_down` refuses `skip_copy` when work is unsaved or unknown, even with `yes`.
 - After interrupted setup, the retry command keeps your selected profile. When scp uses the bridge's SSH proxy, it points you to `dot_bridge compute copy --help`.
 - A disconnected quota check can return local figures. Check `codex_error` before treating them as live usage.
-- An MCP server using standard input and output reports why it closed on standard error. On Windows, background programs open no console window.
+- An MCP server using standard input and output reports why it closed on standard error. On Windows, the update changes the scheduled gateway check from 0.2.2 to run without a console window. Disabled or edited tasks stay as configured.
 
 ## What changes on update
 

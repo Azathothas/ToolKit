@@ -380,7 +380,8 @@ FILES = {
         "~/.local/state/dot_bridge/autostart/",
         "Profile",
         "user_scheduler",
-        "Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json.",
+        "Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json. "
+        "On Windows, last-log.json records the last failure digest and log time.",
     ),
     "%LOCALAPPDATA%/DotBridge/installs/*/": FileFamily(
         "%LOCALAPPDATA%/DotBridge/installs/*/",
