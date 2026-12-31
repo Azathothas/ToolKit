@@ -1434,6 +1434,10 @@ class Receipt:
         expired = saved.get("state") == "retired" and saved.get("phase") == "expired"
         if saved.get("state") not in ("submitting", "active") and not expired:
             return False
+        if stopped := saved.get("stop_requested"):
+            if not result or result.turn_id != stopped or result.status not in TERMINAL_STATUSES:
+                # A missing listing after a stop request cannot release an already identified turn.
+                return False
         if (
             result
             and result.outcome == "admitted"

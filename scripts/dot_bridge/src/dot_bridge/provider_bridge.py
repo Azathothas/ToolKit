@@ -3217,6 +3217,9 @@ class WorkerBridge:
         """The client went on without an earlier request, and its turn is not known to be over.
 
         Keep verified environment work on its worker. Other turns use the bounded wait before replaying history."""
+        if stopped := prior.data.get("stop_requested"):
+            if result.turn_id != stopped or result.status != "in_progress":
+                raise prior.stop_unconfirmed(result, stopped, waited=waited)
         if binding.suspected_submission == prior.path.stem and thread:
             self._remember_running(st, binding, prior, thread)
         protected = prior.path.stem in (binding.lost_submission, binding.suspected_submission)
@@ -3759,8 +3762,13 @@ class WorkerBridge:
         # Another gateway on this home can hold the worker, so the thread comes from the registry. Only the lock of a
         # pool proves that no newer request runs on it.
         thread = replay.saved_thread(st.pool.home, saved) if saved and receipt.pooled else None
-        if thread and not over:
+        stopped = saved.get("stop_requested")
+        if stopped or thread and not over:
             checked = receipt.evidence(st.pool.asb, thread)
+            if stopped and (
+                checked.turn_id != stopped or checked.status not in (*replay.TERMINAL_STATUSES, "in_progress")
+            ):
+                raise receipt.stop_unconfirmed(checked, stopped)
             if checked.status == "in_progress":
                 checked = self._confirm_stop(st, receipt, thread, checked.turn_id)
                 if live:

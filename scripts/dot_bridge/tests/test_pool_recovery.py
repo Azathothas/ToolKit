@@ -2526,6 +2526,8 @@ def test_failed_interrupt_keeps_original_turn_open(h, monkeypatch, outcome):
     assert attempted == [old] and h.service.running()[0]["row"]["id"] == old
     assert len(h.asb.added) == 1 and reply is None
     assert replay.Receipt(receipt).data["state"] in ("submitting", "active")
+    h.service.unlisted = True
+    assert client.post() is None and len(h.asb.added) == 1
 
 
 def test_memory_error_transferring_member_claim_keeps_binding_recoverable(h, monkeypatch):
@@ -2598,6 +2600,8 @@ def test_repeat_preserves_unstopped_turn_on_another_gateway(h, monkeypatch, outc
         else:
             assert len(h.asb.added) == 1 and answer is None
             assert h.service.running()[0]["row"]["id"] == old
+            h.service.unlisted = True
+            assert client.post() is None and len(h.asb.added) == 1
     finally:
         h.base = first
         other.shutdown()
