@@ -313,7 +313,9 @@ def client_version(path):
         done = subprocess.run(
             [path, "--version"], capture_output=True, text=True, errors="replace", timeout=5, stdin=subprocess.DEVNULL
         )
-        found = re.fullmatch(r"codex(?:-cli)?\s+(\d{1,9}(?:\.\d{1,9}){2,3})", done.stdout.strip())
+        # One whole line, also of a preview such as 0.178.0-alpha.3. Another program can print a notice beside it.
+        number = r"\d{1,9}(?:\.\d{1,9}){2,3}(?:[-+][0-9A-Za-z][0-9A-Za-z.+-]{0,63})?"
+        found = re.search(rf"(?m)^[ \t]*codex(?:-cli)?[ \t]+({number})[ \t\r]*$", done.stdout)
         return found[1] if done.returncode == 0 and found else None
     except (OSError, subprocess.SubprocessError):
         return None

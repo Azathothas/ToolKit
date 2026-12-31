@@ -113,3 +113,27 @@ def test_worker_prepares_private_release_only_for_discovery(tmp_path, monkeypatc
     else:
         assert machines.prepare(tmp_path, "guest")["ready"]
         assert actions == ["prepare", "install", "prepare"]
+
+
+@pytest.mark.parametrize(
+    "printed, version",
+    [
+        ("codex-cli 0.178.0", "0.178.0"),
+        ("codex 0.178.0", "0.178.0"),
+        ("codex-cli 0.178.0-alpha.3", "0.178.0-alpha.3"),
+        ("WARNING: no terminal\ncodex-cli 0.178.0", "0.178.0"),
+        ("codex-cli 0.178.0-alpha.3\nA new version 9.9.9 is available.", "0.178.0-alpha.3"),
+        ("codex-cli", None),
+        ("codex-cli unknown", None),
+        ("codex-cli 0.178", None),
+        ("node 22.1.0", None),
+        ("another codex-cli 0.178.0", None),
+        ("codex-cli 0.178.0 is missing", None),
+        ("/bin/sh: codex: not found", None),
+    ],
+)
+def test_client_version_reads_the_line_of_the_client(tmp_path, printed, version):
+    path = tmp_path / agent.CLIENT
+    path.write_text(f"#!/bin/sh\ncat <<'TEXT'\n{printed}\nTEXT\n")
+    path.chmod(0o755)
+    assert agent.client_version(str(path)) == version
