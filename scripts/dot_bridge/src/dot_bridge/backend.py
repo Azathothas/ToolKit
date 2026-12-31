@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from .cache import remember
 from .profile_paths import make_directory
 from . import faults, upstream, wire
 from .auth import AccountPin, AuthManager, error_code, recover_unauthorized
@@ -507,7 +508,7 @@ class _TtlCache:
     def set(self, key: str, value: Any, *, ttl: float | None = None) -> None:
         duration = self._ttl if ttl is None else ttl
         with self._lock:
-            self._entries[key] = (time.monotonic() + duration, value)
+            remember(self._entries, key, (time.monotonic() + duration, value))
 
     def invalidate(self, prefix: str | None = None) -> None:
         with self._lock:

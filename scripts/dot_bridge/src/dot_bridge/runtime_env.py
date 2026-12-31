@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .cache import remember
 from .native_exe import windows_image_problem
 from .registry import process as bridge_env
 
@@ -233,7 +234,7 @@ def codex_binary_version(path: str) -> str | None:
         return None
     version = match.group(1)
     with _CACHE_LOCK:
-        _BINARY_VERSIONS[key] = (stamp, version)
+        remember(_BINARY_VERSIONS, key, (stamp, version))
     return version
 
 

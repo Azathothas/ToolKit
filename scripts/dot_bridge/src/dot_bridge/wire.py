@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .cache import remember
 from .fileio import read_shared
 from .errors import ValidationError
 from .registry import process as bridge_env
@@ -750,11 +751,11 @@ def active() -> Wire:
     stamp = _stamp(path)
     if hit is not None and hit[0] == stamp:
         with _lock:
-            _cache[key] = (stamp, now, hit[2])
+            remember(_cache, key, (stamp, now, hit[2]))
         return hit[2]
     loaded = load_wire(path) if stamp is not None else Wire(DEFAULT_WIRE.values, path=key)
     with _lock:
-        _cache[key] = (stamp, now, loaded)
+        remember(_cache, key, (stamp, now, loaded))
     return loaded
 
 

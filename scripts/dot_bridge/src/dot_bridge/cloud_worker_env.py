@@ -50,6 +50,7 @@ from typing import Any
 import httpx
 from filelock import Timeout
 
+from .cache import remember
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .distribution import resource
@@ -1482,7 +1483,7 @@ def resolve(
     finally:
         _lookup_end.reset(token)
     with _cache_lock:
-        _cache[key] = (now, res)
+        remember(_cache, key, (now, res))
     return res
 
 

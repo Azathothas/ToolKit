@@ -435,16 +435,19 @@ def restrict_to_owner(path: Path) -> bool:
 
 _private_lock = threading.Lock()
 # Folders already made owner-only by this process (one DACL write per folder, not one per file write).
+MAX_PRIVATE_PATHS = 4096
 _private_dirs: set[str] = set()
 _warned_paths: set[str] = set()
 
 
 def _warn_not_private(path: Path) -> None:
-    """Once per path: the file system refused owner-only permissions (FAT, some network shares)."""
+    """Once per remembered path: the file system refused owner-only permissions (FAT, some network shares)."""
     key = str(path)
     with _private_lock:
         if key in _warned_paths:
             return
+        if len(_warned_paths) >= MAX_PRIVATE_PATHS:
+            _warned_paths.pop()
         _warned_paths.add(key)
     log.warning("could not restrict %s to its owner; other local users may read it", path)
 
@@ -456,7 +459,7 @@ def _chmod_private(path: Path) -> None:
 
 
 def _ensure_private_dir(path: Path) -> None:
-    """Create `path` and make it owner-only once per process; files created in it inherit that on Windows."""
+    """Create `path` and remember its owner-only permissions; files created in it inherit that on Windows."""
     make_directory(path, parents=True, exist_ok=True)
     if creation_mode(path, None, directory=True) is not None:
         return
@@ -466,6 +469,8 @@ def _ensure_private_dir(path: Path) -> None:
             return
     _chmod_private(path)
     with _private_lock:
+        if len(_private_dirs) >= MAX_PRIVATE_PATHS and key not in _private_dirs:
+            _private_dirs.pop()
         _private_dirs.add(key)
 
 

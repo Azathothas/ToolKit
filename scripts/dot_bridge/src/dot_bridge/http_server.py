@@ -52,6 +52,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from .cache import remember
 from .profile_paths import make_directory
 from . import gateway_share
 from .affinity import PENDING_TTL_S
@@ -1052,7 +1053,7 @@ class _ServerState:
         except Exception as exc:  # noqa: BLE001 - the estimate is display only; the route must still answer
             estimate = {"cost_usd": None, "status": "unavailable", "error": str(exc)}
         with self.usage_lock:
-            self.spend_cache[key] = (now, month_start, estimate)
+            remember(self.spend_cache, key, (now, month_start, estimate))
         return estimate
 
     def usage_payload(self, home: Path, *, now: float | None = None) -> dict[str, Any]:

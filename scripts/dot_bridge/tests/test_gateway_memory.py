@@ -250,3 +250,82 @@ def test_save_during_final_removal_survives_the_sweep(tmp_path, monkeypatch):
             proceed.set()
         sweep.result(10)
     assert pb.BindingStore(store.root, clock=bridge.clock).by_response("new-response")
+
+
+def test_room_cache_releases_old_entries_when_their_rooms_are_never_read_again():
+    from dot_bridge.backend import _TtlCache
+
+    cache = _TtlCache()
+    for number in range(129):
+        cache.set(str(number), number)
+    assert cache.get("0") == (False, None)
+    assert cache.get("128") == (True, 128)
+    cache.set("0", "reloaded")
+    assert cache.get("0") == (True, "reloaded")
+
+
+def test_private_path_caches_release_entries(tmp_path, monkeypatch):
+    from dot_bridge import fileio
+
+    monkeypatch.setattr(fileio, "_private_dirs", set())
+    monkeypatch.setattr(fileio, "_warned_paths", set())
+    monkeypatch.setattr(fileio, "make_directory", lambda *a, **kw: None)
+    monkeypatch.setattr(fileio, "creation_mode", lambda *a, **kw: None)
+    monkeypatch.setattr(fileio, "restrict_to_owner", lambda path: False)
+    monkeypatch.setattr(fileio.log, "warning", lambda *a: None)
+    for i in range(4097):
+        fileio._ensure_private_dir(tmp_path / str(i))
+    assert max(len(fileio._private_dirs), len(fileio._warned_paths)) <= 4096
+
+
+def test_gateway_reloads_evicted_spend_estimates(tmp_path, monkeypatch):
+    from dot_bridge import http_server, usage_sources
+
+    reads = []
+
+    def estimate(home, start):
+        reads.append(home)
+        return {"cost_usd": 1}
+
+    monkeypatch.setattr(usage_sources, "monthly_dot_estimate", estimate)
+    state = http_server._ServerState(None, None, None, None, None)
+    for i in range(129):
+        state.dot_spend_estimate(tmp_path / str(i), 1)
+    assert state.dot_spend_estimate(tmp_path / "0", 1) == {"cost_usd": 1}
+    assert reads.count(tmp_path / "0") == 2
+
+
+def test_configuration_cache_releases_old_profiles(tmp_path, monkeypatch):
+    from dot_bridge import cloud_worker_env as cloud
+
+    monkeypatch.setattr(cloud, "_cache", {})
+    for index in range(129):
+        result = cloud.resolve(None, tmp_path / str(index), environ={cloud.ENV_OVERRIDE: "base"})
+        assert result.source == "env:base"
+    assert len(cloud._cache) == 128
+
+
+def test_wire_cache_releases_old_paths(tmp_path, monkeypatch):
+    from dot_bridge import wire
+
+    monkeypatch.setattr(wire, "_cache", {})
+    monkeypatch.setattr(wire, "_shared_wire", None)
+    monkeypatch.setattr(wire, "wire_path", lambda: path)
+    for index in range(129):
+        path = tmp_path / str(index)
+        assert wire.active().path == str(path)
+    assert len(wire._cache) == 128
+
+
+def test_binary_version_cache_releases_old_paths(tmp_path, monkeypatch):
+    from dot_bridge import runtime_env
+
+    monkeypatch.setattr(runtime_env, "_BINARY_VERSIONS", {})
+    monkeypatch.setattr(runtime_env, "binary_stamp", lambda path: (1, 1))
+    monkeypatch.setattr(runtime_env, "windows_image_problem", lambda path: None)
+    monkeypatch.setattr(
+        runtime_env, "run_subprocess_tree_safe", lambda *a, **kw: SimpleNamespace(returncode=0, stdout="codex 1.2.3")
+    )
+    for index in range(129):
+        assert runtime_env.codex_binary_version(str(tmp_path / str(index))) == "1.2.3"
+    assert len(runtime_env._BINARY_VERSIONS) == 128
