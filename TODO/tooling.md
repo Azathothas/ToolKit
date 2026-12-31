@@ -8840,7 +8840,7 @@ Testers found faults in `dot-bridge-v0.2.4` after its release. A user can lose f
 
 Issues: #199, #200, #201, #202, #203, #204, #205, #206, #207, #208 and the collective #209. Some lines of #209 have older issues: #121, #160, #162, #178, #183 and #186.
 
-Two faults came in later. #210: on Windows the lease timer restarts without end while an app holds the launcher, which can lose work. A line of #209: `doctor` reports a healthy gateway in use as a fault.
+Two faults came in later. #210: on Windows the lease timer restarts without end while an app holds the launcher. A machine started in that time is never renewed and ends with its first grant. A line of #209: `doctor` reports a healthy gateway in use as a fault.
 
 ## Premise
 
@@ -8861,7 +8861,7 @@ Join the unreleased branches and repair what they leave open. They are local bra
 - `s-z-private24`: private profile folders and files from the first write.
 - `s-z-tight24a`: tests that depended on the wall clock.
 - `s-z-tight24b`: gateway start and profile choice under load, and timing tests. It starts at the 0.2.3 base.
-- `s-z-skips23`: test changes, not finished.
+- `s-z-skips23`: test changes, finished and held by `s-j-all24b`.
 - `s-y-empty23`: JSON errors from the gateway and the relay.
 - `s-j-all24b`: a join of several repairs above. Its first tool list was slower, and that needs a cause first.
 - `s-z-real24`: a test that checks published download addresses.
