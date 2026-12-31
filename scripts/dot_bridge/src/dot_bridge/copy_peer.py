@@ -206,6 +206,7 @@ def listed(root, replacement=None, state_directory=None):
         "source_path": str(root.resolve()),
         "entries": [(p, s) for p, s, _ in rows],
         "metadata": metadata,
+        "piece_inventory": True,
         "omitted_links": omitted,
         "omitted_state": state,
         **warnings,

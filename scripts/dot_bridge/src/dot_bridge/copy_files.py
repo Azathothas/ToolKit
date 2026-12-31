@@ -30,6 +30,7 @@ PIECE = 1 << 20
 REQUEST = struct.Struct("!IQ32s")
 VERIFY = (1 << 64) - 1
 WHOLE = VERIFY - 1
+DESCRIBE = WHOLE - 1
 ZERO_PAGE = bytes(4096)
 SMALL_FILE = 64 << 10
 LENGTH = struct.Struct("!I")
@@ -349,6 +350,15 @@ class Sums:
         return whole.digest()
 
 
+def file_digests(file, size):
+    """The same ordered piece hashes used in the final copy receipt."""
+    digests = bytearray()
+    for offset in range(0, size, PIECE):
+        digest, _ = piece(file, offset, min(PIECE, size - offset))
+        digests.extend(digest)
+    return digests
+
+
 def serve(channel, root, rows, sums=None, squeeze=False):
     """Answer the requests of one connection. `sums` is shared by all connections of the copy."""
     sums = sums or Sums([size for _, size, _ in rows])
@@ -361,7 +371,8 @@ def serve(channel, root, rows, sums=None, squeeze=False):
             for index, offset, previous in REQUEST.iter_unpack(batch):
                 parts, size, expected = rows[index]
                 path = root.joinpath(*parts)
-                if stamp(path.lstat()) != expected:
+                observed = path.lstat()
+                if stamp(observed) != expected:
                     raise OSError(f"Source changed during copy: {str(path)!r}")
                 if offset == VERIFY:
                     if index == 0:
@@ -371,6 +382,17 @@ def serve(channel, root, rows, sums=None, squeeze=False):
                         if previous != sums.total():
                             raise OSError("The two ends do not have the same checksum of the whole copy")
                     channel.send(b"verified")
+                    continue
+                if offset == DESCRIBE:
+                    if size is None or not stat.S_ISREG(observed.st_mode) or redirects(observed):
+                        raise ValueError("Invalid file comparison")
+                    with path.open("rb", buffering=0) as inspected:
+                        digests = file_digests(inspected, size)
+                        if stamp(os.fstat(inspected.fileno())) != expected:
+                            raise OSError("Source changed during comparison")
+                    with sums.lock:
+                        sums.files[index] = digests
+                    packed.extend(hashlib.sha256(digests).digest())
                     continue
                 whole = offset == WHOLE
                 if whole:
@@ -732,17 +754,65 @@ def apply_metadata(fd, path, metadata):
         os.utime(fd, ns=tuple(metadata["times"]))
 
 
-def reusable_metadata(info, detail):
-    if os.name == "nt":
-        return not detail
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
-        return False
-    # Keep the private-file shortcut only when it also satisfies the tree's metadata.
-    return not detail or (
-        detail.get("mode") == 0o600
-        and [info.st_atime_ns, info.st_mtime_ns] == detail.get("times")
-        and not detail.get("sparse")
-    )
+def install_matching_metadata(parent, leaf, before, detail, link_count):
+    """Change the verified inode only while the name still identifies it."""
+    if before.st_nlink != link_count or parent.existing(staging_name(leaf)) is not None:
+        return None
+    flags = os.O_RDWR if os.name == "nt" else os.O_RDONLY
+    try:
+        fd = parent.open(leaf, flags)
+    except (FileNotFoundError, PermissionError):
+        return None
+    try:
+        info = os.fstat(fd)
+        named = parent.existing(leaf)
+        if (
+            named is None
+            or stamp(named) != stamp(before)
+            or stamp(info) != stamp(before)
+            or info.st_nlink != link_count
+        ):
+            return None
+        if os.name == "nt":
+            if not copy_windows.owned_by_user(fd):
+                return None
+        else:
+            # Replacing a file normally drops its private ACLs and capabilities.
+            # Do not widen an existing ACL by applying ordinary permission bits.
+            if hasattr(os, "listxattr"):
+                try:
+                    if os.listxattr(fd):
+                        return None
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOSYS, errno.ENOTSUP):
+                        raise
+            if info.st_uid != os.geteuid():
+                if os.geteuid() != 0:
+                    return None
+                os.fchown(fd, os.geteuid(), -1)
+        mode = detail.get("mode", 0o600) & 0o777
+        times = detail.get("times")
+        changed = False
+        if times and list(times) != [info.st_atime_ns, info.st_mtime_ns]:
+            os.utime(parent.path / leaf if os.name == "nt" else fd, ns=tuple(times))
+            changed = True
+        if stat.S_IMODE(info.st_mode) != mode and (os.name != "nt" or "mode" in detail):
+            if os.name == "nt":
+                os.chmod(parent.path / leaf, mode)
+            else:
+                os.fchmod(fd, mode)
+            changed = True
+        if changed:
+            os.fsync(fd)
+        after = os.fstat(fd)
+        named = parent.existing(leaf)
+        if named is None or stamp(named) != stamp(after):
+            return None
+        return after
+    except PermissionError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def receive(channels, target, manifest, event, *, replacement=None):
@@ -773,6 +843,7 @@ def receive(channels, target, manifest, event, *, replacement=None):
             existing_tree=existing_tree,
             metadata=manifest.get("metadata"),
             archive=target if archive else None,
+            describe=manifest.get("piece_inventory") is True,
         )
 
 
@@ -799,7 +870,7 @@ def destination_files(directory, progress):
     return total
 
 
-def receive_at(channels, root, name, rows, event, *, existing_tree=False, metadata=None, archive=None):
+def receive_at(channels, root, name, rows, event, *, existing_tree=False, metadata=None, archive=None, describe=False):
     """Fetch all files over all channels. Each channel takes the next piece of work as soon as it is free, so many files
     of a middle size are as fast as one large file."""
     metadata = metadata or {}
@@ -1005,19 +1076,21 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                 with entry(parts) as (parent, leaf), gate:
                     current = parent.existing(leaf)
                     distinct(current)
-                    if (current and stamp(current)) != (before and stamp(before)):
-                        raise OSError("Destination changed during copy")
+                    reused = None
                     if (
                         current
+                        and before
+                        and stamp(current) == stamp(before)
                         and stat.S_ISREG(current.st_mode)
                         and not redirects(current)
                         and current.st_size == size
-                        and current.st_nlink == 1
                         and digest == prior
-                        and reusable_metadata(current, metadata.get(str(index)))
-                        and parent.existing(staging_name(leaf)) is None
                     ):
-                        publish(index, current)
+                        reused = install_matching_metadata(
+                            parent, leaf, current, metadata.get(str(index), {}), verified_link_count(index, current)
+                        )
+                    if reused is not None:
+                        publish(index, reused)
                     elif current is not None or not publish_new(parent, leaf, index, content):
                         with stage_at(
                             parent, leaf, lambda info: publish(index, info), notice, metadata.get(str(index))
@@ -1102,6 +1175,65 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
             small.append(index)
         else:
             large.append(index)
+    aliases = {}
+    for index, detail in links.items():
+        if "hardlink" in detail:
+            aliases.setdefault(detail["hardlink"], []).append(index)
+
+    def verified_link_count(index, current):
+        if current.st_nlink == 1:
+            return 1
+        names = aliases.get(index, ())
+        if len(names) + 1 != current.st_nlink:
+            return 0
+        try:
+            for alias in names:
+                with entry(rows[alias][0]) as (parent, leaf):
+                    other = parent.existing(leaf)
+                    if other is None or not os.path.samestat(current, other):
+                        return 0
+        except FileNotFoundError:
+            return 0
+        return current.st_nlink
+
+    def compare(index):
+        parts, size = rows[index]
+        with entry(parts) as (parent, leaf):
+            current = parent.existing(leaf)
+            if current is None or not verified_link_count(index, current):
+                return None
+            with open_basis(parent, leaf, current, size) as basis:
+                if basis is None:
+                    return None
+                channel = channels[0]
+                channel.send(REQUEST.pack(index, DESCRIBE, bytes(32)))
+                digests = file_digests(basis, size)
+                remote = channel.recv()
+                if len(remote) != 32:
+                    raise OSError("Invalid source comparison")
+                if remote == hashlib.sha256(digests).digest() and stamp(os.fstat(basis.fileno())) == stamp(current):
+                    return current, digests
+        return None
+
+    def use_match(index, match):
+        before, digests = match
+        if index == 0:
+            sums.files[index] = digests
+            channels[0].send(REQUEST.pack(0, VERIFY, sums.total()))
+            if channels[0].recv() != b"verified":
+                raise OSError("Source verification failed")
+        with entry(rows[index][0]) as (parent, leaf):
+            distinct(before)
+            installed = install_matching_metadata(
+                parent, leaf, before, metadata.get(str(index), {}), verified_link_count(index, before)
+            )
+            if installed is None:
+                return False
+            sums.files[index] = digests
+            publish(index, installed)
+            count(rows[index][1], 0)
+            return True
+
     existing_folders = set()
     for index in folders:
         with entry(rows[index][0]) as (parent, leaf):
@@ -1123,6 +1255,14 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
         amount += size
     if batches and len(batches[-1]) == 1:
         large.appendleft(batches.pop()[0])
+
+    if describe and (existing_tree or rows[0][1] is not None):
+        remaining = deque()
+        for index in large:
+            match = compare(index)
+            if match is None or not use_match(index, match):
+                remaining.append(index)
+        large = remaining
 
     unpublished = []
     current = None
@@ -1195,6 +1335,9 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
         parts = rows[index][0]
         with entry(parts) as (parent, leaf):
             current = parent.existing(leaf)
+            if "hardlink" in detail and current is not None and receipt(current) == receipts[detail["hardlink"]]:
+                receipts[index] = receipt(current)
+                continue
             distinct(current)
             temp = ".dot-bridge-link-" + secrets.token_hex(16)
             if "symlink" in detail:
