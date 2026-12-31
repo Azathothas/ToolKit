@@ -140,7 +140,20 @@ def test_direct_refresh_keeps_rotation_on_partial_reply(tmp_path):
 
 @pytest.mark.parametrize("asb", [False, True])
 @pytest.mark.parametrize("short", [False, True])
-def test_retry_budget(tmp_path, asb, short):
+def test_retry_budget(tmp_path, asb, short, monkeypatch):
+    from unittest.mock import Mock
+    from dot_bridge import asb as rpc, upstream
+
+    now = time.monotonic()
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    clock = Mock(wraps=time, monotonic=lambda: now, sleep=advance)
+    monkeypatch.setattr(upstream, "time", clock)
+    monkeypatch.setattr(rpc, "time", clock)
+
     write_auth_json(tmp_path)
     auth = AuthManager(tmp_path)
     calls = []
@@ -152,12 +165,12 @@ def test_retry_budget(tmp_path, asb, short):
         return httpx.Response(503, text="outage", headers={"Retry-After": "4" if short else "0"})
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        deadline = time.monotonic() + (0.4 if short else 10)
+        deadline = now + (0.4 if short else 10)
         with pytest.raises(BridgeError) as info:
             if asb:
                 AsbClient(auth, http_client=client).unary("ThreadService/List", idempotent=True, deadline=deadline)
             else:
-                DotsBackendClient(auth, http_client=client, max_retries=1).request_json(
+                DotsBackendClient(auth, http_client=client, max_retries=1, sleep_fn=advance).request_json(
                     "GET", "/test", deadline=deadline
                 )
         assert info.value.status_code == 503

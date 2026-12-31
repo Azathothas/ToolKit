@@ -1870,7 +1870,7 @@ test_room_transport.py	618	test_cancelled_wait_releases_room_lock	room_turn_lock
 test_room_transport.py	625	test_cancel_while_waiting_for_lock_raises_and_holds_nothing	_later(delay)	0.1
 test_room_transport.py	631	test_cancel_while_waiting_for_lock_raises_and_holds_nothing	room_turn_lock(timeout)	0.2
 test_round10.py	130	test_direct_refresh_keeps_rotation_on_partial_reply	AuthManager(desktop_wait_seconds)	0.0
-test_round10.py	155	test_retry_budget	time.monotonic() + offset	0.4
+test_round10.py	168	test_retry_budget	now + offset	0.4
 test_round10_review.py	126	direct	AuthManager(desktop_wait_seconds)	0.0
 test_round10_review.py	159	room_turn	delegate.run_room_turn(timeout)	1.0
 test_round10_review.py	370	test_refresh_wait_uses_caller_deadline	AuthManager(desktop_wait_seconds)	0.0
