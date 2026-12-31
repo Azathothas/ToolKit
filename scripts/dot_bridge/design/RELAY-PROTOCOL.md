@@ -71,7 +71,7 @@ The fixture’s private loopback transport is only a test implementation. See `r
 The target chooses usable pairs round-robin for its requested streams. Each stream may retry a silent connector exit. Four determines how many pairs to request.
 
 A relay node has 64 places in podnet v0.4.0-beta.31. `relay node --sessions COUNT` sets 1 to 1024, and the bridge does not pass it.
-A DERP node has 16 places. The copy diagnostic calls a node full at 16, which is below the relay limit. See `relay_copy.py:27`.
+A DERP node has 16 places. The copy diagnostic uses the capacity reported by the relay and defaults to 64 places when the response omits a valid limit. See `relay_copy.py:418`.
 
 The end of stdin, a closed stdout, SIGHUP, SIGINT and SIGTERM free a place at once.
 An end without a word keeps it: SIGKILL, a lost host, or a signal while no relay is reachable.
@@ -386,11 +386,11 @@ See `direct_tailnet.py:70`, `direct_tailnet.py:159`, `direct_tailnet.py:312`, `d
 | Who returned it | What the caller knows | Next step |
 | --- | --- | --- |
 | Group connector 69 | A missing group member returns 69 before launch. Podnet also returns 69 when the relay is away, the target failed or a live SSH stream was cut. | Exit 69 does not prove that nothing was sent. Check the remote outcome before repeating a command. For a login greeting, the bridge may switch pairs before receiving any server byte. `group_door.py:531` |
-| Connector 75 | The node is offline or full, or the relay limits requests (429). | Try again soon. A group login with a relay-only pair moves to its other pair. Other group connections and the copy connector return without a retry. `group_door.py:531`, `relay_copy.py:391` |
+| Connector 75 | The node is offline or full, or the relay limits requests (429). | Try again soon. A group login with a relay-only pair moves to its other pair. Other group connections and the copy connector wait one second before retrying within the original deadline if the server has sent no bytes. `group_door.py:604`, `relay_copy.py:391` |
 | Connector 77 | The key is one that `--seal` does not allow. | Correct the key before connecting again. |
 | Connector 78 | The token is refused, or the two ends disagree on the resume layer. | Do not repeat with the same pair and options. |
 | Connector 66, from v0.4.0-beta.32 | An operator file, such as the token file, is missing. No connection opened. | Repeat the copy. For a group, join the lease again. `group_door.py:531`, `relay_copy.py:413` |
-| Copy helper 69 | An explicit setup refusal before any payload permits a route change. A bare process exit cannot establish that. During greeting, any received byte disqualifies silent-close retries. | Before a byte arrives, connector exit 0 or 69 can retry within six seconds. A 25 s answer timeout ends the route. Automatic route selection can then try rendezvous. `relay_copy.py:391`, `compute_copy.py:241`, `compute_copy.py:694` |
+| Copy helper 69 | An explicit setup refusal before any payload permits a route change. A bare process exit cannot establish that. During greeting, any received byte disqualifies silent-close retries. | Before a byte arrives, connector exits 0, 69 and 75 can retry within six seconds. A 25 s answer timeout ends the route. Automatic route selection can then try rendezvous. `relay_copy.py:391`, `compute_copy.py:241`, `compute_copy.py:694` |
 | Share helper 69 | Expired before opening, **or** the keeper ended without writing its success byte. A session could have run and expired. | Check share state before repeating a command. `share_door.py:255`, `share_door.py:295` |
 | Copy helper or command 75 | Interrupted control or data stream. Some files may already be published. | Repeat the verified copy. The receiver checks saved data. Never infer that an arbitrary remote command did nothing. `copy_peer.py:166`, `copy_peer.py:436`, `copy_files.py:923` |
 | SSH 255 | Connection or authentication can fail before execution. A disconnect can also hide completion, and a remote command can itself return 255. | Check the target before repeating. A confirmed remote exit preserves the command status. Otherwise the structured result marks 255 as a transport failure. `compute_calls.py:411`, `compute_each.py:43` |
