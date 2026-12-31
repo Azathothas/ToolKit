@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=b2fd9585839e96ee965bb5f2487a023b44cd3b75d0af1475ae8522b5fd66d70d -->
+<!-- bridge-sha256: PinnedSha256=5a2ed05768468346196f81cbee24a45c9bb2ac39179443eaf0df90426319c29c -->
 
 # dot-bridge-remote
 
@@ -210,7 +210,7 @@ A permissions change can happen during the edit. Then review the file and retry.
 
 The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
-Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.2`.
+Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.4`.
 
 First add `--dry-run --json` and inspect `guest_kits` for incompatible or unconfirmed guests across configured profiles. Accept the warning interactively or pass `--yes`. Include `--yes` in scripts and JSON mode.
 

@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ inputs.tag }}
-          EARLIER: dot-bridge-v0.2.2
+          EARLIER: dot-bridge-v0.2.4
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -96,7 +96,7 @@ jobs:
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
-          EARLIER: dot-bridge-v0.2.2
+          EARLIER: dot-bridge-v0.2.4
         run: |
           set -euo pipefail
           raw="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG/scripts/dot_bridge"

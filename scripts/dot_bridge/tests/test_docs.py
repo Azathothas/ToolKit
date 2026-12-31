@@ -671,7 +671,7 @@ def test_update_guide_describes_saved_home_coverage(owner):
 
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands()), owner).split("### update\n")[1].split("### ")[0]
     assert "oldest is from 0.1.20. The newest is from 0.2.1." in section
-    assert "update --to dot-bridge-v0.2.2`" in section
+    assert "update --to dot-bridge-v0.2.4`" in section
 
 
 def test_quota_reference_names_recovery_fields():

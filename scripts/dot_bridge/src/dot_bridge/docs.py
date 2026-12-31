@@ -561,11 +561,11 @@ def cli_text(spec, owner=None):
                 "Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. "
                 "The checks cover worker, lease and checkpoint records. "
                 + (
-                    "Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.2`.\n\n"
+                    "Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.4`.\n\n"
                     "First add `--dry-run --json` and inspect `guest_kits` for incompatible or unconfirmed guests across configured profiles. "
                     "Accept the warning interactively or pass `--yes`. Include `--yes` in scripts and JSON mode."
                     if owner
-                    else "To select an older release, use `dot_bridge update --to dot-bridge-v0.2.2`.\n\n"
+                    else "To select an older release, use `dot_bridge update --to dot-bridge-v0.2.4`.\n\n"
                     "Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. "
                     "Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. "
                     "Run the update on the PC where the bridge is installed."
@@ -1432,7 +1432,7 @@ def release_install(known, *, skill=False, profile=False):
         "For Windows release archives and upgrades from 0.2.2, see the "
         "[dot_bridge installation guide](../dot_bridge/README.md#install)."
         if profile
-        else "The Windows installer and updater use ZIP archives from 0.2.5. Each archive matches the release commit. "
+        else "The Windows installer and updater use ZIP archives from 0.2.4. Each archive matches the release commit. "
         "The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.5 ZIP. "
         "Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`."
     )
