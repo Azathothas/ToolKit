@@ -1,4 +1,4 @@
-# Local profile creation modes at 53bcfa139ccb
+# Local profile creation modes
 
 D stands for the profile's .dot_bridge directory. The README file inventory names persistent records and their writers.
 This audit describes new Linux inodes, without inherited access ACLs. Reopening an existing inode generally preserves its mode.
@@ -15,13 +15,13 @@ Each triple below follows umask 022, 002, 000, in that order.
 | gateway_share.py:202, compute_record lease locks, stream_log.py:44, refusal_markers.py:77, podssh_login.py:335 | inherited or 700/700/700 | 600/600/600 |
 | codex_limits.py:172,173, deferred quota markers | 700/700/700 | 600/600/600 |
 | compute_fleet.py:72, compute_autostart.py:47, env_access.py:3263, affinity.py:312 | 700/700/700 | variable by writer below |
-| mcp_front.py:192–193 | D 700/700/700, mcp-front 755/775/777 | listing 600/600/600 |
-| user_scheduler.py:332–333, standalone lease timer diagnostic | new D and logs 755/775/777 | 644/664/666 |
-| rpc_log.py:95, machine_supervisor.py:933, machines.py:521, gateway.py:2226 | 700/700/700 via setup | 644/664/666, including rotated logs |
-| affinity.py:374, pool routing database and persistent rollback journal | 700/700/700 | normally 644/644/644 with SQLite's Unix VFS default 0644 |
-| compute_autostart.py:182, compute_maintenance.py:292, lease_space.py:23, cloud_worker_env.py:1886 | inherited | 644/664/666 |
-| delegate.py:201,1271, fleet.py:722, gateway.py:1710,2262, machines.py:310,320,514,653 | inherited | 644/664/666 |
-| save_restore.py:188–219, recipe archive and steps | 700/700/700 | 644/664/666 |
+| mcp_front.py:192–193 | 700/700/700 | listing 600/600/600 |
+| user_scheduler.py (tell), standalone lease timer diagnostic | 700/700/700 | 600/600/600 |
+| rpc_log.py:95, machine_supervisor.py:933, machines.py:521, gateway.py:2226 | 700/700/700 via setup | 600/600/600, including rotated logs |
+| affinity.py:322, pool routing database and persistent rollback journal | 700/700/700 | 600/600/600 |
+| compute_autostart.py:182, compute_maintenance.py:292, lease_space.py:23, cloud_worker_env.py:1886 | inherited | 600/600/600 |
+| delegate.py:201,1271, fleet.py:722, gateway.py:1710,2262, machines.py:310,320,514,653 | inherited | 600/600/600 |
+| save_restore.py:188–219, recipe archive and steps | 700/700/700 | 600/600/600 |
 | compute_save.py:163, save_restore.py:247, podssh_package.py:141 | 700/700/700 | 600/600/600 data, 700/700/700 executable launcher or client |
 | gateway_share.py:320, remote_mcp.py:127, activity pages and published TLS material | inherited or 700/700/700 | 600/600/600 |
 
@@ -39,21 +39,19 @@ A writer that starts under a pre-existing searchable D cannot rely on the new-pr
 | Data | What accessible names or bytes disclose | Normal barrier on a fresh profile |
 |---|---|---|
 | agents, delegations, workers, bindings and replay | Worker and turn identifiers, prompts, replies, attachments and delivery records | D, private data directories and private payloads |
-| env, compute-fleets, machines and saves | Lease handles, aliases, group membership, assignments, snapshots and recovery archives | D and private directories. Recipe archives and steps have ordinary file modes. |
+| env, compute-fleets, machines and saves | Lease handles, aliases, group membership, assignments, snapshots and recovery archives | D and private directories. Recipe archives and steps use 600. |
 | compute-ssh, machines/tls, remote MCP and tunnel | Login identities, TLS keys, tokens, configuration and lease names | D and private key files. Open directory listings can disclose handles without exposing private key bytes. |
 | pools and affinity.sqlite3, including its journal | Account and workspace associations, request fingerprints, conversation routes and recent state | D, pools and pool member directory |
-| diagnostic, gateway-child and supervisor logs | Operational activity, errors, process information and route or machine identifiers | D and the log parent, except when the standalone scheduler creates the tree first |
-| mcp-front | Cached tool names, schemas and server capabilities | D and private listing file. The cache directory itself permits listing. |
+| diagnostic, gateway-child and supervisor logs | Operational activity, errors, process information and route or machine identifiers | D and the log parent, including logs created by the standalone scheduler |
+| mcp-front | Cached tool names, schemas and server capabilities | D, private cache directory and private listing file. |
 | autostart, look, stop, cancel, wake, warning and configuration markers | Timer state, lease and operation names, control actions or identifiers. Most marker files are empty. | D and, where applicable, a private subsystem directory |
 | session locks, telemetry and receipts | Presence, timing and identifiers, request counts and usage | D and private files |
 
-If the scheduler creates D first, the three tested umasks all permit other users to traverse it when the profile home permits traversal.
-Under 002 or 000 an open directory can also permit entry replacement by the group or everyone, respectively.
-The profile owner can intentionally grant exactly the same mode as a legacy mkdir. A mode, owner and reserved pathname do not record that intent.
+Existing directories retain their permissions. Run `dot_bridge doctor` to review repair commands before changing a shared directory.
 
 ## Writer call sites
 
-These lines refer to the audited commit. A lock creates its file at acquisition.
+A lock creates its file at acquisition.
 Paths and explicit mode arguments determine whether a generic call writes profile state or a user-selected export.
 The table indexes calls to the common mechanisms. The creation table above identifies direct writers and exceptions.
 
@@ -154,13 +152,13 @@ The table indexes calls to the common mechanisms. The creation table above ident
 
 ## Additional creation paths
 
-| Local writer | Item | Base modes under 022 / 002 / 000 | Parent barrier |
+| Local writer | Item | Modes under 022 / 002 / 000 | Parent barrier |
 |---|---|---|---|
-| compute_keys.py:87 | SSH public half made by the key generator | 644/644/644 on the tested OpenSSH build | Private lease identity directory |
-| result_files.py:395, called by compute_keys.py:122, compute_group.py:279, compute_session.py:754 and compute_rendezvous.py:104 | Host pins, group pairing and access tokens | 644/664/666 for new output when imported under the respective umask. Replacing a file preserves its previous mode. | Private lease identity directory |
+| compute_keys.py:87 | SSH public half made by the key generator | 600/600/600 with umask 077 | Private lease identity directory |
+| result_files.py:395, called by compute_keys.py:122, compute_group.py:279, compute_session.py:754 and compute_rendezvous.py:104 | Host pins, group pairing and access tokens | 600/600/600 for new output inside D. Replacement preserves the prior mode when no mode is specified. | Private lease identity directory |
 | result_files.py:395, called by compute_checkpoint.py:76,326,427 | Retirement receipts, partial blocks and finished checkpoint archives | Same publication mode as host pins | Private checkpoint directory |
-| faults.py:113,400 | Diagnostic fault-test directory and hashed operation log | 700/700/700 directory, 644/664/666 log | Private random directory |
-| remote_mcp.py:272–331 | Temporary TLS configuration, certificate requests, serial and certificates | Ordinary text 644/664/666. OpenSSL selects key modes. Final material 600/600/600. | Private temporary directory |
+| faults.py:113,400 | Diagnostic fault-test directory and hashed operation log | 700/700/700 directory, 600/600/600 log | Private random directory |
+| remote_mcp.py:272–331 | Temporary TLS configuration, certificate requests, serial and certificates | 600/600/600 for staging and publication. | Private temporary directory |
 
 The complete named file-family inventory and descriptions are in registry.py and the README file inventory.
 Examples also include bindings, gateway shares, deferred quota events, upload reservations and per-account configuration receipts.
@@ -170,7 +168,7 @@ Examples also include bindings, gateway shares, deferred quota events, upload re
 
 The enclosing home can also contain client-managed or deliberately shared data. D cannot protect sibling paths.
 
-| Base writer | Item | Modes under 022 / 002 / 000 |
+| Writer | Item | Modes under 022 / 002 / 000 |
 |---|---|---|
 | auth.py:1307,470 | Missing profile home and refreshed sign-in JSON | Home 755/775/777. Replacement sign-in document 600/600/600. |
 | auth.py:984,1228,1315,1426 | Refresh and authentication locks in the home | Ordinary lock creation 644/664/666. Names reveal coordination activity. |
