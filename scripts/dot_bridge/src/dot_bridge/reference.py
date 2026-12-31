@@ -3301,7 +3301,7 @@ Other files are replaced from a verified stage. An interrupted tree can contain 
 A cut during a metadata-only update can leave only some of the new owner, time and mode values. File contents do not change. Repeat the copy.
 
 Before creating directories, the receiver checks staging bytes and available inodes on each destination volume.
-It keeps the same 2 GB reserve used for disk growth. Metadata-only updates can proceed below the reserve.
+It refuses only what does not fit into the free space. Metadata-only updates need no staging room.
 Sparse data and hard-link groups count once. When necessary, one replacement finishes before the next stage opens.
 If capacity or the allocation of an interrupted stage is unknown, the transfer proceeds with its usual checks.
 

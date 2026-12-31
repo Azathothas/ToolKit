@@ -8,13 +8,13 @@ import re
 import sys
 import time
 
-from .copy_space import HOST_ROOM_BYTES
 from .compute_exchange import host_command
 from .compute_draft import grant_ended, reply_lost
 from .compute_errors import printable
 from .compute_fleet_mark import STATE
 from .compute_host import PROCESS_LIMIT, PROCESS_WARN_PERCENT
 
+HOST_ROOM_BYTES = 2 * 10**9  # What the container below a guest keeps free when its disk grows.
 OBSERVE_S = 240
 CLOSE_S = 60  # The pace for a machine that has a finding, so that the next minutes before a limit are seen.
 STALE_S = 900  # An older observation is told as what it is: the past.

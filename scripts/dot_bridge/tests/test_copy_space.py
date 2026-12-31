@@ -132,7 +132,7 @@ def test_existing_source_link_group_is_updated_together(tmp_path):
     assert (dst / "b").samefile(dst / "a")
 
 
-def exercise_capacity(source, volume, below_reserve):
+def exercise_capacity(source, volume, present):
     import shutil
 
     source.mkdir()
@@ -141,11 +141,11 @@ def exercise_capacity(source, volume, below_reserve):
     original = source / "file"
     original.write_bytes(data)
     dest = target / "file"
-    if below_reserve:
+    if present:
         target.mkdir()
         dest.write_bytes(data)
     else:
-        # Only eight MiB are available above the reserve.
+        # Only eight MiB are free.
         assert transfer(source, target)["sent"] == len(data)
     original_info = dest.stat()
     os.utime(dest, ns=(1_700_000_000_000_000_000,) * 2)
@@ -192,8 +192,8 @@ def exercise_capacity(source, volume, below_reserve):
     assert all(os.path.samestat((target / n).stat(), info) for n, info in zip(("one", "two"), before))
 
 
-@pytest.mark.parametrize("below_reserve", [False, True])
-def test_tmpfs_copy_admission(tmp_path, monkeypatch, below_reserve):
+@pytest.mark.parametrize("present", [False, True])
+def test_tmpfs_copy_admission(tmp_path, monkeypatch, present):
     import shutil
     import subprocess
     import sys
@@ -201,8 +201,7 @@ def test_tmpfs_copy_admission(tmp_path, monkeypatch, below_reserve):
 
     volume = tmp_path / "volume"
     volume.mkdir()
-    reserve = 2_000_000_000
-    size = (0 if below_reserve else reserve) + (8 << 20)
+    size = 8 << 20
     if sys.platform.startswith("linux") and shutil.which("bwrap"):
         argv = [
             "bwrap",
@@ -222,7 +221,7 @@ def test_tmpfs_copy_admission(tmp_path, monkeypatch, below_reserve):
         ]
         if subprocess.run([*argv, "true"], capture_output=True).returncode == 0:
             subprocess.run(
-                [*argv, sys.executable, "-B", str(Path(__file__)), str(tmp_path), str(int(below_reserve))], check=True
+                [*argv, sys.executable, "-B", str(Path(__file__)), str(tmp_path), str(int(present))], check=True
             )
             return
     # Mountless hosts model only the capacity signal. The system says whether
@@ -233,10 +232,25 @@ def test_tmpfs_copy_admission(tmp_path, monkeypatch, below_reserve):
 
     def available(path):
         used = sum(p.stat().st_size for p in volume.rglob("*") if p.is_file())
-        return copy_space.Room(max(0, size - used - reserve), None, 4096)
+        return copy_space.Room(max(0, size - used), None, 4096)
 
     monkeypatch.setattr(copy_space, "available", available)
-    exercise_capacity(tmp_path / "source", volume, below_reserve)
+    exercise_capacity(tmp_path / "source", volume, present)
+
+
+def test_a_nearly_full_volume_takes_what_fits(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from dot_bridge import copy_space
+
+    source, target = tmp_path / "from", tmp_path / "to"
+    source.mkdir()
+    target.mkdir()
+    (source / "file").write_bytes(b"x" * 1024)
+    free = SimpleNamespace(f_frsize=4096, f_bsize=4096, f_bavail=256, f_favail=1000, f_files=2000)
+    monkeypatch.setattr(os, "statvfs", lambda path: free, raising=False)
+    assert copy_space.available(target).bytes == 1 << 20
+    assert transfer(source, target)["sent"] == 1024
 
 
 def test_inode_refusal_precedes_mkdir(tmp_path, monkeypatch):

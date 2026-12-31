@@ -8,7 +8,6 @@ import stat
 from collections import namedtuple
 
 
-HOST_ROOM_BYTES = 2 * 10**9
 Room = namedtuple("Room", "bytes inodes block sparse", defaults=(None,))
 Job = namedtuple("Job", "index data before stage_inodes")
 
@@ -21,7 +20,7 @@ def available(path):
             if not 0 < unit < 2**32 or stats.f_bavail < 0:
                 return None
             inodes = stats.f_favail if stats.f_files > 0 and 0 <= stats.f_favail < 2**63 else None
-            return Room(max(0, stats.f_bavail * unit - HOST_ROOM_BYTES), inodes, unit)
+            return Room(stats.f_bavail * unit, inodes, unit)
         if os.name == "nt":
             import ctypes
             from ctypes import wintypes
@@ -38,7 +37,7 @@ def available(path):
                         str(path.anchor), None, 0, None, None, ctypes.byref(flags), None, 0
                     )
                     sparse = bool(flags.value & 0x40) if known else None
-                    return Room(max(0, shutil.disk_usage(path).free - HOST_ROOM_BYTES), None, unit, sparse)
+                    return Room(shutil.disk_usage(path).free, None, unit, sparse)
     except (OSError, NotImplementedError):
         pass
     return None
@@ -136,8 +135,8 @@ def stage_order(room, jobs, directories, links):
         free_nodes = "unreported" if room.inodes is None else str(room.inodes)
         raise OSError(
             errno.ENOSPC,
-            f"Copy needs {peak} staging bytes and {most} free inodes. The destination has {room.bytes} bytes "
-            f"after its {HOST_ROOM_BYTES}-byte reserve and {free_nodes} free inodes. Free space or choose another volume.",
+            f"Copy needs {peak} staging bytes and {most} free inodes. The destination has {room.bytes} free bytes "
+            f"and {free_nodes} free inodes. Free space or choose another volume.",
         )
     # Only serialize stages when overlapping them could exhaust the budget.
     if not fits(room, sum(j.data + room.block for j in jobs), directories + 3 * len(jobs) + sum(c for c, _ in links)):
