@@ -728,6 +728,19 @@ def apply_metadata(fd, path, metadata):
         os.utime(fd, ns=tuple(metadata["times"]))
 
 
+def reusable_metadata(info, detail):
+    if os.name == "nt":
+        return not detail
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        return False
+    # Keep the private-file shortcut only when it also satisfies the tree's metadata.
+    return not detail or (
+        detail.get("mode") == 0o600
+        and [info.st_atime_ns, info.st_mtime_ns] == detail.get("times")
+        and not detail.get("sparse")
+    )
+
+
 def receive(channels, target, manifest, event, *, replacement=None):
     archive = replacement_archive(target, replacement)
     if not archive and machine_state(target.absolute()):
@@ -989,11 +1002,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                         and current.st_size == size
                         and current.st_nlink == 1
                         and digest == prior
-                        and not metadata.get(str(index))
-                        and (
-                            os.name == "nt"
-                            or (stat.S_IMODE(current.st_mode) == 0o600 and current.st_uid == os.getuid())
-                        )
+                        and reusable_metadata(current, metadata.get(str(index)))
                         and parent.existing(staging_name(leaf)) is None
                     ):
                         publish(index, current)

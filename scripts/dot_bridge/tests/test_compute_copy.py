@@ -2005,3 +2005,25 @@ def test_merge_into_writable_directory_without_list_permission(folders):
         assert target.stat().st_mode & 0o777 == 0o300
     finally:
         target.chmod(0o700)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions and file times")
+def test_matching_small_files_need_no_space_for_replacements(folders):
+    source, destination = folders
+    inodes = {}
+    for root in folders:
+        for name in ("one", "two"):
+            path = root / name
+            path.write_bytes(name.encode())
+            path.chmod(0o600)
+            # A later atime survives a relatime read of the basis.
+            os.utime(path, ns=(2_000_000_000_000_000_000, 1_600_000_000_000_000_000))
+            if root == destination:
+                path.read_bytes()
+                if path.stat().st_atime_ns != 2_000_000_000_000_000_000:
+                    pytest.skip("filesystem changes atime on every read")
+                inodes[name] = path.stat().st_ino
+    with relay() as (_, grant):
+        result = run_pair(source, destination, grant)
+    assert result["sent"] == 0
+    assert {p.name: p.stat().st_ino for p in destination.iterdir()} == inodes
