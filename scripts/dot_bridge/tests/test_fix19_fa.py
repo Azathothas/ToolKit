@@ -604,16 +604,29 @@ def test_local_gate_shared(tmp_path, monkeypatch):
         b.close()
 
 
-def test_busy_journal_deadline(pool):
+def test_busy_journal_deadline(pool, monkeypatch):
     from filelock import FileLock
 
     ref = pool.forks.open(SRC_A, 0, 1)
     s = startup()
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(asb, "time", clock)
+    monkeypatch.setattr(wp, "time", clock)
+    s.deadline = 100.03
+    acquire = pool.forks.lock.acquire
+    budgets = []
+
+    def contend(*args, timeout, **kwargs):
+        budgets.append(timeout)
+        assert 0 <= timeout <= s.deadline - clock.monotonic()
+        clock.monotonic.return_value += timeout
+        return acquire(*args, timeout=0, **kwargs)
+
+    monkeypatch.setattr(pool.forks.lock, "acquire", contend)
     with FileLock(str(pool.forks.path) + ".lock"), s.activate():
-        start = time.monotonic()
-        s.deadline = start + 0.03
         assert pool.reconcile_forks([ref])[ref] == "pending"
-        assert time.monotonic() - start < 0.18
+    assert budgets and budgets[0] == pytest.approx(0.03)
 
 
 def test_malformed_candidate_with_unrelated_row(pool, monkeypatch):

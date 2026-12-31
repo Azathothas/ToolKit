@@ -636,12 +636,11 @@ test_fix19_fa.py	484	test_queue_marks	queue_ms	0.01
 test_fix19_fa.py	498	test_marker_in_flight.slow	time.sleep	0.85
 test_fix19_fa.py	540	test_timing_split	dict(fork_queue_ms)	0.2
 test_fix19_fa.py	540	test_timing_split	dict(upload_ms)	1.0
-test_fix19_fa.py	614	test_busy_journal_deadline	start + offset	0.03
-test_fix19_fa.py	616	test_busy_journal_deadline	time.monotonic() - start	0.18
-test_fix19_fa.py	640	test_direct_close_is_local	done.wait	2.0
-test_fix19_fa.py	642	test_direct_close_is_local	t.join	1.0
-test_fix19_fa.py	674	test_source_gate_cancellation	queued.wait	2.0
-test_fix19_fa.py	675	test_source_gate_cancellation	time.sleep	0.1
+test_fix19_fa.py	624	test_busy_journal_deadline.contend	acquire(timeout)	0.0
+test_fix19_fa.py	653	test_direct_close_is_local	done.wait	2.0
+test_fix19_fa.py	655	test_direct_close_is_local	t.join	1.0
+test_fix19_fa.py	687	test_source_gate_cancellation	queued.wait	2.0
+test_fix19_fa.py	688	test_source_gate_cancellation	time.sleep	0.1
 test_fix19_fa_pass2.py	116	_exchange	finished.wait	0.5
 test_fix19_fa_pass2.py	118	_exchange	time.monotonic() + offset	1.0
 test_fix19_fa_pass2.py	121	_exchange	time.sleep	0.001
