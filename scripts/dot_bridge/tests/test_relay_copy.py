@@ -327,7 +327,7 @@ def count(monkeypatch):
     """What the relay says about the places of a node."""
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    said = SimpleNamespace(sessions=16, asked=[])
+    said = SimpleNamespace(sessions=64, asked=[])
 
     class Status(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -350,11 +350,11 @@ def count(monkeypatch):
 def test_a_full_node_is_named_and_the_next_way_is_taken(hub, monkeypatch, count):
     fill(hub.src / "file", PIECE)
     (hub.place / "full").touch()
-    with pytest.raises(copy.TransferError, match="the node of the source is full: 16 of 16 places") as caught:
+    with pytest.raises(copy.TransferError, match="the node of the source is full: 64 of 64 places") as caught:
         hub.run(via="relay")
     assert caught.value.unreached and count.asked[0][0].startswith("/v1/status/p-") and count.asked[0][1]
     count.sessions = 3
-    with pytest.raises(copy.TransferError, match="without a byte. 3 of 16 places of its node are taken"):
+    with pytest.raises(copy.TransferError, match="without a byte. 3 of 64 places of its node are taken"):
         hub.run(via="relay")
     with rendezvous() as (_, grant):
         monkeypatch.setattr(copy, "pairing", lambda streams: copy.contextlib.nullcontext(grant))
@@ -870,7 +870,7 @@ def test_status_uses_only_the_relay_token(hub, count):
     (hub.place / "two").touch()
     pair = relay_copy.pair(hub.program, hub.scratch)
     assert pair["token"].startswith("layer-ways1+\n")
-    assert relay_copy.taken(pair) == count.sessions
+    assert relay_copy.taken(pair) == (count.sessions, 64)
     assert count.asked[0][1] == "relay-only"
     fill(hub.src / "note", 100)
     result, code = hub.run(streams=1, via="relay")
@@ -928,3 +928,20 @@ copy_peer.over_relay = run
     assert end + " ended unexpectedly" in result["endpoint_warning"]
     assert hub.said.count(result["endpoint_warning"]) == 1
     assert snapshot(hub.src) == snapshot(hub.dst) and hub.clean()
+
+
+@pytest.mark.parametrize(
+    "sessions,limit,full",
+    [(16, None, False), (63, None, False), (64, None, True), (16, 16, True), (63, 128, False), (1024, 1024, True)],
+)
+def test_node_capacity_comes_from_status(monkeypatch, sessions, limit, full):
+    import io, json
+    from dot_bridge import relay_copy as relay
+
+    status = {"sessions": sessions}
+    if limit is not None:
+        status["max_sessions"] = limit
+    monkeypatch.setattr(relay.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps(status).encode()))
+    message = relay.refusal(dict(relay="https://relay.invalid", name="test", relay_token="fixture"), 0, 1, "")
+    assert ("is full" in message) == full
+    assert f"{sessions} of {limit or 64}" in message

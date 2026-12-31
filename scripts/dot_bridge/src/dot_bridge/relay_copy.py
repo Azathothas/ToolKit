@@ -24,7 +24,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-PLACES = 16  # So many connections does a node take. One that was killed keeps its place for about 10 minutes.
+PLACES = 64  # Default for relay nodes. The listening socket opens before the nodes start.
 SHARE = 4  # Connections for each pair. Several pairs are faster than one with many connections.
 MOST = 16  # More connections than this get slower.
 PART, FILES = 4 << 20, 64  # What makes one more connection worth its start.
@@ -416,19 +416,28 @@ def refusal(one, code, took, said):
     if code:
         return f"the target did not reach the source over the relay: {told(said)}"
     # A node without a free place ends a connection like this, and only the relay knows the reason.
-    count = taken(one)
-    if count is not None and count >= PLACES:
-        return f"the node of the source is full: {count} of {PLACES} places are taken"
-    known = "" if count is None else f". {count} of {PLACES} places of its node are taken"
+    count, places = taken(one)
+    if count is not None and count >= places:
+        return f"the node of the source is full: {count} of {places} places are taken"
+    known = "" if count is None else f". {count} of {places} places of its node are taken"
     return f"the target did not reach the source over the relay: the connection ended after {took:.1f} s without a byte{known}"
 
 
 def taken(one):
-    """How many places of the node the relay counts as taken, or None."""
+    """Occupied and total relay places. Older status answers only report occupancy."""
     request = urllib.request.Request(
         f"{one['relay'].rstrip('/')}/v1/status/{one['name']}",
         headers={"X-Relay-Token": one["relay_token"], "User-Agent": "podnet"},
     )
-    with contextlib.suppress(OSError, ValueError, KeyError), urllib.request.urlopen(request, timeout=5) as answer:
-        return int(json.loads(answer.read(4096))["sessions"])
-    return None
+    with (
+        contextlib.suppress(OSError, ValueError, KeyError, TypeError),
+        urllib.request.urlopen(request, timeout=5) as answer,
+    ):
+        status = json.loads(answer.read(4096))
+        count = int(status["sessions"])
+        for key in ("max_sessions", "session_limit", "sessions_limit", "capacity", "limit", "places"):
+            limit = status.get(key)
+            if type(limit) is int and 1 <= limit <= 1024:
+                return count, limit
+        return count, PLACES
+    return None, PLACES
