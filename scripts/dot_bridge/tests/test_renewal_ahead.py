@@ -351,12 +351,26 @@ def test_a_calm_renewal_asks_one_program_and_never_the_service_itself(case, monk
     assert asked == ["one"] and time.monotonic() - began < 5
 
 
+def windows_starts_programs():
+    """Asked without the start of the bridge, so that a fault of that start is a failure and no skip."""
+    ask = (
+        "$start = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 };"
+        "$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create"
+        " -Arguments @{ CommandLine = \"$env:SystemRoot\\System32\\cmd.exe /c exit 0\";"
+        " ProcessStartupInformation = $start }; exit [int]$made.ReturnValue"
+    )
+    shell = os.path.join(os.environ["SystemRoot"], "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    argv = [shell, "-NoProfile", "-NonInteractive", "-Command", ask]
+    return subprocess.run(argv, creationflags=subprocess.CREATE_NO_WINDOW, timeout=60).returncode == 0
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Only Windows has jobs.")
 def test_the_end_of_a_job_does_not_lose_the_new_key(case, monkeypatch):  # noqa: F811
     """The job forbids programs to leave it and ends all of them when it closes, as an app does that closes."""
     monkeypatch.setenv("LOCALAPPDATA", case.env["LOCALAPPDATA"])
-    if renewal._start_by_windows([sys.executable, "-c", "pass"]) is None:
+    if not windows_starts_programs():
         pytest.skip("This computer does not let a service of Windows start a process.")
+    assert renewal._start_by_windows([sys.executable, "-c", "pass"])
     case.key(-10).tokens.delay = 5.0
     job = closing_job()
     case.way = {"creationflags": 0x4}

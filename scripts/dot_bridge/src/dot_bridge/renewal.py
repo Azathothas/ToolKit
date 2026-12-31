@@ -35,7 +35,7 @@ _BY_WINDOWS = (
     "$line = $env:DOT_BRIDGE_RENEWAL_COMMAND; Remove-Item Env:DOT_BRIDGE_RENEWAL_COMMAND;"
     "$all = [string[]](Get-ChildItem Env: | ForEach-Object { $_.Name + '=' + $_.Value });"
     "$start = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly"
-    f" -Property @{{ CreateFlags = [uint32]{NO_WINDOW}; ShowWindow = [uint16]0; EnvironmentVariables = $all }};"
+    " -Property @{ ShowWindow = [uint16]0; EnvironmentVariables = $all };"
     "$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create"
     " -Arguments @{ CommandLine = $line; CurrentDirectory = $env:SystemRoot; ProcessStartupInformation = $start };"
     "if ($made.ReturnValue -eq 0) { $made.ProcessId }"
