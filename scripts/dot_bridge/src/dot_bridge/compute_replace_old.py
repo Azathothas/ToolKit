@@ -190,13 +190,22 @@ def check(manager, worker, row, note):
         with compute_writers.activity(manager, worker, "inspection", exclusive=True):
             end.holdings(manager, row, note["files"], kept=True)
             finding = other_finding(manager, worker, row, note)
-            current = work.inventory(manager, note, worker)
-            if current != note["files"]:
-                changed = sorted(
-                    n for n in current.keys() | note["files"].keys() if current.get(n) != note["files"].get(n)
-                )
-                names = changed_finding(manager, note, worker, changed)
-                return ". ".join(filter(None, (names, finding)))
+            if note.get("handover_manifest"):
+                from .compute_replace_finish import workspace_changes
+
+                # Compare the source to its own receipt. other_finding checked the surviving disk separately.
+                changed, _, _ = workspace_changes(manager, note, worker, verified=True, after_handover=True)
+                if changed:
+                    names = "workspace changed: " + work.named_entries(changed)
+                    return ". ".join(filter(None, (names, finding)))
+            else:
+                current = work.inventory(manager, note, worker)
+                if current != note["files"]:
+                    changed = sorted(
+                        n for n in current.keys() | note["files"].keys() if current.get(n) != note["files"].get(n)
+                    )
+                    names = changed_finding(manager, note, worker, changed)
+                    return ". ".join(filter(None, (names, finding)))
             if finding:
                 return finding
             work.workspace_idle(manager, note, sessions=True)

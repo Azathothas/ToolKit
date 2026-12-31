@@ -752,6 +752,9 @@ def disks(swapped, tmp_path, monkeypatch, request):
             return replace_files.save_baseline(roots[worker], manifest, *args)
         if verb == "retirement":
             return replace_files.retirement_changes(roots[worker], manifest, *args)
+        if verb == "changes":
+            changed = replace_files.changed_paths(roots[worker], manifest, notice=args[0])
+            return dict(paths=changed[:5], total=len(changed))
         assert verb == "inventory"
         return replace_files.inventory(roots[worker], selected=args)
 
@@ -954,3 +957,19 @@ def test_all_changed_entries_have_copy_commands(swapped, disks, count, manifest)
                 f"dev-old.dbr:/workspace/{name}",
                 f"dev.dbr:/workspace/{name}-from-dev-old",
             ]
+
+
+def test_timer_uses_the_verified_manifest_after_git_refresh(swapped, disks, monkeypatch):
+    from dot_bridge import compute_replace_old as old
+
+    roots, git = disks
+    row = swapped.rows[OLD]
+    note = row["compute"]["replacement_old"]
+    monkeypatch.setattr(old, "other_finding", lambda *args: None)
+    index = roots[OLD] / "project/.git/index"
+    before = index.read_bytes()
+    assert not git(OLD, "status", "--porcelain")
+    assert index.read_bytes() != before
+    assert old.check(swapped.manager, OLD, row, note) is None
+    (roots[OLD] / "project/tracked").write_text("new work")
+    assert "/workspace/project/tracked" in old.check(swapped.manager, OLD, row, note)
