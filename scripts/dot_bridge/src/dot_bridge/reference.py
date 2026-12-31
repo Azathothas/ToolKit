@@ -3652,12 +3652,25 @@ minutes from now. The original allocation time stays fixed. The bridge verifies 
 needed, and reports the observed expiry and any shortfall.
 
 To renew a lease without further commands, use `compute up --keep 48h` or `compute keep LEASE --for 48h`,
-`--until TIME` or `--off`. The lease timer renews the service grant about 3 hours before its end, without a terminal.
-
-Nothing is renewed while the PC is off, so a kept lease can have 3 hours or less left then.
-Before you switch the PC off, run `dot_bridge compute extend LEASE --to-most`.
+`--until TIME` or `--off`. The lease timer renews the service grant without an open terminal.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
+
+### Before you switch the PC off
+
+A kept machine keeps running while this PC is off. Only this PC renews its service grant. If the grant expires,
+the machine ends with its files. Copies already saved to this PC survive. Before a longer pause, run
+`dot_bridge compute extend --all --to-most` to renew the kept machines of every profile, or
+`dot_bridge compute extend NAME --to-most` for one machine. Check each returned end before switching off:
+the service grants at most 6 hours from renewal. Use `dot_bridge compute save NAME` before a longer absence.
+
+While this PC is on and renewal succeeds, the timer normally keeps at least 3 hours left, within one timer visit.
+A timed keep stops renewing once the grant covers its requested end. The keep and status reports show the current
+grant end and renewal lead. Top and doctor show the earliest end. Set `keep_lead = "5h"` under
+`[dot_bridge.compute]` in the profile's `config.toml`, or use `dot_bridge compute keep NAME --renew-below 5h`
+to override it for one lease. Use a duration from `30m` through `330m`.
+
+### Lease expiry warnings
 
 The timer checks for unsaved work outside declared outputs at most once every 15 minutes.
 Each check has three seconds. A missed check leaves the previous measurement in place.

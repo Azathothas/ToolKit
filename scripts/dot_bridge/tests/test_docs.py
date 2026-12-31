@@ -873,3 +873,11 @@ def test_uninstall_preserves_save_after_last_snapshot(tmp_path, monkeypatch):
         documentation.refresh(tmp_path, remove=True)
     backups = path.parent.glob(path.name + ".dot_bridge-backup-*")
     assert any(p.read_bytes() == b"latest edit" for p in (path, *backups) if p.exists())
+
+
+def test_before_switching_off_explains_the_grant_and_files():
+    from dot_bridge.reference import COMPUTE
+
+    section = COMPUTE.split("### Before you switch the PC off\n", 1)[1].split("\n### ", 1)[0]
+    for phrase in ("compute extend --all --to-most", "[dot_bridge.compute]", "keep_lead", "--renew-below", "files"):
+        assert phrase in section
