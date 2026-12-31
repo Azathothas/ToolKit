@@ -18,6 +18,7 @@ import test_h6_update
 from dot_bridge import documentation, gateway, install_mcp, release_layout, update_clients, updater, upgrade_install
 
 ROOT = Path(__file__).resolve().parents[1]
+BUILD_HOME = Path.home()  # The profile fixture replaces HOME for each test.
 layout = test_h6_update.layout
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows installer")
 OLD = "1" * 32
@@ -36,8 +37,8 @@ def update(root, bins, *steps):
     upgrade_install.replace(root, bins, *steps)
 
 
-def ask(*argv):
-    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
+def ask(*argv, env=None):
+    return subprocess.run(argv, check=True, capture_output=True, text=True, env=env).stdout.strip()
 
 
 def folders(tools):
@@ -288,9 +289,9 @@ def test_failed_check_does_not_look_like_a_failed_installation(installed, monkey
 @pytest.mark.skipif(os.name == "nt", reason="install.sh")
 def test_shell_installer_keeps_its_exit_code_and_names_a_client(tmp_path):
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME")}
-    cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "uv"
-    env.setdefault("UV_CACHE_DIR", str(cache))
-    env.setdefault("UV_PYTHON_INSTALL_DIR", ask("uv", "python", "dir"))
+    build_env = env | {"HOME": str(BUILD_HOME)}
+    env["UV_CACHE_DIR"] = ask("uv", "cache", "dir", env=build_env)
+    env["UV_PYTHON_INSTALL_DIR"] = ask("uv", "python", "dir", env=build_env)
     env.update(
         UV_OFFLINE="1",
         HOME=str(tmp_path / "user"),
