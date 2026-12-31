@@ -879,14 +879,15 @@ test_fix32_f1.py	106	test_follow_up_advice	call(timeout)	0.0
 test_fix32_f3.py	199	test_idle_stop_listener_rechecks_age.wait	gateway.time.monotonic() + offset	1.9
 test_fix32_f4.py	144	test_batch_retry	call(timeout)	0.0
 test_fix32_f5.py	132	test_managed_first_refusal_checks_turn_scoped_items	handle.first_output_ms	0.0
-test_fix32_g1.py	111	test_hold_recovers_same_turn_once	OUTAGE_RETRY_S	0.08
-test_fix32_g1.py	112	test_hold_recovers_same_turn_once	OUTAGE_HEARTBEAT_S	0.04
-test_fix32_g1.py	172	test_hold_expires_as_one_typed_stream	mono + offset	0.0
-test_fix32_g1.py	175	test_hold_expires_as_one_typed_stream	OUTAGE_HEARTBEAT_S	0.05
-test_fix32_g1.py	223	test_hold_heartbeat_and_disconnect	OUTAGE_HEARTBEAT_S	0.05
-test_fix32_g1.py	314	test_new_pooled_turn_reconciles_original_member	PRIOR_WAIT_S	0.1
-test_fix32_g1.py	376	test_lost_owner_cannot_overwrite_later_turn	BINDING_LOCK_TIMEOUT_S	0.15
-test_fix32_g1.py	395	test_lost_owner_cannot_overwrite_later_turn	entered.wait	2.0
+test_fix32_g1.py	112	test_hold_recovers_same_turn_once	OUTAGE_RETRY_S	0.08
+test_fix32_g1.py	113	test_hold_recovers_same_turn_once	OUTAGE_HEARTBEAT_S	0.04
+test_fix32_g1.py	177	test_hold_expires_as_one_typed_stream	OUTAGE_HEARTBEAT_S	0.05
+test_fix32_g1.py	207	test_slow_receipt_read_preserves_remaining_hold	wall + offset	0.0
+test_fix32_g1.py	211	test_slow_receipt_read_preserves_remaining_hold	OUTAGE_RETRY_S	0.0
+test_fix32_g1.py	269	test_hold_heartbeat_and_disconnect	OUTAGE_HEARTBEAT_S	0.05
+test_fix32_g1.py	360	test_new_pooled_turn_reconciles_original_member	PRIOR_WAIT_S	0.1
+test_fix32_g1.py	422	test_lost_owner_cannot_overwrite_later_turn	BINDING_LOCK_TIMEOUT_S	0.15
+test_fix32_g1.py	441	test_lost_owner_cannot_overwrite_later_turn	entered.wait	2.0
 test_fix32_g3_drill.py	130	test_loopback_stream	ready.wait	2.0
 test_fix32_g3_drill.py	187	test_control_interrupts_idle_stream_and_expires	ready.wait	2.0
 test_fix32_g3_drill.py	205	test_control_interrupts_idle_stream_and_expires	time.monotonic() + offset	2.0

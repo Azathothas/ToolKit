@@ -4692,10 +4692,18 @@ def create_http_server(
 
             thread = threading.Thread(target=heartbeat, name="dot-bridge-outage", daemon=True)
             thread.start()
-            end = time.monotonic() + max(0, replay.MAX_OUTAGE_S - receipt.outage_seconds())
+            end = None
             try:
                 while True:
-                    retry = min(time.monotonic() + replay.OUTAGE_RETRY_S, end)
+                    now = time.monotonic()
+                    if end is None or now >= end:
+                        # A slow receipt read can consume part of the budget we are measuring.
+                        # Use this deadline to wake the handler. Only the receipt can confirm expiry.
+                        remaining = replay.MAX_OUTAGE_S - receipt.outage_seconds()
+                        if remaining <= 0:
+                            raise receipt.blocked()
+                        end = now + remaining
+                    retry = min(now + replay.OUTAGE_RETRY_S, end)
                     while True:
                         if self.server.closing.is_set():
                             raise _gateway_stops()
@@ -4706,10 +4714,7 @@ def create_http_server(
                             break
                         cancelled.wait(min(remaining, 0.2))
                     if time.monotonic() >= end:
-                        # The receipt counts on the wall clock, which can lag by some milliseconds.
-                        while receipt.outage_seconds() < replay.MAX_OUTAGE_S and time.monotonic() < end + 1:
-                            time.sleep(0.01)
-                        raise receipt.blocked()
+                        continue
                     try:
                         self.server.check_admission()
                         with request_deadline(end, cancel=cancelled):

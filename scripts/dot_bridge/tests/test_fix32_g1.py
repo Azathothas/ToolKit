@@ -199,6 +199,50 @@ def test_hold_expires_as_one_typed_stream(h, monkeypatch, rate):
     assert len(h.asb.responses) == len(h.asb.added) == 1
 
 
+def test_slow_receipt_read_preserves_remaining_hold(h, monkeypatch):
+    body, headers, _, _ = interrupt(h, monkeypatch)
+    wall, mono = time.time(), math.ceil(time.monotonic())
+    elapsed = 0
+    clock = Mock(wraps=time)
+    clock.time.side_effect = lambda: wall + elapsed
+    clock.monotonic.side_effect = lambda: mono + elapsed
+    monkeypatch.setattr(replay, "time", clock)
+    monkeypatch.setattr(http_server, "time", clock)
+    monkeypatch.setattr(replay, "OUTAGE_RETRY_S", 0)
+    handler = h.server.RequestHandlerClass
+    hold = handler._hold_reconciliation
+
+    def delayed(self, req, reopen):
+        age = req.receipt.outage_seconds
+
+        def read():
+            nonlocal elapsed
+            elapsed = 600
+            req.receipt.outage_seconds = age
+            return age()
+
+        req.receipt.outage_seconds = read
+        return hold(self, req, reopen)
+
+    advances = []
+
+    def offline(*args, **kwargs):
+        nonlocal elapsed
+        advances.append(elapsed)
+        if elapsed:
+            elapsed = replay.MAX_OUTAGE_S
+        raise ConnectionRefusedError()
+
+    monkeypatch.setattr(handler, "_hold_reconciliation", delayed)
+    monkeypatch.setattr(h.asb, "list_turns", offline)
+    response = h.post(RESPONSES, body, headers)
+    assert advances == [0, 600]
+    end = sse_events(response.text)[-1]
+    assert response.status_code == 200 and end["type"] == "error"
+    assert end["error"]["code"] == "conversation_conflict" and pending(h).reference() in end["error"]["message"]
+    assert len(h.asb.responses) == len(h.asb.added) == 1
+
+
 def test_budget_resumes_on_ambiguous_answer(tmp_path, monkeypatch):
     clock = Mock(wraps=time)
     monkeypatch.setattr(replay, "time", clock)
