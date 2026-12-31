@@ -14,12 +14,12 @@ BEGIN = b"# BEGIN dot_bridge compute ssh-config --all-profiles"
 END = b"# END dot_bridge compute ssh-config --all-profiles"
 
 
-def config_for(home, route):
+def config_for(home, args):
     from .env_access import Environments
     from .profiles import discover_profiles
 
     homes = {}
-    for profile in discover_profiles():
+    for profile in discover_profiles(args.cg_config):
         homes.setdefault(profile.codex_home.resolve(), profile.name)
     homes.setdefault(home.resolve(), "current")
     leases = []
@@ -48,7 +48,7 @@ def config_for(home, route):
             used.add(name)
         if '"' in str(place) or not str(place).isprintable():
             raise ValidationError("Cannot quote this profile path in SSH configuration. Check the profile folder name.")
-        blocks.append(ssh_config(place, route, host=name, worker=worker, bind=True))
+        blocks.append(ssh_config(place, args.route, host=name, worker=worker, bind=True))
         hosts.append(dict(host=name + SUFFIX, profile=profile, handle=worker))
     # End the last conditional stanza so that following global options still apply to every host.
     return "\n".join([BEGIN.decode(), *blocks, "Host *", END.decode(), ""]), hosts
@@ -84,10 +84,10 @@ def combined(home, args):
         raise ValidationError("NAME selects one lease. Omit NAME to use --all-profiles.")
     try:
         if args.output is None:
-            config, hosts = config_for(home, args.route)
+            config, hosts = config_for(home, args)
             return dict(hosts=hosts, config=config) if args.as_json else config.rstrip("\n")
         with SettingsFile(args.output).writer():
-            config, hosts = config_for(home, args.route)
+            config, hosts = config_for(home, args)
             update(args.output, config)
     except Timeout as exc:
         raise ValidationError("Another command is writing the SSH file. Repeat the command when it finishes.") from exc

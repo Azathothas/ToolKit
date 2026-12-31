@@ -148,3 +148,31 @@ def test_concurrent_commands_take_the_lease_snapshot_in_write_order(tmp_path, mo
         older.result()
         later.result()
     assert b"Host newer" in path.read_bytes() and path.read_bytes().endswith(b"Host custom\n    User local\n")
+
+
+def test_explicit_profile_file_controls_the_combined_hosts(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    primary, other = tmp_path / "primary", tmp_path / "other"
+    primary.mkdir()
+    other.mkdir()
+    selected = tmp_path / "selected.json"
+    selected.write_text(json.dumps({"profiles": {"extra": {"codexHomeDir": str(other)}}}), encoding="utf-8")
+    lease = {"state": "running", "compute": {"class": "dot_draft", "alias": "dev"}}
+    monkeypatch.setattr(Environments, "records", lambda manager: {A: lease} if manager.home == other else {})
+    assert (
+        cli.main(
+            [
+                "--config",
+                str(selected),
+                "--codex-home",
+                str(primary),
+                "compute",
+                "ssh-config",
+                "--all-profiles",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["hosts"] == [{"host": "dev.dbr", "profile": "extra", "handle": A}]
