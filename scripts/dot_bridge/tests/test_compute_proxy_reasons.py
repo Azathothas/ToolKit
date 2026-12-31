@@ -31,12 +31,12 @@ WHERE = {
     "compute_guest.py": "execute control seen direct",
     "compute_keys.py": "directory read_pins fingerprint",
     "compute_lifecycle.py": "grant_deadline machine_spec timestamp",
-    "compute_machine.py": "observe listener_ended",
+    "compute_machine.py": "observe",
     "compute_platform.py": "server_argv _unopened opening connect dialed race last_try",
     "compute_portal.py": "host_key_pin session_cookie",
     "compute_switch.py": "refuse",
     "compute_session.py": "handle_of resolve_handle guest_aliases shell read_identity identity same_machine origin "
-    "portal_token proxy dial known_host",
+    "portal_token proxy dial known_host listener_ended",
     "env_access.py": "_verified_computers",
 }
 PASSES = {
@@ -102,6 +102,7 @@ NEEDS_SOMEBODY = {
         Could not read *
         Invalid auth.json format in *
         No ChatGPT access_token in *
+        Inconsistent Dot login. Reconnect with the selected account.
         No account_id found in *""",
     "validation_error": """
         Invalid portal SSH host key.
@@ -135,6 +136,8 @@ NEEDS_SOMEBODY = {
         Lease configuration changed.
         Invalid or ambiguous compute alias.
         Ambiguous guest name.
+        Missing original environment phase.
+        The configuration still references the original guest draft.
         Invalid portal token.
         Local SSH pin differs from lease.
         Invalid lease host key.
@@ -160,12 +163,6 @@ THIS_PC = {
     "invalid_input": "Invalid compute host. Use a handle from dot_bridge compute list.",
     "tunnel_program_missing": "The platform route needs the Codex program *",
     OTHER_BUILD: "Another build of dot_bridge created this lease, *",
-}
-# These do not come from here: only a retirement reads a phase that is missing, or waits for a clean-up.
-ELSEWHERE = {
-    "Missing original environment phase.",
-    "The configuration still references the original guest draft.",
-    "{}",
 }
 
 
@@ -202,14 +199,16 @@ KINDS = {
     **{"LeaseRowChanged": LeaseRowChanged, "AdmissionChanged": admission.AdmissionChanged},
     **{"Replaced": session.Replaced, "Restarted": session.Restarted, "require": errors.BridgeError},
     "DispatchAuthorityChanged": DispatchAuthorityChanged,
+    "ListenerEnded": session.ListenerEnded,
 }
 
 
 def raised():
     for file, names in WHERE.items():
-        if not (SOURCE / file).is_file():
-            continue
-        for function in ast.walk(ast.parse((SOURCE / file).read_text(encoding="utf8"))):
+        tree = ast.parse((SOURCE / file).read_text(encoding="utf8"))
+        present = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        assert set(names.split()) <= present, (file, set(names.split()) - present)
+        for function in ast.walk(tree):
             if not isinstance(function, ast.FunctionDef) or function.name not in names.split():
                 continue
             for node in ast.walk(function):
@@ -224,6 +223,16 @@ def raised():
                     continue
                 options = {keyword.arg: keyword.value for keyword in node.keywords}
                 text = written(node.args[1] if name == "require" else node.args[0]) if node.args else "{}"
+                if name == "_LoginError":
+                    name, text = "AuthError", written(node.args[1])
+                elif name == "_AccountChanged":
+                    name, text = "AuthError", str(auth._AccountChanged())
+                elif name == "DispatchAuthorityChanged" and text == "{}":
+                    text = "Compute profile changed."
+                elif file == "compute_switch.py" and isinstance(node.args[0], ast.Name) and node.args[0].id == "TEXT":
+                    from dot_bridge.compute_switch import TEXT
+
+                    text = TEXT
                 code = options.get("code")
                 code = "environment_unverified" if name == "require" else words(code)[0] if code else None
                 why = node.args[2] if name == "require" and len(node.args) > 2 else options.get("details")
@@ -244,11 +253,14 @@ def listed(text, word):
 
 @pytest.mark.parametrize("kind, text, code, reason", list(raised()))
 def test_each_reason_says_whether_another_try_can_help(kind, text, code, reason):
-    if text in ELSEWHERE:
-        pytest.skip("not met by a login")
-    if text.startswith("Portal session refused"):
-        pytest.skip("its HTTP status decides (test_compute_proxy_contract)")
-    kind = KINDS.get(kind, errors.BridgeError)
+    if text == "Portal session refused (HTTP {}).":
+        assert kind == "ValidationError"
+        for status, expected in ((403, 77), (429, 75), (502, 75)):
+            exc = errors.ValidationError(text.format(status))
+            exc.status_code = status
+            assert session.failure(exc)[2] == expected
+        return
+    kind = KINDS[kind]
     exc = kind(text, **({"code": code} if code else {}), details={"reason": reason} if reason else None)
     word, _, ending = session.failure(exc)
     expected = listed(text, word)

@@ -192,11 +192,19 @@ def test_retained_target_survives_lookup_failure_and_restart(client, managed, mo
         raise OSError("transient")
 
     monkeypatch.setattr(managed.asb, "read_thread", after_archive)
-    first = tool(client, "close", name="ci")["structuredContent"]
-    if first["status"] == "closed":
-        assert first["container"] == "stopped"
-        return
-    client.close()
+    unary = managed.asb.unary
+
+    def still_running(method, *args, **kwargs):
+        reply = unary(method, *args, **kwargs)
+        if method.endswith("ReadEnvironmentStatuses"):
+            reply["data"]["values"][0]["observations"] = {"phase": "running"}
+        return reply
+
+    with monkeypatch.context() as pending:
+        pending.setattr(managed.asb, "unary", still_running)
+        first = tool(client, "close", name="ci")["structuredContent"]
+        assert first["status"] == "cleanup_pending"
+        client.close()
     other = server(tmp_path, managed)
     try:
         second = tool(other, "close", name="ci")["structuredContent"]

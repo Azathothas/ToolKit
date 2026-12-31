@@ -36,14 +36,11 @@ def peer():
 @pytest.fixture
 def quick(monkeypatch):
     """Dial the stand-in with the real client, whose clocks run faster."""
-    try:
-        from dot_bridge import compute_socket
-    except ImportError:
-        dial = transport.connect
-    else:
-        dial = compute_socket.PortalSocket
-        for name, seconds in (("PING_S", 20), ("SILENCE_S", 60), ("STALL_S", 300), ("LOOK_S", 1), ("SLEPT_S", 20)):
-            monkeypatch.setattr(compute_socket, name, seconds / SPEED, raising=False)
+    from dot_bridge import compute_socket
+
+    dial = compute_socket.PortalSocket
+    for name, seconds in (("PING_S", 20), ("SILENCE_S", 60), ("STALL_S", 300), ("LOOK_S", 1), ("SLEPT_S", 20)):
+        monkeypatch.setattr(compute_socket, name, seconds / SPEED)
     monkeypatch.setattr(transport, "session_cookie", lambda *a, **k: "cookie")
 
     def opened(port):
@@ -284,7 +281,9 @@ def test_a_redirect_never_receives_the_lease_token(peer, quick):
     other = peer(lambda peer, sock: None)
     moved = f"HTTP/1.1 302 Found\r\nLocation: ws://localhost:{other.port}/ws\r\nContent-Length: 0\r\n\r\n".encode()
     first = peer(None, answer=lambda peer, headers: moved)
-    with pytest.raises(Exception) as refused:
+    from websockets.exceptions import InvalidStatus
+
+    with pytest.raises(InvalidStatus) as refused:
         quick(first.port)
     assert getattr(refused.value, "response", SimpleNamespace(status_code=None)).status_code == 302
     assert first.upgrades[0]["x-dot-lease-token"] == "a" * 64 and other.upgrades == []

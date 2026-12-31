@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -195,9 +196,30 @@ def test_alias_only_cache_cannot_prove_model(tmp_path):
 
 def test_fleet_installed_codex_on_echo(monkeypatch):
     """Exercise fleet's actual overrides with the wire doctor's isolated environment."""
-    binary = acceptance.cli_codex()
-    if not binary:
+    exe = "codex.exe" if os.name == "nt" else "codex"
+    paths = [Path(value) for key in ("DOT_BRIDGE_CODEX_BIN", "DOT_RECORDER_CODEX") if (value := os.getenv(key))]
+    if resources := os.getenv("CODEX_ELECTRON_RESOURCES_PATH"):
+        paths.extend(Path(resources) / name for name in ("codex.exe", "codex"))
+    if binary_on_path := shutil.which(exe):
+        paths.append(Path(binary_on_path))
+    if os.name == "nt":
+        paths.append(Path(os.environ["LOCALAPPDATA"]) / "DotBridge/tools/codex.exe")
+        if not any(path.is_file() for path in paths):
+            query = "Get-AppxPackage -Name OpenAI.Codex | Select-Object -ExpandProperty InstallLocation"
+            roots = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", query], text=True)
+            for root in roots.splitlines():
+                paths.extend(Path(root) / folder / exe for folder in ("app/resources", "resources", ""))
+    else:
+        paths.append(Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "dot-bridge/tools/codex")
+        if sys.platform == "darwin":
+            paths.extend(
+                app / "Codex.app/Contents/Resources/codex"
+                for app in (Path("/Applications"), Path.home() / "Applications")
+            )
+    if not any(path.is_file() for path in paths):
         pytest.skip("No Codex CLI installed")
+    binary = acceptance.cli_codex()
+    assert binary
     run = subprocess.run
 
     def execute(argv, **options):

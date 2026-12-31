@@ -207,8 +207,7 @@ def test_a_whole_visit_of_the_timer_looks_after_the_group(owner, monkeypatch):
     row = owner.m.record(HANDLE)
     row["compute"]["proof"] = {"wall": time.time()}
     owner.m._store(HANDLE, row)
-    with contextlib.suppress(Exception):  # What comes after it in a visit is not part of this test.
-        lifecycle.maintain(owner.m, HANDLE, owner.m.record(HANDLE))
+    lifecycle.maintain(owner.m, HANDLE, owner.m.record(HANDLE))
     assert "box2" not in owner.machine.list["pairs"] and owner.note()["others"] == []
 
 

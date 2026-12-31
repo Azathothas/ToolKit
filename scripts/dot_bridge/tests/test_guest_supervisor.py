@@ -61,9 +61,11 @@ sys.exit(subprocess.Popen(sys.argv[1:]).wait())
 first_process = pytest.mark.parametrize("keeps", [False, True], ids=["this machine", "keeps zombies"])
 
 
-def bash(home, body, *, timeout=40, standins=STANDINS, keeps=False):
+def bash(home, body, *, timeout=40, standins=STANDINS, keeps=False, meminfo=None):
     """Run a few lines of shell with the functions of the shipped script."""
     source = SETUP.read_text(encoding="utf8")
+    if meminfo is not None:
+        source = source.replace("'/proc/meminfo'", repr(str(meminfo)))
     program = home.parent / "program.sh"
     program.write_text(source[: source.index("\ncase ${1:-} in\n")] + standins + body)
     env = {**os.environ, "DOT_BRIDGE_GUEST_HOME": str(home), "DOT_BRIDGE_GUEST_CONTENT": str(home.parent / "none")}
@@ -145,7 +147,9 @@ def test_a_thread_held_in_the_kernel_counts_as_waiting_for_the_disk(vm):
     python = Path("/usr/bin/python3").resolve()
     if not python.is_file():
         pytest.skip("needs the system's Python")
-    idle = bash(vm, f'\n"$W"/bin/linux {WAITS} & sleep 0.5; lives disk && echo waits || echo free\n')
+    meminfo = vm / "meminfo"
+    meminfo.write_text("Writeback: 0 kB\n")
+    idle = bash(vm, f'\n"$W"/bin/linux {WAITS} & sleep 0.5; lives disk && echo waits || echo free\n', meminfo=meminfo)
     (vm / "bin/linux").unlink()
     shutil.copy(python, vm / "bin/linux")
     held = "import ctypes,time; ctypes.CDLL(None).syscall(58); time.sleep(300)"
@@ -153,9 +157,8 @@ def test_a_thread_held_in_the_kernel_counts_as_waiting_for_the_disk(vm):
 PYTHONHOME=/usr "$W"/bin/linux -c '{held}' &
 for _ in $(seq 40); do lives disk && {{ echo waits; break; }}; sleep 0.25; done
 """
-    assert "waits" in bash(vm, body)[1]
-    if "waits" in idle[1]:
-        pytest.skip("this host writes much data now")
+    assert "waits" in bash(vm, body, meminfo=meminfo)[1]
+    assert idle[0] == 0 and idle[1].strip() == "free"
 
 
 def test_a_dead_network_program_ends_the_life_in_order(vm):

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: 0BSD
+import errno
 import os
 import shutil
 import subprocess
@@ -314,9 +315,17 @@ def test_reuse_sparse_extents_and_reject_an_invalid_range(source, tmp_path):
         with (work / name).open("wb") as stream:
             stream.seek(1 << 24)
             stream.write(data)
+    with (work / "alpha").open("rb") as stream:
+        try:
+            first_data = os.lseek(stream.fileno(), 0, os.SEEK_DATA)
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
+                raise
+            pytest.skip("filesystem cannot report sparse extents")
+    if first_data == 0:
+        pytest.skip("filesystem reports data in the hole")
     before = files.snapshot(source, inventory(source))
-    if "checksum_format" not in before["/workspace/alpha"]:
-        pytest.skip("filesystem allocates the hole")
+    assert before["/workspace/alpha"]["checksum_format"] == "sha256-sparse-extents/1"
     archive = tmp_path / "first"
     target = tmp_path / "stage"
     plan = files.pack(source, archive, before)

@@ -1,6 +1,8 @@
 from copy import deepcopy
 import pytest
 
+from dot_bridge.errors import BridgeError
+
 
 def records():
     return {
@@ -67,8 +69,9 @@ def test_foreign_candidate_never_takes_over(change):
     rows = records()
     rows["new"]["compute"].update(change)
     before = deepcopy(rows)
-    with pytest.raises(Exception):
+    with pytest.raises(BridgeError) as caught:
         transfer(rows, receipt())
+    assert caught.value.code == ("conflict" if "fleet" in change else "replacement_disk_changed")
     assert rows == before
 
 
@@ -176,7 +179,7 @@ def test_group_changed_since_reserve_keeps_both_names():
     rows, item = records(), receipt()
     rows["old"]["compute"]["group"] = {"name": "team", "revision": 2, "client": "published"}
     before = deepcopy(rows)
-    with pytest.raises(Exception, match="changed"):
+    with pytest.raises(BridgeError, match="changed"):
         transfer(rows, item)
     assert rows == before
 
@@ -247,7 +250,7 @@ def test_replayed_group_publication_requires_distinct_candidate_keys(monkeypatch
     monkeypatch.setattr(end.compute_group, "members", lambda *a: (crew, True))
     monkeypatch.setattr(end.compute_group, "leases", lambda *a: ([("profile", "new", rows["new"])], True))
     monkeypatch.setattr(end.compute_group, "digest", lambda *_: "updated")
-    with pytest.raises(Exception, match="key"):
+    with pytest.raises(BridgeError, match="key"):
         end.confirm_group(svc, item)
 
 
@@ -347,7 +350,7 @@ def test_absent_peer_delays_old_door_until_pair_expires(monkeypatch, expired):
     if expired:
         end.confirm_group(svc, item)
     else:
-        with pytest.raises(Exception, match="confirmed"):
+        with pytest.raises(BridgeError, match="confirmed"):
             end.confirm_group(svc, item)
 
 

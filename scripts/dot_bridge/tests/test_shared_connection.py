@@ -206,7 +206,8 @@ def test_a_transport_fault_counts_as_unsent_only_with_proof(tmp_path, monkeypatc
     write_auth_json(tmp_path)
     send = Mock(side_effect=fault)
     client = asb.AsbClient(AuthManager(tmp_path), http_client=httpx.Client(transport=httpx.MockTransport(send)))
-    with pytest.raises(Exception) as caught:
+    expected = asb.AsbRpcError if isinstance(fault, httpx.TransportError) else type(fault)
+    with pytest.raises(expected) as caught:
         client.unary(asb.RPC_METHODS["ADD_USER_MESSAGE"], {"threadId": "t"})
     assert send.call_count == 1 and asb.submission_evidence(caught.value) == evidence
 

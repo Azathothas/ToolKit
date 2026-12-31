@@ -4,6 +4,7 @@
 import datetime as dt
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -340,11 +341,15 @@ def test_break_ends_serve_with_its_cleanup(serve):
 
 
 def test_status_recognises_the_own_server(serve):
-    if gateway._listener_pid(serve.port) is None:
-        pytest.skip("this system cannot name the process of a listener")
+    program = {"win32": "netstat.exe", "darwin": "lsof"}.get(sys.platform, "ss")
+    if not shutil.which(program):
+        pytest.skip(f"{program} is unavailable")
     out = gateway.manage(serve.home, "status", port=serve.port)
     assert not out["running"] and "foreign_listener" not in out and "error" not in out
-    assert out["own_serve"]["pid"] == gateway._listener_pid(serve.port)
+    import psutil
+
+    family = psutil.Process(serve.process.pid)
+    assert out["own_serve"]["pid"] in {family.pid, *(p.pid for p in family.children(recursive=True))}
     assert "own dot_bridge serve" in out["advisories"][-1] and "Ctrl-C" in out["advisories"][-1]
     assert gateway.provider_listener(serve.home, f"http://127.0.0.1:{serve.port}/v1") == {}
 

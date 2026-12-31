@@ -616,18 +616,6 @@ def test_cli_gateway_flags_reach_manage(tmp_path, monkeypatch):
     assert seen["expose_cloud_models"] is None and seen["rotate_token"] is False
 
 
-def _serve_accepts_managed_flags() -> bool:
-    from dot_bridge.cli import _build_parser
-
-    settings, _ = gw.gateway_settings("worker", 18426, fallback="room", environ={})
-    try:
-        _build_parser(json_errors=True).parse_args(["serve", *gw.serve_argv(settings, Path("x"))])
-    except (SystemExit, ValidationError):
-        return False
-    return True
-
-
-@pytest.mark.skipif(not _serve_accepts_managed_flags(), reason="dot_bridge serve lacks the managed gateway flags")
 def test_managed_gateway_lifecycle(tmp_path, monkeypatch):
     version = gw._code_version()
     monkeypatch.setattr(gw, "_code_version", lambda: version)
@@ -666,7 +654,6 @@ def test_managed_gateway_lifecycle(tmp_path, monkeypatch):
     assert not (home / ".dot_bridge" / "managed.json").exists()
 
 
-@pytest.mark.skipif(not _serve_accepts_managed_flags(), reason="dot_bridge serve lacks the managed gateway flags")
 def test_restart_keeps_the_token_rotation_is_explicit_and_the_log_is_rotated(tmp_path):
     port = _free_port()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("DOT_BRIDGE_")}

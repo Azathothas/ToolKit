@@ -149,10 +149,10 @@ def test_atomic_write_sets_the_mode_before_the_file_appears(tmp_path, monkeypatc
 def test_the_posix_launcher_is_executable_in_git():
     if not shutil.which("git"):
         pytest.skip("git not on PATH")
-    res = subprocess.run(["git", "ls-files", "-s", "dot_bridge"], cwd=ROOT, capture_output=True, text=True, check=False)
-    if res.returncode != 0 or not res.stdout:
+    if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=ROOT, capture_output=True).returncode:
         pytest.skip("not a git checkout")
-    assert res.stdout.split()[0] == "100755"
+    record = subprocess.check_output(["git", "ls-files", "--error-unmatch", "-s", "dot_bridge"], cwd=ROOT, text=True)
+    assert record.split()[0] == "100755"
 
 
 def test_a_crlf_config_keeps_crlf_and_its_bom(tmp_path):

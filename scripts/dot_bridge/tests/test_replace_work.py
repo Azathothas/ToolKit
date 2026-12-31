@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 
 import pytest
+
+from dot_bridge.errors import BridgeError
 from guest_files import guest_files  # noqa: F401
 
 
@@ -18,7 +20,7 @@ def test_conflict_stops_copy_before_write(monkeypatch):
     monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (None, "busy"))
     monkeypatch.setattr(work, "require_movable", lambda *a: None)
     monkeypatch.setattr(work, "remote", remote)
-    with pytest.raises(Exception, match="conflict"):
+    with pytest.raises(BridgeError, match="conflict"):
         work.copy(SimpleNamespace(record=lambda h: {}), item, lambda: None)
 
 
@@ -28,7 +30,7 @@ def test_failed_setup_never_gets_a_fresh_request(tmp_path):
     digest = "a" * 64
     row = {"compute": {"setup_requests": {digest: {"result": {"exit_code": 1}, "failed": True}}}}
     item = dict(handle="old", winner="new", setup=digest, candidates={"new": {"handle": "candidate"}})
-    with pytest.raises(Exception, match="setup"):
+    with pytest.raises(BridgeError, match="setup"):
         work.setup(SimpleNamespace(home=tmp_path, record=lambda w: row), item)
 
 
@@ -37,7 +39,7 @@ def test_scan_never_exempts_an_unverified_path(monkeypatch, bad):
     from dot_bridge import compute_replace_work as work
 
     monkeypatch.setattr(work, "remote", lambda *args: bad)
-    with pytest.raises(Exception, match="inventory"):
+    with pytest.raises(BridgeError, match="inventory"):
         work.verify(None, dict(handle="old", winner="new", candidates={"new": {"handle": "n"}}, files=bad))
 
 
@@ -63,7 +65,7 @@ def test_selected_disk_cannot_be_taken_before_trial(tmp_path):
         trial="work",
         trial_id="0" * 32,
     )
-    with pytest.raises(Exception, match="no longer reserved"):
+    with pytest.raises(BridgeError, match="no longer reserved"):
         work.trial(manager, item)
 
 
@@ -139,7 +141,7 @@ def test_nested_trial_output_can_coexist_with_verified_input(tmp_path, monkeypat
     monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda *a: float("inf"))
     work.verify(manager, item)
     (tmp_path / "new/tools/input").write_text("later edit")
-    with pytest.raises(Exception, match="changed"):
+    with pytest.raises(BridgeError, match="changed"):
         work.verify(manager, item)
 
 

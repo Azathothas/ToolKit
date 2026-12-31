@@ -394,11 +394,11 @@ def test_ws_proxy_loopback_validation_forwarding_policy_and_connect_error(tmp_pa
     try:
 
         async def _connect_closed() -> None:
-            try:
-                async with ws_connect(bad_proxy.listen_url) as ws:
+            from websockets.exceptions import ConnectionClosed
+
+            async with ws_connect(bad_proxy.listen_url) as ws:
+                with pytest.raises(ConnectionClosed):
                     await asyncio.wait_for(ws.recv(), timeout=2.0)
-            except Exception:
-                pass
 
         asyncio.run(_connect_closed())
         time.sleep(0.15)

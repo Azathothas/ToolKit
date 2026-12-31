@@ -115,7 +115,7 @@ def test_one_machine_in_spite_of_faults_at_every_step(start, step, fault):
 
 def test_a_machine_carries_the_mark_of_its_call_before_it_exists(start):
     start.faults["create"] = [TimeoutError("the reply was lost")]
-    with pytest.raises(Exception):
+    with pytest.raises(TimeoutError, match="the reply was lost"):
         start.run(fleet="work-1")
     assert start.m.record(HANDLE)["compute"]["fleet"] == "work-1"
 

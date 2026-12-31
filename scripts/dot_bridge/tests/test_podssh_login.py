@@ -87,7 +87,12 @@ while data:=s.recv(65536):
 @pytest.fixture
 def ssh_client(request, tmp_path, monkeypatch):
     """(executable, `daemon`): podssh and a local sshd where they are at hand, else the stand-in with real processes."""
-    if os.name != "nt" and shutil.which("sshd") and CANDIDATE.is_file():
+    if (
+        getattr(request, "param", None) != "stand-in"
+        and os.name != "nt"
+        and shutil.which("sshd")
+        and CANDIDATE.is_file()
+    ):
         return CANDIDATE, request.getfixturevalue("daemon")
     folder = tmp_path / "\u00fc space"
     folder.mkdir()
@@ -140,13 +145,12 @@ def test_commands_go_over_one_login(shared):
 
 
 @pytest.mark.parametrize("words, code", [(["signal", "KILL"], 255), (["lost"], None)])
+@pytest.mark.parametrize("ssh_client", ["stand-in"], indirect=True)
 def test_real_signal_and_loss(shared, words, code):
     from test_compute_routes import args_for
 
     from dot_bridge.compute_calls import Capture
 
-    if Path(shared[3].exe) == CANDIDATE:
-        pytest.skip("the words of the stand-in")
     manager, worker, row, _ = shared
     args = args_for(command=words)
     args.capture = Capture(30)

@@ -708,6 +708,7 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
             monkeypatch.setattr(lifecycle, "proof", fail)
             lifecycle.admission_status(manager, HANDLE, row)
         elif path == "timer":
+            monkeypatch.setattr(lifecycle.compute_machine, "observe", lambda *a, **kw: None)
             lifecycle.maintain(manager, HANDLE, row, now=now)
         elif path == "recertification":
             admission.commit(manager, HANDLE, row)
@@ -736,6 +737,12 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
                 token="fixture",
                 origin="https://unit.invalid",
             )
+            if path == "mint" and isinstance(error, rendezvous.rdvlib.MintLedgerError):
+                error.minted = dict(
+                    lease="a" * 32 + ".ab." + "b" * 32, client_token="fixture", expires_at=(now + 300) * 1000
+                )
+                monkeypatch.setattr(rendezvous, "_save", lambda *a: None)
+                monkeypatch.setattr(rendezvous, "_revoke", lambda *a, **kw: None)
             monkeypatch.setattr(rendezvous, "_read", lambda *a: None if path == "mint" else receipt)
             if path == "receipt-reconcile":
                 monkeypatch.setattr(rendezvous.rdvlib, "revoke", lambda *a, **kw: (403, {}))
@@ -754,10 +761,10 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
             rendezvous.prepare(manager, HANDLE, row)
         else:
             run_actor(path, manager, monkeypatch, fail, raw=True)
-    except Exception:
-        # Callers may return a refusal verdict, preserve the error, or wrap it.
-        if not calls:
-            raise
+    except rendezvous.WorkerUnavailable as exc:
+        assert exc.__cause__ is error
+    except (type(error), BridgeError) as exc:
+        assert calls and (exc is error or isinstance(exc, BridgeError))
     assert calls, path
     if path == "inventory-config":
         assert result["error_classes"]["configurations"] == outcome.value
@@ -909,7 +916,7 @@ def certification_call(site, f, patch, fail):
 
     patch.setattr(session, "ssh", ssh)
     patch.setattr(session, "identity", fail if site == "identity" else lambda *a: {})
-    patch.setattr(session, "shell", fail)
+    patch.setattr(session, "shell", fail if site == "cleanup" else lambda *a: "")
     admission.certification(f.m, HANDLE, row)
 
 
@@ -1111,9 +1118,8 @@ def test_error_at_nested_read(lease, monkeypatch, call, site, name, make, outcom
 
     try:
         result = call(site, lease, monkeypatch, fail)
-    except Exception:
-        if not observed:
-            raise
+    except (type(error), BridgeError) as exc:
+        assert observed and (exc is error or isinstance(exc, BridgeError))
     assert observed
     preallocation = call is startup_call and site in ("named", "config")
     if preallocation:

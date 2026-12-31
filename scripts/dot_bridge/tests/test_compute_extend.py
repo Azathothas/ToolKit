@@ -2,7 +2,7 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
 
-from dot_bridge import cli, compute_errors, owned_compute, runtime_env
+from dot_bridge import cli, owned_compute, runtime_env
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge.errors import AuthError
 
@@ -189,11 +189,6 @@ def test_extend_explains_clock_check_scope(running, monkeypatch, capsys, sample)
     assert out["clock_check_scope"] in " ".join(capsys.readouterr().out.split())
 
 
-@pytest.mark.xfail(
-    not hasattr(compute_errors, "_redact_address"),
-    reason="Renewal uses the shared address formatter from 67a5bb8b at integration.",
-    strict=True,
-)
 def test_renewal_refusal_redacts_private_address(running):
     from ipaddress import IPv4Address
 

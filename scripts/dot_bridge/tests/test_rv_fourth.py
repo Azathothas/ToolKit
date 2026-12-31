@@ -16,6 +16,7 @@ from test_rv_third import pushed, repos
 from test_safe_stop import git, repository
 
 from dot_bridge import compute_save
+from dot_bridge.errors import BridgeError
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs the programs of the machine")
 
@@ -224,5 +225,5 @@ def test_a_machine_in_other_hands_cannot_put_a_hook_into_the_save(path):
         blocks=[],
     )
     manifest = dict(files=[item], repositories=[], skipped=[], links=[])
-    with pytest.raises(Exception):  # noqa: B017
+    with pytest.raises(BridgeError, match="Invalid recovery path"):
         list(compute_save.artifacts(manifest))

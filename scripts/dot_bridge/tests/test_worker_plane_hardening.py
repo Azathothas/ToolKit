@@ -584,14 +584,15 @@ def test_closing_a_live_attach_stream_ends_its_reader_and_leaves_unary_calls_alo
     client = AsbClient(auth, asb_url=f"http://127.0.0.1:{server.server_address[1]}/grpc")
     closers: list[Any] = []
     got: list[Any] = []
+    failures = []
     ended = threading.Event()
 
     def reader():
         try:
             for ev in client.attach("thr", timeout=30, on_response=closers.append):
                 got.append(ev)
-        except Exception:  # noqa: BLE001 - a closed stream may end with a read error
-            pass
+        except Exception as exc:
+            failures.append(exc)
         finally:
             ended.set()
 
@@ -602,6 +603,7 @@ def test_closing_a_live_attach_stream_ends_its_reader_and_leaves_unary_calls_alo
         t0 = time.monotonic()
         closers[0].close()
         assert ended.wait(5) and time.monotonic() - t0 < 5
+        assert not failures, failures
         assert client.read_thread("x") == {}  # the shared connection is untouched
     finally:
         release.set()

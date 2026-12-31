@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
+from dot_bridge.errors import BridgeError
 from test_agent_tools import call, client, long_waits
 from test_fix_f import resolve_next_call
 from test_worker_plane import SRC_A, FakeAsb, FakeBackend, done, make_pool, notif
@@ -79,7 +81,7 @@ def test_settle_waits_for_the_settle_delay(tmp_path, monkeypatch):
     asb.fork_errors[SRC_A] = [_503()]
     pool = _pool(tmp_path, asb)
     try:
-        with pytest.raises(Exception, match="Fork outcome unknown"):
+        with pytest.raises(BridgeError, match="Fork outcome unknown"):
             # No fork of the source is listed at all: nothing proves the listing would show one.
             pool.acquire("k1", **ACQUIRE)
         assert len(asb.forks) == 1
@@ -107,7 +109,7 @@ def test_lost_fork_with_no_ownership_proof_stops(tmp_path, settle_now):
     asb.commit_lost = 1
     pool = _pool(tmp_path, asb)
     try:
-        with pytest.raises(Exception, match="Fork outcome unknown"):
+        with pytest.raises(BridgeError, match="Fork outcome unknown"):
             pool.acquire("k1", **ACQUIRE)
         assert asb.lost_ids and not asb.archived and len(asb.forks) == 1
         assert _states(pool) == ["ambiguous"]
@@ -135,7 +137,7 @@ def test_unreadable_lookup_keeps_the_attempt_open_and_never_retries(tmp_path, se
     asb.asb_threads_error = _503()
     pool = _pool(tmp_path, asb)
     try:
-        with pytest.raises(Exception, match="Fork outcome unknown"):
+        with pytest.raises(BridgeError, match="Fork outcome unknown"):
             pool.acquire("k1", **ACQUIRE)
         # No second Fork: whether the first one made a thread is still unknown.
         assert len(asb.forks) == 1
@@ -289,7 +291,7 @@ def test_janitor_settles_an_uncertain_fork_without_a_client(tmp_path, settle_now
     asb.asb_threads_error = _503()
     pool = _pool(tmp_path, asb)
     try:
-        with pytest.raises(Exception, match="Fork outcome unknown"):
+        with pytest.raises(BridgeError, match="Fork outcome unknown"):
             pool.acquire("k1", **ACQUIRE)
         asb.asb_threads_error = None
         out = pool.janitor_pass()

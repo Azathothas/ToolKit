@@ -20,6 +20,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
 from test_compute_proxy_contract import ORIGIN, helper, helper_argv, standing  # noqa: F401
 from test_compute_proxy_contract import peer as peer
+from test_renewal_ahead import windows_starts_programs
 from test_renewal_reuse import closing_job
 
 from dot_bridge import compute_admission as admission
@@ -1019,12 +1020,11 @@ def said(login, data):
 @pytest.mark.skipif(os.name != "nt", reason="Only Windows has jobs.")
 def test_the_app_that_started_the_helper_can_close(held, peer):  # noqa: F811
     """App A has a job that nothing can leave and that ends everything in it. App B logs in through the helper."""
+    if not windows_starts_programs():
+        pytest.skip("This computer does not let a service of Windows start a process.")
     portal, job = lazy(peer), closing_job()
     first = app(held, portal, job)
-    try:
-        placed(held.home, 1, 60)
-    except AssertionError:
-        pytest.skip("This computer does not let a service of Windows start a process.")
+    placed(held.home, 1, 60)
     other = app(held, portal)
     assert len(portal.upgrades) - portal.ahead == 1  # Only the first one has dialed by itself.
     copied, over = [], threading.Event()

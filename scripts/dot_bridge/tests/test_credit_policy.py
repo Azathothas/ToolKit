@@ -20,7 +20,7 @@ from test_phase3_sessions_analytics import _FakeBroadcastAsbState, _make_auth_ho
 from dot_bridge import credits
 from dot_bridge import gateway as gw
 from dot_bridge.acp import AcpAdapter, AcpSession
-from dot_bridge.agents import AgentTeam, require_quota
+from dot_bridge.agents import AdmissionLimit, AgentTeam, require_quota
 from dot_bridge.async_cli import submit
 from dot_bridge.auth import AuthManager
 from dot_bridge.cli import _build_parser, main
@@ -367,7 +367,7 @@ def test_doctor_reports_codex_credits(tmp_path, capsys, monkeypatch):
 
 
 def test_quota_advisory_never_suggests_a_codex_route():
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(AdmissionLimit) as exc:
         require_quota({"allowed": False, "weekly_window": {"used_percent": 100, "reset_at": "soon"}})
     text = str(exc.value)
     assert "Dot credits (the default) still run" in text and "backend=" not in text

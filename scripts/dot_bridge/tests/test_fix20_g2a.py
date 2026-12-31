@@ -84,8 +84,8 @@ def test_guidance_terminates(dispatcher, code, submission):
                     )
                 else:
                     assert page["next_call"] is None
-        call = page.get("next_call")
-        if not call:
+        call = page["next_call"]
+        if call is None:
             return
         if call.get("template"):
             assert submission == "rejected"

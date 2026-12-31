@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
+from dot_bridge.errors import ValidationError
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_extend import running  # noqa: F401
 from test_compute_lifecycle import collection, spec, zip_bytes
@@ -946,7 +948,7 @@ def test_install_mcp_accepts_the_compute_tool_set(tmp_path):
     assert entry["args"][at + 1] == "compute"
     assert install_mcp._configured_tool_set(["--tool-set=compute"], "workers") == "compute"
     assert cli._build_parser().parse_args(["install-mcp", "--tool-set", "compute", "--dry-run"]).tool_set == "compute"
-    with pytest.raises(Exception, match="workers, full or compute"):
+    with pytest.raises(ValidationError, match="workers, full or compute"):
         install_mcp._configured_tool_set(["--tool-set", "legacy"], "workers")
 
 

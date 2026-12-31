@@ -3,6 +3,8 @@ import sys
 
 import pytest
 
+from dot_bridge.errors import BridgeError
+
 
 def test_snapshot_is_pinned_and_reopens(tmp_path):
     from dot_bridge.compute_replace_plan import Plan
@@ -11,7 +13,7 @@ def test_snapshot_is_pinned_and_reopens(tmp_path):
     first = p.open("old", lambda: [dict(handle="a", generation="g", alias="old")])
     assert first == p.open("old", lambda: pytest.fail("selected again"))
     assert len(set(first["sources"][0]["names"])) == 4
-    with pytest.raises(Exception, match="old"):
+    with pytest.raises(BridgeError, match="old"):
         p.open("--unfit", lambda: [])
 
 

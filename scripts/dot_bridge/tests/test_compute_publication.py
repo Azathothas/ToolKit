@@ -7,6 +7,7 @@ from threading import Event
 from unittest.mock import Mock
 
 import pytest
+from test_fix22_g7 import snapshot as scoped_snapshot  # noqa: F401
 from test_w3_c import Compute, FakeBackend
 
 from dot_bridge import cloud_worker_env as cwe
@@ -146,12 +147,8 @@ def test_recheck_resumes_from_the_scoped_journal(manager, monkeypatch):
 # --- Item 5: regressions for the live fixes 620bfae (scoped journal in the bake) and cb05a9a (retry) ---------
 
 
-def test_compute_bake_uses_its_scoped_journal_end_to_end(tmp_path, monkeypatch):
-    from test_fix22_g7 import snapshot as shared_snapshot
-
-    manager = shared_snapshot.__wrapped__(tmp_path, monkeypatch) if hasattr(shared_snapshot, "__wrapped__") else None
-    if manager is None:
-        pytest.skip("snapshot harness unavailable")
+def test_compute_bake_uses_its_scoped_journal_end_to_end(scoped_snapshot):  # noqa: F811
+    manager = scoped_snapshot
     asb = manager.asb
     shared = cwe._snapshot_pending(manager.home)
     before = shared.read_bytes()

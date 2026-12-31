@@ -274,7 +274,8 @@ def test_not_all_start_at_once(cloud, monkeypatch):
 
 def test_at_most_eight_uploads_run_at_once(cloud, monkeypatch, tmp_path):
     """The kit of each start takes a place of the one limit of this PC (upload_slots), however many start at once."""
-    slots = pytest.importorskip("dot_bridge.upload_slots")
+    from dot_bridge import upload_slots as slots
+
     monkeypatch.setattr(slots, "folder", lambda: tmp_path / "uploads")
     launch, now, most, guard = compute_admission.launch, [0], [0], threading.Lock()
 
@@ -401,7 +402,7 @@ def test_one_command_cleans_up_after_a_stop(stopped):
     out, code = stopped.up("--cancel", stopped.report["id"])
     assert code == 0 and stopped.names(tagged=True) == []
     assert stopped.names() == sorted([*stopped.report["given_out"], "mine", "work-1"])
-    with pytest.raises(Exception, match="is cancelled"):
+    with pytest.raises(BridgeError, match="is cancelled"):
         stopped.up("--continue", out["id"])
 
 
@@ -449,7 +450,7 @@ def test_cancel_keeps_a_machine_with_unsaved_work(cloud):
     cloud.unsaved = {"work-2"}
     out, code = cloud.up("--cancel", out["id"])
     assert code == 1 and out["kept"] == ["work-2"] == cloud.names() and out["not_given_out"] == []
-    with pytest.raises(Exception, match="is cancelled"):  # It is an ordinary lease now. Only `compute down` ends it.
+    with pytest.raises(BridgeError, match="is cancelled"):  # It is an ordinary lease now. Only `compute down` ends it.
         cloud.up("--cancel", out["id"])
 
 
@@ -467,7 +468,7 @@ def test_a_machine_that_a_user_names_is_kept(cloud):
 def test_a_machine_whose_end_has_begun_is_not_taken(cloud):
     handle = cloud.lease("work-1", fleet="work-1228-1")
     look.change(cloud.manager, handle, lambda member: member.update(fleet_ending=True))
-    with pytest.raises(Exception, match="it ends now"):
+    with pytest.raises(BridgeError, match="it ends now"):
         compute_fleet_mark.take(cloud.manager, ["work-1"])
     assert cloud.names(tagged=True) == ["work-1"]
 
@@ -514,7 +515,7 @@ def test_a_machine_without_the_mark_is_never_ended(cloud):
     handle, _ = compute_fleet.mine(cloud.manager, fleet.ident)["work-1"]
     look.change(cloud.manager, handle, lambda member: member.pop("fleet"))
     cloud.dead.clear()
-    with pytest.raises(Exception, match="given out, so it was not ended"):
+    with pytest.raises(BridgeError, match="given out, so it was not ended"):
         compute_fleet.end_one(cloud.manager, fleet, handle)
     assert "work-1" in cloud.names()
 
@@ -523,7 +524,7 @@ def test_two_commands_never_work_on_one_list(cloud):
     cloud.at = ("check", None)
     out, _ = cloud.up("work", "--count", "2")
     fleet = compute_fleet.Fleet.read(cloud.home, out["id"])
-    with fleet.alone(), pytest.raises(Exception, match="Another command still works on"):
+    with fleet.alone(), pytest.raises(BridgeError, match="Another command still works on"):
         cloud.up("--cancel", out["id"])
 
 
@@ -540,7 +541,7 @@ def test_two_commands_never_work_on_one_list(cloud):
     ],
 )
 def test_wrong_words_lease_nothing(cloud, argv, words):
-    with pytest.raises(Exception, match=words):
+    with pytest.raises(BridgeError, match=words):
         cloud.up(*argv)
     assert cloud.leases == 0
 

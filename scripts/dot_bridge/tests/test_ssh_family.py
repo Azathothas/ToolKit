@@ -144,12 +144,22 @@ if __name__ == "__main__":
     asyncio.run(tunnel(Path(sys.argv[1]), "hold"))
 
 
+def require_keeper():
+    if not Path("/proc/thread-self/status").is_file() or os.readlink("/proc/self") != str(os.getpid()):
+        pytest.skip("Requires procfs for this process namespace")
+    try:
+        os.close(os.pidfd_open(os.getpid()))
+        os.close(os.memfd_create("probe"))
+    except (AttributeError, OSError) as exc:
+        pytest.skip(f"Requires pidfd and memfd support: {exc}")
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux parent-death signal and subreaper")
 def test_overlapping_ssh_attempts_share_a_keeper():
     from dot_bridge import ssh_family
 
-    if hasattr(ssh_family, "_keeper") and not ssh_family._keeper():
-        pytest.skip("Kernel lacks shared keeper support")
+    require_keeper()
+    assert ssh_family._keeper()
     script = """
 import ctypes, os, sys
 sig = ctypes.c_int()
@@ -245,8 +255,8 @@ def test_cancel_stopped_login():
     import signal
     from dot_bridge import ssh_family
 
-    if not ssh_family._keeper():
-        pytest.skip("Kernel lacks shared keeper support")
+    require_keeper()
+    assert ssh_family._keeper()
 
     async def freeze():
         async with ssh_family.connect([sys.executable, "-IS", "-c", "import time; time.sleep(60)"]) as child:
@@ -271,8 +281,8 @@ def test_cancel_stopped_login():
 def test_keeper_inherits_each_callers_process_inputs():
     from dot_bridge import registry, ssh_family
 
-    if not ssh_family._keeper():
-        pytest.skip("Kernel lacks shared keeper support")
+    require_keeper()
+    assert ssh_family._keeper()
     argv = [sys.executable, "-IS", "-c", "import os; print(os.getenv('LANG'))"]
     for value in ("C", "C.UTF-8"):
         token = registry.inputs.set({"LANG": value})

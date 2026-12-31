@@ -347,7 +347,9 @@ FAULTS = {
 
 
 def dialed(uri):
-    with pytest.raises(Exception) as fault:
+    from websockets.exceptions import InvalidHandshake
+
+    with pytest.raises((compute_socket.Unreachable, InvalidHandshake, ImportError)) as fault:
         compute_socket.PortalSocket(uri, open_timeout=10)
     return fault.value
 
@@ -455,8 +457,10 @@ def test_proxy_missing_alias_points_to_the_local_inventory(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux shared SSH keeper")
 def test_foreground_login_starts_no_second_interpreter(standing, tmp_path):
-    if not session.ssh_family._keeper():
-        pytest.skip("Kernel lacks shared keeper support")
+    from test_ssh_family import require_keeper
+
+    require_keeper()
+    assert session.ssh_family._keeper()
     home, handle = standing
     (tmp_path / "ssh").symlink_to("/bin/true")
     script = """

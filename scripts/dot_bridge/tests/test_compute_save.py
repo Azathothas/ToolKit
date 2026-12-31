@@ -485,14 +485,18 @@ def test_the_oldest_mark_of_the_lease_counts(machine):
     assert saved_paths(machine) == {"home/.local/opt/mine/tool"}
 
 
-def test_a_machine_without_a_mark_keeps_everything(machine):
+def test_a_machine_without_a_mark_keeps_everything(machine, monkeypatch):
+    # Let the guest probe its own empty /etc, even on a PC with an SSH server.
+    fallback = 'Path("/etc/ssh/ssh_host_ed25519_key")'
+    assert fallback in compute_save.LOOK
+    monkeypatch.setattr(
+        compute_save, "LOOK", compute_save.LOOK.replace(fallback, '(home.parent / "etc/ssh/ssh_host_ed25519_key")')
+    )
     tool = machine.home / ".local/opt/mine/tool"
     tool.parent.mkdir(parents=True)
     tool.write_text("of the user")
     (key,) = machine.home.glob(".local/state/*/leases/*/host")
     key.unlink()
-    if Path("/etc/ssh/ssh_host_ed25519_key").exists():
-        pytest.skip("This computer has an SSH host key of its own.")
     assert machine.save()[0] == 0
     assert saved_paths(machine) == {"home/.local/opt/mine/tool"}
 
@@ -1617,13 +1621,13 @@ def test_a_dropped_credential_is_not_saved_without_a_word(machine, where):
     (row,) = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
     check = machine.dest.parent / "check"
     subprocess.run(["git", "init", "-q", "--bare", str(check)], check=True)
-    if "unreached" not in row:  # Without a lost commit or folder there is nothing that has a name.
+    if "unreached" in row:
+        with (machine.dest / "objects" / row["unreached"]["sha256"]).open("rb") as pack:
+            subprocess.run(["git", "-C", check, "index-pack", "--stdin"], stdin=pack, check=True, capture_output=True)
+        objects = git_bytes(check, "cat-file", "--batch-all-objects", "--batch")
+        assert keep.encode() not in objects and b"private fixture" not in objects
+    else:
         assert where == "disk"
-        return
-    with (machine.dest / "objects" / row["unreached"]["sha256"]).open("rb") as pack:
-        subprocess.run(["git", "-C", check, "index-pack", "--stdin"], stdin=pack, check=True, capture_output=True)
-    objects = git_bytes(check, "cat-file", "--batch-all-objects", "--batch")
-    assert keep.encode() not in objects and b"private fixture" not in objects
     assert machine.save("--include-credentials")[0] == 0
 
 

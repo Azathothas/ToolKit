@@ -1368,8 +1368,19 @@ def test_tree_keeps_links_modes_and_times_without_machine_state(folders):
         if os.name == "nt":
             from dot_bridge import copy_windows
 
-            if not copy_windows.set_sparse(sparse.fileno()):
+            import ctypes
+            from ctypes import wintypes
+
+            flags = wintypes.DWORD()
+            root = ctypes.create_unicode_buffer(32768)
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            if not kernel.GetVolumePathNameW(str(src), root, len(root)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not kernel.GetVolumeInformationW(root, None, 0, None, None, ctypes.byref(flags), None, 0):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not flags.value & 0x40:  # FILE_SUPPORTS_SPARSE_FILES
                 pytest.skip("Requires a filesystem with sparse file support")
+            assert copy_windows.set_sparse(sparse.fileno())
         sparse.write(b"head")
         sparse.seek(4 * PIECE)
         sparse.write(b"!")
@@ -1898,15 +1909,14 @@ def test_known_state_outside_source(tmp_path, monkeypatch):
 def test_new_small_files_need_only_one_open_each(tmp_path, monkeypatch, fallback):
     from dot_bridge import copy_files as files
 
-    with files.parent_of(tmp_path / "probe") as (parent, _):
+    try:
+        fd = os.open(tmp_path, os.O_TMPFILE | os.O_RDWR, 0o600)
         try:
-            fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=parent.fd)
-            try:
-                os.link(f"/proc/self/fd/{fd}", "probe", dst_dir_fd=parent.fd)
-            finally:
-                os.close(fd)
-        except OSError:
-            pytest.skip("Filesystem cannot publish anonymous files")
+            os.link(f"/proc/self/fd/{fd}", tmp_path / "probe", src_dir_fd=fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pytest.skip("Filesystem cannot publish anonymous files")
     (tmp_path / "probe").unlink()
     opened = []
     original = os.open

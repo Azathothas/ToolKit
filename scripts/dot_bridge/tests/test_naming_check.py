@@ -1337,8 +1337,6 @@ def test_fixture_records_a_nonzero_exit_code(tmp_path):
 def test_compute_line_fixtures_cover_the_deferred_read_commands():
     folder = Path(__file__).parent / "fixtures" / "naming"
     commands = {json.loads(p.read_text(encoding="utf-8"))["_fixture"]["command"] for p in folder.glob("*.json")}
-    if "compute_status" not in commands and C.detect_tree(REG, C.REPO) != "rel020":
-        pytest.skip("the compute-line fixtures belong to the 0.2.0 tree")
     for prefix in ("compute status", "compute guest", "compute reap"):
         assert any(c.startswith(f"dot_bridge {prefix} ") for c in commands), prefix
     assert {"guest", "status", "ident"} <= {w for c in commands if "compute guest" in c for w in c.split()}

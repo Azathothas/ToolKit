@@ -1,5 +1,7 @@
 import pytest
 
+from dot_bridge.errors import BridgeError
+
 
 def sample(cpu, rate=10, *, failed=0, asked=8):
     return dict(
@@ -26,7 +28,7 @@ def test_candidate_recovery_does_not_adopt_by_alias():
     from dot_bridge.compute_replace_candidates import owned
 
     row = dict(compute=dict(alias="spare", fleet="someone"))
-    with pytest.raises(Exception, match="Another"):
+    with pytest.raises(BridgeError, match="Another"):
         owned({"handle": row}, "spare", "ours")
     row["compute"].update(fleet="ours", replacement_id="ours")
     assert owned({"handle": row}, "spare", "ours") == "handle"
@@ -58,7 +60,7 @@ def test_binding_survives_lost_create_and_missing_local_row(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         candidates.admit(m, item, persist)
     monkeypatch.setattr(candidates.compute_admission, "launch", lambda *a: pytest.fail("dispatched twice"))
-    with pytest.raises(Exception, match="changed"):
+    with pytest.raises(BridgeError, match="changed"):
         candidates.admit(m, item, persist)
 
 
