@@ -426,6 +426,7 @@ def configured(stack):
         "dot_bridge.autostart.installed_command": lambda: launcher,
         "dot_bridge.autostart.scheduler.settings": lambda *a: spec,
         "dot_bridge.autostart.scheduler.inspect": lambda *a: (False, False),
+        "dot_bridge.autostart.scheduler.windows_gateway": lambda *a: False,
         "dot_bridge.autostart._saved_settings": lambda home: {"port": 18426},
         "dot_bridge.autostart._wired": lambda *a: True,
         "dot_bridge.autostart.gateway_info": lambda *a: {"running": False},
