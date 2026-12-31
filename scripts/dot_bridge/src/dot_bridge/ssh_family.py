@@ -39,6 +39,15 @@ def _command(argv, options):
     if os.name == "nt":
         from dot_bridge.windows_console import NO_WINDOW, terminal_options
 
+        units = len(subprocess.list2cmdline(argv).encode("utf-16-le", "surrogatepass")) // 2 + 1
+        if units > 32767:
+            from dot_bridge.errors import CommandTooLong
+
+            raise CommandTooLong(
+                f"The quoted SSH command needs {units:,} UTF-16 units. Windows allows 32,767. "
+                "Nothing started. Send long data as a file."
+            )
+
         flags = options.get("creationflags", 0)
         if not (flags & NO_WINDOW):
             flags |= terminal_options().get("creationflags", 0)

@@ -354,3 +354,48 @@ def test_large_kit_uploads_stay_inside_the_fake_machine(machine, monkeypatch, tm
     monkeypatch.setattr(guest, "KIT_ARGUMENT_BYTES", 10)
     guest.prepare(machine.m, HANDLE, machine.row, "podnet")
     assert len(machine.written) == 1 and not machine.written[0].exists()
+
+
+def test_windows_ssh_counts_quoted_utf16_units_and_terminator(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import ssh_family
+
+    monkeypatch.setattr(ssh_family, "os", SimpleNamespace(name="nt"))
+    argv = ["ssh", "a b", '"', "\U00010000" * 16378]
+    assert len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2 >= 32767
+    with pytest.raises(CommandTooLong):
+        ssh_family._command(argv, {})
+
+
+def test_pc_programs_fit_a_quoted_windows_ssh_launch():
+    import shlex
+    from dot_bridge import compute_checkpoint, compute_clone_link, compute_copy, compute_job, compute_save
+
+    save, data = compute_checkpoint.through_ssh(["python3", "-IB", "-c", compute_save.collector()], True)
+    assert data
+    for command in (
+        save,
+        ["python3", "-IB", "-c", Path(compute_clone_link.__file__).read_text(encoding="utf8")],
+        ["python3", "-IB", "-c", compute_copy.BOOT],
+        compute_job.remote_argv("follow", {"name": "example"}),
+    ):
+        line = subprocess.list2cmdline(["ssh", "x" * 4096, shlex.join(command)])
+        assert len(line.encode("utf-16-le")) // 2 < 32767
+
+
+@pytest.mark.parametrize("verb", ["repos", "pack", "survey", "inventory"])
+def test_replace_programs_fit_the_service_and_guest_shell(verb, monkeypatch):
+    import shlex
+    from dot_bridge import compute_replace_work as work
+
+    monkeypatch.setattr(
+        work, "recorded_disk", lambda *args: ({"compute": {"guest_options": {}}}, {"workspace": "disk"})
+    )
+
+    def service(manager, row, argv, timeout):
+        check_command(argv)
+        check_command([shlex.join(argv)])
+        return {"exit_code": 0, "stdout": "{}"}
+
+    monkeypatch.setattr(work.compute_fleet_look, "on_machine", service)
+    assert work.remote(None, {"id": "a" * 24, "handle": "old"}, "old", verb) == {}
