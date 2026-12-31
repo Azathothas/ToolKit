@@ -98,7 +98,7 @@ def check_path(fd, path):
         raise OSError(f"Unexpected destination handle path for {str(path)!r}")
 
 
-def open_fd(path: Path, flags, *, directory=False, share_delete=False, metadata=False):
+def open_fd(path: Path, flags, *, directory=False, share_delete=False, metadata=False, keep_atime=False):
     # FILE_FLAG_OPEN_REPARSE_POINT opens a link itself. BACKUP_SEMANTICS permits directories.
     attributes = 0x00200000 | (0x02000000 if directory else 0)
     # Include FILE_LIST_DIRECTORY so the directory open participates in sharing
@@ -114,6 +114,8 @@ def open_fd(path: Path, flags, *, directory=False, share_delete=False, metadata=
         access |= 0x100  # FILE_WRITE_ATTRIBUTES
         attributes |= 0x80000000  # FILE_FLAG_WRITE_THROUGH
         sharing = 1
+    if keep_atime:
+        access |= 0x100  # SetFileTime suppresses access-time updates on this handle.
     if share_delete:
         sharing |= 4
     disposition = 3  # OPEN_EXISTING
@@ -135,6 +137,15 @@ def open_fd(path: Path, flags, *, directory=False, share_delete=False, metadata=
         os.close(fd)
         raise
     return fd
+
+
+def open_comparison(path):
+    fd = open_fd(path, os.O_RDONLY, keep_atime=True)
+    keep = wintypes.FILETIME(0xFFFFFFFF, 0xFFFFFFFF)
+    if set_file_time(msvcrt.get_osfhandle(fd), None, ctypes.byref(keep), None):
+        return fd
+    os.close(fd)
+    return None
 
 
 def owned_by_user(fd):
@@ -182,7 +193,10 @@ def update_attributes(fd, info, mode, times):
     """Set ordinary attributes and times together on the verified write-through handle."""
     update = BasicInfo()
     if times and list(times) != [info.st_atime_ns, info.st_mtime_ns]:
-        update.accessed, update.written = (ns // 100 + 116444736000000000 for ns in times)
+        ticks = [ns // 100 + 116444736000000000 for ns in times]
+        if not all(0 <= t < 1 << 63 for t in ticks):
+            raise OverflowError("Time outside Windows file time range")
+        update.accessed, update.written = ticks
     if mode is not None and bool(mode & 0o200) != bool(info.st_mode & 0o200):
         # SetFileInformationByHandle preserves filesystem-managed attributes.
         attrs = info.st_file_attributes & (0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x1000 | 0x2000)

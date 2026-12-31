@@ -1141,21 +1141,52 @@ def receive_at(
                     parent = parents.enter_context(parent.subdir(component))
                 yield parent, names[-1]
 
+    def pinned_entries(items, index_of):
+        """Share handles among siblings, rechecking every ancestor name before using the pinned parent."""
+        for names, siblings in itertools.groupby(items, key=lambda item: paths[index_of(item)][:-1]):
+            with contextlib.ExitStack() as held:
+                parent = root
+                chain = []
+                for component in names:
+                    directory = held.enter_context(parent.subdir(component))
+                    chain.append((parent, component, os.fstat(directory.fd)))
+                    parent = directory
+                for item in siblings:
+                    for ancestor, component, opened in chain:
+                        if not os.path.samestat(opened, ancestor.stat(component)):
+                            raise OSError("Destination directory changed during copy")
+                    parts = paths[index_of(item)]
+                    yield item, parent, parts[-1] if parts else name
+
     @contextlib.contextmanager
-    def open_basis(parent, leaf, current, size):
+    def open_basis(parent, leaf, current, size, *, planning=False):
+        fd = None
         if current and not redirects(current) and stat.S_ISREG(current.st_mode) and current.st_size == size:
-            flags = os.O_RDONLY
-            if hasattr(os, "O_NOATIME") and (current.st_uid == os.geteuid() or os.geteuid() == 0):
-                flags |= os.O_NOATIME
             try:
-                fd = parent.open(leaf, flags)
-            except (FileNotFoundError, PermissionError):
-                yield None
-                return
-            with os.fdopen(fd, "rb", buffering=0) as basis:
-                yield basis if stamp(os.fstat(fd)) == stamp(current) else None
-        else:
+                if planning and os.name == "nt":
+                    fd = copy_windows.open_comparison(parent.at(leaf))
+                elif hasattr(os, "O_NOATIME") and (current.st_uid == os.geteuid() or os.geteuid() == 0):
+                    try:
+                        fd = parent.open(leaf, os.O_RDONLY | os.O_NOATIME)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EPERM, errno.EINVAL, errno.ENOTSUP):
+                            raise
+                if fd is None and not planning:
+                    fd = parent.open(leaf, os.O_RDONLY)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOENT, errno.EACCES, errno.ELOOP, errno.EPERM):
+                    raise
+        if fd is None:
             yield None
+        else:
+            try:
+                if stamp(os.fstat(fd)) != stamp(current):
+                    yield None
+                else:
+                    with os.fdopen(fd, "rb", buffering=0, closefd=False) as basis:
+                        yield basis
+            finally:
+                os.close(fd)
 
     def size_file(file, index):
         nonlocal expanded_sparse_files
@@ -1221,7 +1252,13 @@ def receive_at(
                         if basis is not None:
                             fd = basis.fileno()
                             token = change_token(fd, current)
-                            prior, saved = piece(basis, 0, size)
+                            try:
+                                prior, saved = piece(basis, 0, size)
+                            except OSError:
+                                after = os.fstat(fd)
+                                if stamp(after) == stamp(current) and change_token(fd, after) == token:
+                                    raise
+                                token = None
                             after = os.fstat(fd)
                             if stamp(after) != stamp(current) or change_token(fd, after) != token:
                                 prior, saved, token = zero_hash(size), b"", None
@@ -1230,6 +1267,7 @@ def receive_at(
 
         def finish(self, channel):
             replies = memoryview(channel.recv())
+            groups = {}
             for index, before, prior, saved, token in self.pending:
                 parts, size = rows[index]
                 if len(replies) < LENGTH.size:
@@ -1239,7 +1277,32 @@ def receive_at(
                     raise OSError("Invalid small file reply length")
                 digest, content, sent = checked_piece(replies[LENGTH.size : LENGTH.size + length], size, prior, saved)
                 replies = replies[LENGTH.size + length :]
-                with entry(parts) as (parent, leaf), gate:
+                item = (index, before, token, prior, digest, content, sent)
+                if writers is None:
+                    self.install([item])
+                else:
+                    groups.setdefault(tuple(parts[:-1]), []).append(item)
+            if replies:
+                raise OSError("Unexpected extra small file reply")
+            if len(groups) == 1:
+                self.install(next(iter(groups.values())))
+            elif groups:
+                # Directory identities were checked at publication. Keep siblings
+                # in manifest order, including names a filesystem treats as aliases.
+                for complete in writers.map(self.install, groups.values()):
+                    pass
+            if order_needed:
+                with turn:
+                    unpublished.remove(self)
+                    turn.notify_all()
+
+        def install(self, items):
+            for item, parent, leaf in pinned_entries(items, lambda item: item[0]):
+                index, before, token, prior, digest, content, sent = item
+                if failed.is_set():
+                    return
+                size = rows[index][1]
+                with gate:
                     current = parent.existing(leaf)
                     distinct(current)
                     if before is None and current is not None:
@@ -1274,12 +1337,6 @@ def receive_at(
                                 store_checked(file, 0, content, sparse=metadata.get(str(index), {}).get("sparse"))
                     sums.put(index, 0, digest)
                 count(size, sent)
-            if replies:
-                raise OSError("Unexpected extra small file reply")
-            if order_needed:
-                with turn:
-                    unpublished.remove(self)
-                    turn.notify_all()
 
     class File:
         """A file in pieces. The channel that brings its last piece also asks for its verification."""
@@ -1400,7 +1457,6 @@ def receive_at(
     def inspect_files(regular, room):
         """Send one bounded batch, then hash local candidates while the source reads its files."""
         unit = room.block if room is not None else 0
-        compared.update(regular)
         indexes = iter(regular)
         while batch := list(itertools.islice(indexes, MAX_REQUESTS)):
             request = bytearray()
@@ -1410,15 +1466,29 @@ def receive_at(
             channel = channels[0]
             channel.send(request)
             local = {}
+            uncertain = set()
             for index in batch:
                 current = regular[index]
                 if current is not None and verified_link_count(index, current):
                     parts, size = rows[index]
-                    with entry(parts) as (parent, leaf), open_basis(parent, leaf, current, size) as basis:
-                        if basis is not None and metadata_allowed(basis.fileno(), current):
+                    if not stat.S_ISREG(current.st_mode) or redirects(current) or current.st_size != size:
+                        continue
+                    with (
+                        entry(parts) as (parent, leaf),
+                        open_basis(parent, leaf, current, size, planning=bool(unit)) as basis,
+                    ):
+                        if basis is None:
+                            uncertain.add(index)
+                        elif metadata_allowed(basis.fileno(), current):
                             fd = basis.fileno()
                             token = change_token(fd, current)
-                            digests, _ = file_description(basis, size, progress=progress)
+                            try:
+                                digests, _ = file_description(basis, size, progress=progress)
+                            except OSError:
+                                if stamp(os.fstat(fd)) == stamp(current) and change_token(fd, os.fstat(fd)) == token:
+                                    raise
+                                uncertain.add(index)
+                                continue
                             after = os.fstat(fd)
                             if (
                                 token is not None
@@ -1426,6 +1496,8 @@ def receive_at(
                                 and change_token(fd, after) == token
                             ):
                                 local[index] = current, token, digests
+                            else:
+                                uncertain.add(index)
             response = channel.recv()
             while response == b"\x00":
                 progress()
@@ -1445,6 +1517,10 @@ def receive_at(
                         data = None
                     elif not metadata.get(str(index), {}).get("sparse") or not room.sparse:
                         data = (size + unit - 1) // unit * unit
+                if index in uncertain:
+                    data = None
+                else:
+                    compared.add(index)
                 yield index, match, data
 
     def use_match(index, match):
@@ -1466,22 +1542,6 @@ def receive_at(
             count(rows[index][1], 0)
             return True
 
-    def same_link(parent, leaf, current, detail):
-        if not ("symlink" in detail and current and stat.S_ISLNK(current.st_mode)):
-            return False
-        times = detail.get("times")
-        if times != [current.st_atime_ns, current.st_mtime_ns]:
-            return False
-        target = child(root.path, detail.get("link_name", detail["symlink"]))
-        stored = os.readlink(parent.at(leaf)) if os.name == "nt" else os.readlink(leaf, dir_fd=parent.fd)
-        after = parent.existing(leaf)
-        return (
-            stored == os.path.relpath(target, parent.path)
-            and after is not None
-            and stamp(after) == stamp(current)
-            and times[0] == after.st_atime_ns
-        )
-
     matches, order_needed = {}, []
     if describe:
         matches, order_needed = copy_space.plan(
@@ -1494,7 +1554,6 @@ def receive_at(
             total,
             inspect_files,
             staging_name,
-            same_link,
             SMALL_FILE if anonymous_files else 0,
             progress,
         )
@@ -1621,6 +1680,9 @@ def receive_at(
                 turn.notify_all()
             raise
 
+    writers = None
+    if len(channels) == 1 and len(small) >= MAX_REQUESTS and len(folders) > 1 and not order_needed and os.name != "nt":
+        writers = ThreadPoolExecutor(max_workers=4)
     pool = ThreadPoolExecutor(max_workers=len(channels))
     try:
         lanes = [pool.submit(lane, channel) for channel in channels]
@@ -1635,6 +1697,8 @@ def receive_at(
         raise
     finally:
         pool.shutdown(wait=False)
+        if writers is not None:
+            writers.shutdown(wait=True, cancel_futures=True)
     if rows[0][1] is None:
         channels[0].send(REQUEST.pack(0, VERIFY, sums.total()))
         if channels[0].recv() != b"verified":
@@ -1645,10 +1709,6 @@ def receive_at(
             current = parent.existing(leaf)
             if "hardlink" in detail and current is not None and receipt(current) == receipts[detail["hardlink"]]:
                 receipts[index] = receipt(current)
-                continue
-            if same_link(parent, leaf, current, detail):
-                distinct(current)
-                publish(index, current)
                 continue
             distinct(current)
             temp = ".dot-bridge-link-" + secrets.token_hex(16)
@@ -1711,12 +1771,11 @@ def receive_at(
     with parent_of(root.path) as (ancestor, leaf):
         if identity(ancestor.stat(leaf)) != identity(os.fstat(root.fd)):
             raise OSError("Destination changed during copy. Check the destination and repeat the copy.")
-    for index, (parts, _) in enumerate(rows):
+    for index, parent, leaf in pinned_entries(range(len(rows)), lambda index: index):
         if index in denied_links:
             continue
-        with entry(parts) as (parent, leaf):
-            if receipt(parent.stat(leaf)) != receipts[index]:
-                raise OSError("Destination changed during copy. Check the destination and repeat the copy.")
+        if receipt(parent.stat(leaf)) != receipts[index]:
+            raise OSError("Destination changed during copy. Check the destination and repeat the copy.")
         progress()
     for index in reversed(folders):
         if detail := metadata.get(str(index)):

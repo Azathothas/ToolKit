@@ -2094,3 +2094,35 @@ def test_merge_reports_an_existing_directory_timestamp_refusal(tmp_path, monkeyp
     assert (target / "note").is_file() and events[-1]["published"]
     warning = events[-1]["directory_time_warning"]
     assert "1 affected" in warning and {"notice": warning} in events
+
+
+def metadata_pair(folders):
+    src, dst = folders
+    source, target = src / "file", dst / "file"
+    data = b"verified" * (PIECE // 4)
+    for path in (target, source):
+        path.write_bytes(data)
+    target.chmod(0o600)
+    source.chmod(0o640)
+    when = 1_700_000_000_000_000_000
+    os.utime(source, ns=(when, when))
+    return src, dst, target.stat()
+
+
+@pytest.mark.parametrize("pull", [False, True])
+def test_pc_tree_updates_the_existing_inode(folders, ssh_config, pull, monkeypatch, capsys):
+    src, dst, original = metadata_pair(folders)
+    conf = Path(ssh_config[-1]).read_text()
+    monkeypatch.setattr(copy.compute_session, "ssh_config", lambda home: conf)
+    operands = [f"copy-test.dbr:{src}", str(dst)] if pull else [str(src), f"copy-test.dbr:{dst}"]
+    assert cli.main(["--codex-home", str(src.parent), "compute", "copy", "--streams", "2", "--json", *operands]) == 0
+    assert json.loads(capsys.readouterr().out)["sent"] == 0
+    result = (dst / "file").stat()
+    assert os.path.samestat(result, original) and result.st_mtime_ns == (src / "file").stat().st_mtime_ns
+
+
+def test_two_bundled_peers_update_the_existing_inode(folders):
+    src, dst, original = metadata_pair(folders)
+    with relay() as (_, grant):
+        receipt = run_pair(src, dst, grant, streams=2, kinds=("lease", "lease"))
+    assert receipt["sent"] == 0 and os.path.samestat(original, (dst / "file").stat())

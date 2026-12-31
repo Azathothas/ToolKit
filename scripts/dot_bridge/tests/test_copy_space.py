@@ -132,7 +132,7 @@ def test_existing_source_link_group_is_updated_together(tmp_path):
     assert (dst / "b").samefile(dst / "a")
 
 
-def exercise_capacity(source, volume):
+def exercise_capacity(source, volume, below_reserve):
     import shutil
 
     source.mkdir()
@@ -140,9 +140,13 @@ def exercise_capacity(source, volume):
     data = b"abcdefgh" * (6 * 131072)
     original = source / "file"
     original.write_bytes(data)
-    # Only eight MiB are available above the reserve.
-    assert transfer(source, target)["sent"] == len(data)
     dest = target / "file"
+    if below_reserve:
+        target.mkdir()
+        dest.write_bytes(data)
+    else:
+        # Only eight MiB are available above the reserve.
+        assert transfer(source, target)["sent"] == len(data)
     original_info = dest.stat()
     os.utime(dest, ns=(1_700_000_000_000_000_000,) * 2)
     assert transfer(source, target)["sent"] == 0
@@ -152,11 +156,20 @@ def exercise_capacity(source, volume):
     # that precedes it in the manifest appear before the decision.
     (source / "before").mkdir()
     with original.open("r+b") as stream:
-        stream.seek(-1, os.SEEK_END)
+        # Even a host without non-touching comparison reads can size a new length.
+        stream.seek(-1 if os.name == "nt" or hasattr(os, "O_NOATIME") else 0, os.SEEK_END)
         stream.write(b"!")
+    unchanged = dest.stat()
     with pytest.raises(OSError, match="bytes") as refused:
         transfer(source, target)
     assert refused.value.errno == errno.ENOSPC
+    assert str((original.stat().st_size + 4095) // 4096 * 4096 + 4096) in str(refused.value)
+    after = dest.stat()
+    assert (after.st_mtime_ns, after.st_atime_ns, after.st_mode) == (
+        unchanged.st_mtime_ns,
+        unchanged.st_atime_ns,
+        unchanged.st_mode,
+    )
     assert list(target.iterdir()) == [dest] and dest.read_bytes() == data
     assert (source / "before").is_dir()
     # A new root on the same volume cannot fit either.
@@ -179,7 +192,8 @@ def exercise_capacity(source, volume):
     assert all(os.path.samestat((target / n).stat(), info) for n, info in zip(("one", "two"), before))
 
 
-def test_tmpfs_copy_admission(tmp_path, monkeypatch):
+@pytest.mark.parametrize("below_reserve", [False, True])
+def test_tmpfs_copy_admission(tmp_path, monkeypatch, below_reserve):
     import shutil
     import subprocess
     import sys
@@ -188,7 +202,7 @@ def test_tmpfs_copy_admission(tmp_path, monkeypatch):
     volume = tmp_path / "volume"
     volume.mkdir()
     reserve = 2_000_000_000
-    size = reserve + (8 << 20)
+    size = (0 if below_reserve else reserve) + (8 << 20)
     if sys.platform.startswith("linux") and shutil.which("bwrap"):
         argv = [
             "bwrap",
@@ -207,7 +221,9 @@ def test_tmpfs_copy_admission(tmp_path, monkeypatch):
             str(volume),
         ]
         if subprocess.run([*argv, "true"], capture_output=True).returncode == 0:
-            subprocess.run([*argv, sys.executable, "-B", str(Path(__file__)), str(tmp_path)], check=True)
+            subprocess.run(
+                [*argv, sys.executable, "-B", str(Path(__file__)), str(tmp_path), str(int(below_reserve))], check=True
+            )
             return
     # Mountless hosts model only the capacity signal. The system says whether
     # there is space for the actual fixture and reports the allocated file sizes.
@@ -220,7 +236,7 @@ def test_tmpfs_copy_admission(tmp_path, monkeypatch):
         return copy_space.Room(max(0, size - used - reserve), None, 4096)
 
     monkeypatch.setattr(copy_space, "available", available)
-    exercise_capacity(tmp_path / "source", volume)
+    exercise_capacity(tmp_path / "source", volume, below_reserve)
 
 
 def test_inode_refusal_precedes_mkdir(tmp_path, monkeypatch):
@@ -245,16 +261,25 @@ def test_sparse_data_and_link_are_charged_once(tmp_path, monkeypatch):
     source.mkdir()
     path = source / "data"
     with path.open("wb") as f:
+        if os.name == "nt" and not files.copy_windows.set_sparse(f.fileno()):
+            pytest.skip("The volume does not support sparse files")
         f.write(b"x")
         f.seek(32 * files.PIECE)
         f.write(b"y")
-    if not hasattr(path.stat(), "st_blocks") or path.stat().st_blocks * 512 >= path.stat().st_size:
+    if os.name != "nt" and (
+        not hasattr(path.stat(), "st_blocks") or path.stat().st_blocks * 512 >= path.stat().st_size
+    ):
         pytest.skip("This scratch filesystem does not report sparse allocation")
     os.link(path, source / "alias")
-    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(8192, 5, 4096))
+    unit = os.statvfs(tmp_path).f_frsize if hasattr(os, "statvfs") else 4096
+    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(3 * unit, 5, unit, True))
     transfer(source, target)
     assert (target / "alias").samefile(target / "data")
-    assert (target / "data").stat().st_blocks * 512 <= 8192
+    info = (target / "data").stat()
+    if os.name == "nt":
+        assert info.st_file_attributes & stat.FILE_ATTRIBUTE_SPARSE_FILE
+    else:
+        assert info.st_blocks * 512 <= 2 * unit
 
 
 def test_only_one_replacement_stage_needs_to_fit(tmp_path, monkeypatch):
@@ -267,7 +292,7 @@ def test_only_one_replacement_stage_needs_to_fit(tmp_path, monkeypatch):
     for name in ("a", "b", "c"):
         (source / name).write_bytes(name.encode() * (2 * files.PIECE))
         (target / name).write_bytes(b"!" * (2 * files.PIECE))
-    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(2 * files.PIECE, 3, 4096))
+    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(2 * files.PIECE + 4096, 3, 4096))
     stage = files.stage_at
     active = set()
 
@@ -305,7 +330,7 @@ if __name__ == "__main__":
     from pathlib import Path
 
     root = Path(sys.argv[1])
-    exercise_capacity(root / "source", root / "volume")
+    exercise_capacity(root / "source", root / "volume", bool(int(sys.argv[2])))
 
 
 def test_matching_destination_retires_its_interrupted_stage(tmp_path):
@@ -322,3 +347,32 @@ def test_matching_destination_retires_its_interrupted_stage(tmp_path):
     assert (dst / files.staging_name("data")).is_dir()
     transfer(src, dst)
     assert os.path.samestat(before, target.stat()) and list(dst.iterdir()) == [target]
+
+
+def test_all_replaced_names_release_one_old_allocation(tmp_path, monkeypatch):
+    from dot_bridge import copy_space
+
+    src, dst = tmp_path / "from", tmp_path / "to"
+    src.mkdir()
+    dst.mkdir()
+    (dst / "a").write_bytes(b"a" * (4 * files.PIECE))
+    os.link(dst / "a", dst / "b")
+    for name in ("a", "b"):
+        (src / name).write_bytes(name.encode() * files.PIECE)
+    (src / "new").write_bytes(b"z" * (3 * files.PIECE))
+    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(2 * files.PIECE + 4096, 20, 4096))
+    transfer(src, dst, streams=2)
+    assert not (dst / "a").samefile(dst / "b")
+    for p in src.iterdir():
+        assert p.read_bytes() == (dst / p.name).read_bytes()
+
+
+def test_empty_file_still_needs_space_for_its_stage_lock(tmp_path, monkeypatch):
+    from dot_bridge import copy_space
+
+    src, dst = tmp_path / "empty", tmp_path / "new"
+    src.touch()
+    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(0, 10, 4096))
+    with pytest.raises(OSError, match="4096 staging bytes"):
+        transfer(src, dst)
+    assert not dst.exists() and not (dst.parent / files.staging_name(dst.name)).exists()
