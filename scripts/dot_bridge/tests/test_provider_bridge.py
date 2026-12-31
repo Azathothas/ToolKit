@@ -642,3 +642,27 @@ def test_completed_room_stream_uses_the_dispatch_model(tmp_path):
         assert sse_events(response.text)[0]["response"]["model"] == "dot:Dot"
     finally:
         h.stop()
+
+
+@pytest.mark.parametrize("size", [12, 9000])
+def test_completed_room_stream_writes_ready_events_together(tmp_path, monkeypatch, size):
+    h = Harness(tmp_path, force_plane="room", sse_keepalive_seconds=0)
+    reply = "x" * size
+    h.bundle.delegates.delegate.return_value["text"] = reply
+    handler = h.server.RequestHandlerClass
+    send = handler._write_frame
+    writes = []
+
+    def counted(self, frame):
+        writes.append(bytes(frame))
+        return send(self, frame)
+
+    monkeypatch.setattr(handler, "_write_frame", counted)
+    try:
+        response = h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "hello", "stream": True})
+        assert completed(response)["output"][0]["content"][0]["text"] == reply
+        if size < 8192:
+            assert len(writes) == 3  # Two opening frames, then the complete short reply.
+        assert all(frame.count(b"\n\nevent:") == 0 for frame in writes if len(frame) > 8192)
+    finally:
+        h.stop()

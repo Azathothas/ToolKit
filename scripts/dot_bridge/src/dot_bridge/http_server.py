@@ -1263,9 +1263,11 @@ class _SseWriter:
             receipt.events[:] = self.opening
         self.receipt = receipt
 
+    def _encode(self, kind, data):
+        return json.dumps({"type": kind, "sequence_number": next(self.seq), **data})
+
     def emit(self, kind: str, data: dict[str, Any]) -> None:
-        payload = {"type": kind, "sequence_number": next(self.seq), **data}
-        encoded = json.dumps(payload)
+        encoded = self._encode(kind, data)
         if kind in ("response.created", "response.in_progress"):
             self.opening.append((kind, encoded))
         if self.receipt:
@@ -1275,6 +1277,29 @@ class _SseWriter:
             self.receipt.send(self.handler._write_sse, encoded, event=kind)
         else:
             self.handler._write_sse(encoded, event=kind)
+
+    def finish_room(self, items, ending):
+        """Send the already complete reply. Replay readers retain individual events."""
+        outputs = chain.from_iterable(output_events(item, i) for i, item in enumerate(items))
+        events = chain(outputs, ending)
+        if self.receipt or self.handler._live:
+            for kind, data in events:
+                self.emit(kind, data)
+            return
+        pending = bytearray()
+        for kind, data in events:
+            # JSON escapes literal line endings, so each event has exactly one data line.
+            frame = f"event: {kind}\ndata: {self._encode(kind, data)}\n\n".encode()
+            if len(pending) + len(frame) > 8192:
+                if pending:
+                    self.handler._write_frame(pending)
+                    pending.clear()
+                self.handler._write_frame(frame)
+            else:
+                pending.extend(frame)
+        if pending:
+            self.handler._write_frame(pending)
+        self.handler._last_frame = time.monotonic()
 
 
 class _Route(Enum):
@@ -6452,11 +6477,7 @@ def create_http_server(
                     if estimated:
                         result["usage"]["estimated"] = True
                     if writer is not None:
-                        for i, output in enumerate(items):
-                            for kind, data in output_events(output, i):
-                                writer.emit(kind, data)
-                        for kind, data in events:
-                            writer.emit(kind, data)
+                        writer.finish_room(items, events)
                     else:
                         self._send_json(200, result, hdrs)
                 elif req.wire == "messages":
