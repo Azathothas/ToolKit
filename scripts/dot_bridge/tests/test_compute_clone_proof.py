@@ -302,7 +302,7 @@ with stage_lock(Path(sys.argv[1])/"source"):
         [sys.executable, "-B", "-c", script, str(folder)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as process:
         try:
-            assert process.stdout.readline() == b"ready\n"
+            assert process.stdout.readline() in (b"ready\n", b"ready\r\n")
             assert wire.serve(request, tmp_path, private) == {"error": "clone_staging_conflict"}
         finally:
             process.communicate(b"done\n", timeout=10)
