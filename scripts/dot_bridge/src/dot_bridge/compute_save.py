@@ -1062,6 +1062,8 @@ def check_before_discard(manager, worker, row):
         manager._store(worker, row, cancel_saved_retirement=source)
         if isinstance(source, dict) and "replacement" in source:
             target = source["replacement"].get("target") or worker
+            retained = source["replacement"].get("retained") is True
+            option = " --end-old" if retained else ""
             changed = isinstance(exc, BridgeError) and exc.code == "saved_source_changed"
             detail = (
                 "Files changed after the verified replacement copy."
@@ -1069,9 +1071,13 @@ def check_before_discard(manager, worker, row):
                 else "The replacement copy or shutdown checks could not be verified."
             )
             raise BridgeError(
-                f"{detail} Retirement was cancelled. The previous machine is unchanged. Repeat dot_bridge compute replace {target} --yes.",
+                f"{detail} Retirement was cancelled. The previous machine is unchanged. Repeat dot_bridge compute replace {target}{option} --yes.",
                 code="saved_source_changed" if changed else "saved_source_unverified",
-                details={"changed_paths": paths, "replacement_target": target},
+                details={
+                    "changed_paths": paths,
+                    "replacement_target": target,
+                    **({"end_old": True} if retained else {}),
+                },
             ) from exc
         if path is not None:
             with suppress(Exception):
