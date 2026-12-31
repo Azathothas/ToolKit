@@ -539,7 +539,7 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
         "import io, os, sys, urllib.request, zipfile, subprocess\nfrom pathlib import Path\n"
         "home = Path(os.environ['HOME'])\n"
         "def fetch(url, timeout):\n"
-        f"    if url.endswith('/commits/tags/{tag}?per_page=1'): return io.BytesIO({metadata.encode()!r})\n"
+        f"    if url.endswith('/commits/refs/tags/{tag}?per_page=1'): return io.BytesIO({metadata.encode()!r})\n"
         f"    assert url == {archive_url!r}\n    return (home / 'archive.zip').open('rb')\n"
         "def build(argv, **kwargs):\n"
         "    assert (argv[-1] / 'pyproject.toml').read_bytes() == b'approved project'\n"

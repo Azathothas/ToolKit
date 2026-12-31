@@ -1162,7 +1162,7 @@ def test_install_pins_archive_before_starting_uv(tmp_path, monkeypatch, sha):
     calls = []
 
     def commit(url, timeout):
-        assert url.endswith("/commits/tags/" + tag + "?per_page=1")
+        assert url.endswith("/commits/refs/tags/" + tag + "?per_page=1")
         return BytesIO(json.dumps(dict(sha=sha, commit={"tree": {"sha": "b" * 40}})).encode())
 
     monkeypatch.setattr(updater.urllib.request, "urlopen", commit)

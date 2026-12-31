@@ -142,7 +142,7 @@ def release_metadata(url):
 def resolve_archive(ref, read=None):
     if not re.fullmatch(r"[a-zA-Z0-9._/-]+", ref):
         raise ValueError("Invalid release revision. Check the requested tag.")
-    selector = "tags/" + ref if re.fullmatch(r"dot-bridge-v[0-9]+\.[0-9]+\.[0-9]+", ref) else ref
+    selector = "refs/tags/" + ref if re.fullmatch(r"dot-bridge-v[0-9]+\.[0-9]+\.[0-9]+", ref) else ref
     url = COMMIT_API + selector + "?per_page=1"
     row = (read or release_metadata)(url)
     try:
