@@ -154,26 +154,27 @@ def git_tag_commit(tag):
     return git_ref_commit("refs/tags/" + tag)
 
 
-def git_ref_commit(name):
-    """Read an exact advertised ref, peeling annotated tags."""
-    selector = name.encode("ascii")
-    refs = [selector] if selector.startswith(b"refs/") else [b"refs/heads/" + selector, b"refs/tags/" + selector]
-    wanted = set(refs) | {ref + b"^{}" for ref in refs if ref.startswith(b"refs/tags/")}
+def git_ref_commit(*names):
+    """Read the one advertised ref among the exact names, peeling annotated tags."""
+    refs = [name.encode("ascii") for name in names]
     stream = BytesIO(git_reply(REPOSITORY + "/info/refs?service=git-upload-pack", 8 * 1024**2))
     if read_packet(stream) != b"# service=git-upload-pack\n" or read_packet(stream) is not None:
         raise ValueError("Invalid Git ref advertisement. Check the release site and retry.")
     matches = {}
     while (line := read_packet(stream)) is not None:
         oid, _, name = line.rstrip(b"\n").partition(b"\0")[0].partition(b" ")
-        if name in wanted:
+        base = name.removesuffix(b"^{}")
+        if base in refs and (name == base or base.startswith(b"refs/tags/")):
             if name in matches or not re.fullmatch(b"[0-9a-f]{40}", oid):
                 raise ValueError("Invalid release tag identity. Check the tag and retry.")
             matches[name] = oid.decode("ascii")
-    if not stream.read(1):
-        for ref in refs:
-            if ref in matches:
-                return matches.get(ref + b"^{}", matches[ref])
-    raise ValueError(f"Cannot find the exact Git ref {selector.decode()}. Check the requested release.")
+    found = [ref for ref in refs if ref in matches]
+    short = names[0].removeprefix("refs/heads/")
+    if stream.read(1) or not found:
+        raise ValueError(f"Cannot find the Git ref {short}. Check the requested release.")
+    if len(found) > 1:
+        raise ValueError(f"{short} is a branch and a tag. Write refs/heads/{short} or refs/tags/{short}.")
+    return matches.get(found[0] + b"^{}", matches[found[0]])
 
 
 def git_commit_tree(commit):
@@ -267,11 +268,16 @@ def resolve_archive(ref, read=None):
             if tag:
                 commit = git_tag_commit(ref)
             elif commit_prefix:
+                # Git advertises no short commit, and a branch or tag of that name can hold another one.
                 if len(commit_prefix) != 40:
-                    raise ValueError("Supply the full 40-digit commit ID or retry the API lookup.")
+                    raise ValueError(
+                        f"{ref} can be a short commit. Write the full commit, refs/heads/{ref} or refs/tags/{ref}."
+                    )
                 commit = commit_prefix
             else:
-                commit = git_ref_commit(ref)
+                # As the API does, a bare name can be a branch or a tag.
+                names = [ref] if ref.startswith("refs/") else ["refs/heads/" + ref, "refs/tags/" + ref]
+                commit = git_ref_commit(*names)
             tree = git_commit_tree(commit)
         except (ValueError, HTTPException, OSError) as git_error:
             raise ValueError(f"{exc} Git verification failed. {git_error}") from None

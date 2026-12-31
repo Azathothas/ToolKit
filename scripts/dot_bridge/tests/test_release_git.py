@@ -119,7 +119,8 @@ def test_unknown_publication_status_never_offers_a_git_tag(monkeypatch):
 @pytest.mark.parametrize("ref", ["main", "topic/release", "refs/heads/topic/release"])
 def test_branch_fallback_uses_exact_advertised_head(monkeypatch, ref):
     head = ref.removeprefix("refs/heads/")
-    refs = advertisement(("2" * 40, "refs/tags/" + head), (COMMIT, "refs/heads/" + head))
+    other = [("2" * 40, "refs/tags/" + head)] if ref.startswith("refs/") else []
+    refs = advertisement(*other, (COMMIT, "refs/heads/" + head))
 
     def fetch(request, timeout):
         return io.BytesIO(refs if isinstance(request, str) else pack(COMMIT, OBJECT))
@@ -325,3 +326,30 @@ def test_api_unavailable_peels_a_named_tag_with_a_slash(monkeypatch):
 
     monkeypatch.setattr(archive, "open_release", fetch)
     assert archive.resolve_archive(name, read=offline) == archive.archive_identity(COMMIT, TREE)
+
+
+@pytest.mark.parametrize(
+    "ref,refs,said",
+    [
+        ("v2", [(COMMIT, "refs/tags/v2")], None),
+        ("v2", [("2" * 40, "refs/tags/v2"), (COMMIT, "refs/tags/v2^{}")], None),
+        ("refs/tags/v2", [(COMMIT, "refs/tags/v2"), ("2" * 40, "refs/heads/v2")], None),
+        ("refs/heads/cafe123", [(COMMIT, "refs/heads/cafe123")], None),
+        ("cafe123", [(COMMIT, "refs/heads/cafe123")], "the full commit, refs/heads/cafe123 or refs/tags/cafe123"),
+        ("v2", [("2" * 40, "refs/tags/v2"), (COMMIT, "refs/heads/v2")], "refs/heads/v2 or refs/tags/v2"),
+        ("cafe123", [(COMMIT, "refs/heads/main")], "Write the full commit"),
+    ],
+)
+def test_a_bare_name_without_the_api_means_a_branch_or_a_tag(monkeypatch, ref, refs, said):
+    def fetch(request, timeout):
+        return io.BytesIO(advertisement(*refs) if isinstance(request, str) else pack(COMMIT, OBJECT))
+
+    def unavailable(url):
+        raise archive.ReleaseUnavailable("API unavailable")
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    if said:
+        with pytest.raises(ValueError, match=said):
+            archive.resolve_archive(ref, read=unavailable)
+    else:
+        assert archive.resolve_archive(ref, read=unavailable) == archive.archive_identity(COMMIT, TREE)
