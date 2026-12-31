@@ -16,11 +16,14 @@ import sys
 import threading
 from pathlib import Path
 
-libc = ctypes.CDLL(None, use_errno=True)
+if sys.platform == "linux":
+    libc = ctypes.CDLL(None, use_errno=True)
 NUMBER = struct.Struct("=i")
 
 
 def supported():
+    if sys.platform != "linux":
+        return False
     # The Python build can expose pidfd_open even when the running kernel lacks it.
     try:
         if os.readlink("/proc/self") != str(os.getpid()):
@@ -276,8 +279,9 @@ def _forked():
     _lock = threading.Lock()
 
 
-atexit.register(_end)
-os.register_at_fork(after_in_child=_forked)
+if sys.platform == "linux":
+    atexit.register(_end)
+    os.register_at_fork(after_in_child=_forked)
 
 
 def control():

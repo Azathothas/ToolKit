@@ -257,6 +257,24 @@ def programs():
             yield path.name, path.read_text(encoding="utf8")
 
 
+def test_windows_can_import_the_linux_keeper(monkeypatch):
+    import ctypes
+    import importlib.util
+    import os
+
+    # The command inventory imports every module, including the Linux-only keeper.
+    spec = importlib.util.find_spec("dot_bridge.ssh_keeper")
+    keeper = importlib.util.module_from_spec(spec)
+    with monkeypatch.context() as windows:
+        windows.setattr(os, "name", "nt")
+        windows.setattr(sys, "platform", "win32")
+        windows.delattr(os, "register_at_fork", raising=False)
+        windows.setattr(ctypes, "CDLL", Mock(side_effect=TypeError("LoadLibrary requires a library name")))
+        spec.loader.exec_module(keeper)
+        assert not keeper.supported()
+        ctypes.CDLL.assert_not_called()
+
+
 def test_no_program_comes_near_the_limit():
     sizes = {name: len(text.encode()) for name, text in programs()}
     assert {"stage.py", "portal.py", "compute_unsaved.LOOK", "found_container.LOOK"} <= sizes.keys()
