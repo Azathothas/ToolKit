@@ -346,3 +346,22 @@ def test_missing_login_recovery_stops_before_a_candidate_purchase(monkeypatch):
         candidates.admit(manager, item, lambda: None)
     assert caught.value.code == "exchange_recovery_unverified"
     assert item["candidates"] == {}
+
+
+def test_missing_recovery_releases_an_unspent_source_claim(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace as swap
+
+    item = dict(handle="old", alias="work", disk="disk", generation="old")
+    row = dict(state="running", compute=dict(guest_options={}, alias="work", generation="old"))
+    manager = SimpleNamespace(
+        home=tmp_path, path=tmp_path / "leases.json", records=lambda: {"old": row}, record=lambda _: row
+    )
+    monkeypatch.setattr(swap, "snapshot", lambda *args: [item])
+    monkeypatch.setattr(swap, "reserve", lambda m, i: row["compute"].update(replacement_source_claim=i["id"]))
+    monkeypatch.setattr(swap.work.compute_fleet_look, "on_machine", lambda *args: {"exit_code": 0, "stdout": "missing"})
+    monkeypatch.setattr(swap.work.compute_fleet_look, "change", lambda m, h, edit: edit(row["compute"]))
+    report, code = swap.command(manager, "work", yes=True)
+    assert code == 1 and report["machines"][0]["reason"] == "exchange_recovery_unverified"
+    assert "replacement_source_claim" not in row["compute"]
+    assert swap.Plan.for_target(tmp_path, "work").read()["finished"]

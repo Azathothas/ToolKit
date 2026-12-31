@@ -44,7 +44,7 @@ def require_recovery(manager, row):
         from .errors import BridgeError
 
         result = on_machine(manager, row, probe_argv(), 20)
-        if result.get("exit_code") != 0 or result.get("stdout", "").strip() != "ready":
+        if result.get("exit_code") != 0 or (result.get("stdout") or "").strip() != "ready":
             raise BridgeError(
                 "The guest did not confirm login-time exchange recovery. Use a guest started with the current kit.",
                 code="exchange_recovery_unverified",

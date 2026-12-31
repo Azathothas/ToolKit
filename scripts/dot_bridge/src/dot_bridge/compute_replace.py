@@ -1054,6 +1054,10 @@ def command(
                         )
                         continue
                     unspent = item["stage"] == "reserve" and not item["candidates"]
+                    if why == "exchange_recovery_unverified" and item["stage"] == "admit" and not item["candidates"]:
+                        # No candidate was bound or dispatched. The owner can now restart the source with a new kit.
+                        release_source_claim(manager, item)
+                        unspent = True
                     if unspent:  # Nothing to resume. An open receipt would block every other replacement.
                         item.update(outcome=why, detail=scrub(str(exc)), stage="complete")
                         plan.save(data)

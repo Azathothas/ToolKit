@@ -1693,6 +1693,7 @@ FAILURES = {
     "clone_activation_unverified": Failure("other", "compute", "Check the copy report before resuming the clone."),
     "clone_closed": Failure("other", "compute", "Use compute list to inspect the completed operation's leases."),
     "not_in_this_version": Failure("other", "compute", "Follow the numbered steps in the message."),
+    "exchange_recovery_unverified": Failure("other", "compute", "Use a guest started with the current kit."),
     "replacement_access_in_use": Failure("other", "compute", "Inspect the existing access with compute status LEASE."),
     "replacement_group_pending": Failure("other", "compute", "Wait for the group timers, then repeat compute replace."),
     "replacement_name_propagating": Failure(
