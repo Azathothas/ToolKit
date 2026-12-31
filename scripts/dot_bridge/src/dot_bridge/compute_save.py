@@ -769,7 +769,13 @@ def save(
             ours = dict(
                 certificate=row["compute"].get("guest_ca_sha256"), link=hashlib.sha256(LINK_PROGRAM).hexdigest()
             )
-            program = collector() + "\nOURS.update(" + repr(ours) + ")"
+            packed = base64.b64encode(zlib.compress(collector().encode(), 1)).decode("ascii")
+            program = (
+                f"import base64,zlib\nexec(zlib.decompress(base64.b64decode('{packed}')))"
+                + "\nOURS.update("
+                + repr(ours)
+                + ")"
+            )
             program += (
                 "\nprepare(Path("
                 + repr(remote)

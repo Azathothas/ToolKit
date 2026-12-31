@@ -58,6 +58,7 @@ def pc(request, lease, tmp_path, monkeypatch, capsys):  # noqa: F811
             assert len(value) == total
             return {"exit_code": 0, "stdout": base64.b64encode(value[offset : offset + size]).decode("ascii")}
         assert "\nprepare(Path(" in script
+        assert len(script.encode()) <= 65_535
         answer = fixture["answers"]["credentials" if script.endswith(", True)") else "default"]
         raw = json.dumps(answer, sort_keys=True).encode()
         objects["manifest"] = raw

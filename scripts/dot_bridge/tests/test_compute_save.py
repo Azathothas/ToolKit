@@ -45,7 +45,7 @@ def machine(tmp_path, live, monkeypatch, request, capsys):  # noqa: F811
     monkeypatch.setattr(compute_fleet_end, "holdings", lambda *args: (held, None))
 
     def execute(_env, argv, **kwargs):
-        if argv[:3] == ["python3", "-IB", "-c"] and "def prepare(" in argv[3]:
+        if argv[:3] == ["python3", "-IB", "-c"] and "\nprepare(Path(" in argv[3]:
             script = argv[3].replace("\nprepare(Path(", "\n" + instrument.program + "\nprepare(Path(")
             argv = [*argv[:3], script, *argv[4:], str(work), str(shm), json.dumps(places)]
         proc = subprocess.run(argv, env=env, capture_output=True)
@@ -503,7 +503,7 @@ def test_a_changed_tool_after_the_save_stops_the_end(machine):
 
     def change(manager, row, argv, **kwargs):
         reply = run(manager, row, argv, **kwargs)
-        if len(argv) > 3 and "def prepare(" in argv[3]:
+        if len(argv) > 3 and "\nprepare(Path(" in argv[3]:
             (machine.home / ".local/opt/go-1/src/3.go").write_text("changed now")
             (machine.home / ".dtn/state/node.key").write_text("the platform may")
         return reply
@@ -2599,7 +2599,7 @@ def test_commit_created_after_inventory_is_not_certified(machine, monkeypatch):
 
     def commit(*args, **kwargs):
         data = run(*args, **kwargs)
-        if len(args[2]) > 3 and "def prepare(" in args[2][3]:
+        if len(args[2]) > 3 and "\nprepare(Path(" in args[2][3]:
             git(repo, "commit", "--allow-empty", "-qm", "after collection")
         return data
 
