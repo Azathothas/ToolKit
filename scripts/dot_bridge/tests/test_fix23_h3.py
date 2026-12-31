@@ -246,12 +246,34 @@ def test_visible_heartbeat(h, monkeypatch, path):
     assert max(b - a for a, b in zip(frame_times, frame_times[1:], strict=False)) <= 10.001
 
 
+def replay_events(path, data):
+    # Named events, including Responses progress and Messages pings, are saved in the receipt.
+    if path != CHAT:
+        return data
+    events = []
+    for block in data.split(b"\n\n"):
+        lines = [line for line in block.splitlines() if not line.startswith(b":")]
+        if not lines:
+            continue
+        if len(lines) == 1 and lines[0].startswith(b"data: {"):
+            chunk = json.loads(lines[0][6:])
+            if (
+                chunk.keys() == {"id", "object", "model", "choices"}
+                and chunk["object"] == "chat.completion.chunk"
+                and chunk["choices"] == []
+            ):
+                continue
+        events.append(lines)
+    return events
+
+
 @pytest.mark.parametrize("path", WIRES)
 def test_replay_logged(h, path):
     h.asb.script = lambda t, u, text: [done(t, u)]
     first = h.post(path, body(path), KEY)
     second = h.post(path, body(path), KEY)
-    assert second.content == first.content and second.headers["x-dot-bridge-replayed"] == "true"
+    assert second.headers["x-dot-bridge-replayed"] == "true"
+    assert replay_events(path, second.content) == replay_events(path, first.content)
     [entry] = [r for r in rows(h, 2) if r.get("replay_outcome") == "replayed"]
     assert entry["billing"] == "none" and entry["route"] == "local" and len(h.asb.added) == 1
 
@@ -445,7 +467,8 @@ def test_intact_legacy_replay(h, path):
     data.pop("event_digest")
     receipt.save(**data)
     reply = h.post(path, body(path), KEY)
-    assert reply.status_code == 200 and reply.content == first.content and len(h.asb.added) == 1
+    assert reply.status_code == 200 and len(h.asb.added) == 1
+    assert replay_events(path, reply.content) == replay_events(path, first.content)
 
 
 @pytest.mark.parametrize("eof", [False, True])
@@ -663,7 +686,8 @@ def test_completed_replay_at_capacity(h, path):
     rows(h)
     with h.server.state.concurrency_sem:
         second = h.post(path, body(path), KEY)
-    assert second.status_code == 200 and second.content == first.content
+    assert second.status_code == 200
+    assert replay_events(path, second.content) == replay_events(path, first.content)
     assert len(h.asb.added) == 1
 
 
