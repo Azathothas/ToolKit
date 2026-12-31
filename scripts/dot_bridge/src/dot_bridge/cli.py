@@ -286,6 +286,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
             if remote is not None:
                 parsed.remote_command = remote
             if self is parser:
+                if parsed.command == "serve":
+                    parsed.explicit_mcp_tool_set = hasattr(parsed, "mcp_tool_set")
+                    if not parsed.explicit_mcp_tool_set:
+                        parsed.mcp_tool_set = "workers"
                 if extra:
                     self._extra(extra[0])
                 if parsed.version:
@@ -2339,7 +2343,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     p_serve.add_argument(
         "--mcp-tool-set",
         choices=("workers", "full", "legacy", "compute"),
-        default="workers",
+        default=argparse.SUPPRESS,
         help="Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full "
         "(workers plus dot_* "
         "tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).",
@@ -3639,6 +3643,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.hedge_first_output is not None and not 0 < args.hedge_first_output < math.inf:
                 raise ValidationError("--hedge-first-output requires positive finite seconds.")
             if args.force_plane == "echo":
+                if args.explicit_mcp_tool_set:
+                    raise ValidationError("The echo plane has no MCP endpoint. Omit --mcp-tool-set.")
                 from .echo import serve_echo
 
                 return serve_echo(args)
@@ -4454,6 +4460,12 @@ def main(argv: list[str] | None = None) -> int:
                 from .network_health import endpoints, monitor
 
                 pool = server.state.dot_pool if cfg.dot_pool or cfg.pool_profiles else None
+                if pool is None:
+                    from .limit_wait import local_report
+
+                    server.state.limit_waits.report = local_report(
+                        server.state.limit_waits, pctx.codex_home / ".dot_bridge", server.server_port
+                    )
                 homes = [m.profile.codex_home for m in pool.config.members] if pool else [pctx.codex_home]
                 stack.callback(monitor(homes, endpoints(args.base_url, args.asb_url, include_scheme=True)))
                 server.prime_local_catalog()

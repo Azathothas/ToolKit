@@ -82,3 +82,43 @@ def test_invalid_serve_port(tmp_path, capsys, port):
     )
     result = json.loads(capsys.readouterr().out)
     assert result["code"] == "validation_error" and "0 to 65535" in result["error"]
+
+
+@pytest.mark.parametrize("tool_set", ["workers", "full"])
+def test_echo_refuses_explicit_mcp_set(monkeypatch, capsys, tool_set):
+    from dot_bridge import echo
+
+    monkeypatch.setattr(echo, "serve_echo", lambda args: 0)
+    assert cli.main(["serve", "--force-plane", "echo", "--mcp-tool-set", tool_set, "--json"]) != 0
+    result = json.loads(capsys.readouterr().out)
+    assert "no MCP" in result["error"] and result["code"] == "validation_error"
+
+
+def test_http_recovery_instructions(tmp_path):
+    from provider_harness import Harness
+
+    server = Harness(tmp_path)
+    try:
+        stale = server.post("/mcp", {"jsonrpc": "2.0", "method": "tools/list", "id": 1}, {"Mcp-Session-Id": "missing"})
+        assert stale.status_code == 404 and "without the Mcp-Session-Id" in stale.json()["error"]["message"]
+        missing = server.get("/absent")
+        assert missing.status_code == 404 and "GET /healthz" in missing.json()["error"]["message"]
+        assert server.get("/healthz").is_success
+    finally:
+        server.stop()
+
+
+def test_single_profile_serve_reports_waits(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from dot_bridge import gateway_restart, network_health
+
+    server = Mock()
+    server.server_port = 1234
+    server.state.limit_waits.report = None
+    server.state.limit_waits.snapshot.return_value = {"waiting": 1, "next_try": None}
+    monkeypatch.setattr(cli, "create_http_server", lambda *a, **kw: server)
+    monkeypatch.setattr(network_health, "monitor", lambda *a: lambda: None)
+    monkeypatch.setattr(gateway_restart, "serve", lambda s: None)
+    assert cli.main(["--codex-home", str(tmp_path), "serve", "--port", "0", "--token", "fixture-token"]) == 0
+    server.state.limit_waits.report()
+    assert status.status_screen(tmp_path)["gateway"]["limit_wait"]["waiting"] == 1

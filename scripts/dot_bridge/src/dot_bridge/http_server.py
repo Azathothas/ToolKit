@@ -2834,7 +2834,11 @@ def create_http_server(
                     with state.mcp_lock:
                         known = scope in state.mcp_clients and not state._expired(scope)
                     if not known:
-                        self._send_error(404, "Unknown MCP session", err_code="session_not_found")
+                        self._send_error(
+                            404,
+                            "Unknown MCP session. Send initialize again without the Mcp-Session-Id header.",
+                            err_code="session_not_found",
+                        )
                         return
                 self._send_error(
                     405,
@@ -2857,7 +2861,12 @@ def create_http_server(
             handler = DISPATCH.get(("GET", project if pid and "/" not in pid else path))
             if not handler or (handler == "_handle_v1_project_status" and (not pid or "/" in pid)):
                 self._access_path = "unknown"
-                self._send_error(404, f"Unknown route: {path}", err_type="not_found_error", err_code="route_not_found")
+                self._send_error(
+                    404,
+                    f"Unknown route: {path}. Use GET /healthz to check this gateway.",
+                    err_type="not_found_error",
+                    err_code="route_not_found",
+                )
                 return
             principal = self._authenticate()
             if principal is None:
@@ -2888,7 +2897,11 @@ def create_http_server(
             session = self.headers.get("Mcp-Session-Id")
             scope = json.dumps([principal.principal_id, session])
             if self._path != TEMPLATES["_delete_session"] or not session or not state.end_session(scope):
-                self._send_error(404, "Unknown MCP session", err_code="session_not_found")
+                self._send_error(
+                    404,
+                    "Unknown MCP session. Send initialize again without the Mcp-Session-Id header.",
+                    err_code="session_not_found",
+                )
                 return
             self._send_empty(202)
 
@@ -2919,7 +2932,12 @@ def create_http_server(
                     self._handle_v1_project_turn(principal, pid)
                     return
             self._access_path = "unknown"
-            self._send_error(404, f"Unknown route: {path}", err_type="not_found_error", err_code="route_not_found")
+            self._send_error(
+                404,
+                f"Unknown route: {path}. Use GET /healthz to check this gateway.",
+                err_type="not_found_error",
+                err_code="route_not_found",
+            )
 
         def _check_pool(self, principal, body):
             if not state.dot_pool:
@@ -3101,7 +3119,11 @@ def create_http_server(
                         known = scope in state.mcp_clients and not state._expired(scope)
                     if not known:
                         if self._rate_allowed(principal):
-                            self._send_error(404, "Unknown MCP session", err_code="session_not_found")
+                            self._send_error(
+                                404,
+                                "Unknown MCP session. Send initialize again without the Mcp-Session-Id header.",
+                                err_code="session_not_found",
+                            )
                         return
                 # Charge and signal under the dispatcher's ID lock. Never retry a
                 # lookup after a call ends and the client reuses its numeric ID.
@@ -3121,7 +3143,11 @@ def create_http_server(
             client = state.reserve_session(scope, identity, supplied is None and not session)
             if client is None:
                 if identity is None:
-                    self._send_error(404, "Unknown MCP session", err_code="session_not_found")
+                    self._send_error(
+                        404,
+                        "Unknown MCP session. Send initialize again without the Mcp-Session-Id header.",
+                        err_code="session_not_found",
+                    )
                 else:
                     self._send_error(503, "All MCP sessions are busy", err_code="session_limit")
                 return
