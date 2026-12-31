@@ -201,3 +201,17 @@ def test_gateway_threads_acquire_the_ledger_file_lock_once_per_turn(tmp_path, mo
         entries = list(pool.map(turn, range(participants)))
     assert len(ledger.read_records()) == len(entries) == participants
     assert 0 < len(attempts) <= participants
+
+
+def test_serial_room_turns_reuse_one_file_lock(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from dot_bridge import analytics
+
+    factory = Mock(wraps=analytics.FileLock)
+    monkeypatch.setattr(analytics, "FileLock", factory)
+    ledger = AnalyticsLedger(tmp_path)
+    for turn in range(3):
+        for status in ("started", "completed"):
+            ledger.record_turn(profile="default", plane="room", status=status, response_id=f"turn-{turn}")
+    assert factory.call_count == 1
+    assert len(ledger.ledger_path.read_bytes().splitlines()) == 6

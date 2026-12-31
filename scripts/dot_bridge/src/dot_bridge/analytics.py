@@ -1034,6 +1034,8 @@ class AnalyticsLedger:
         self.ledger_path = self.state_dir / ANALYTICS_FILENAME
         self.lock_path = self.state_dir / ANALYTICS_LOCK_NAME
         self._writer = threading.Lock()
+        self._append_file_lock = None
+        self._writer_pid = None
 
     def record_turn(
         self,
@@ -1257,7 +1259,12 @@ class AnalyticsLedger:
         if not self._writer.acquire(timeout=0.1):
             raise Timeout(str(self.lock_path))
         try:
-            with FileLock(str(self.lock_path), timeout=max(0.0, deadline - time.monotonic())):
+            # FileLock instances belong to their creating process. The local writer serializes reuse.
+            pid = os.getpid()
+            if self._writer_pid != pid:
+                self._append_file_lock = FileLock(str(self.lock_path), thread_local=False)
+                self._writer_pid = pid
+            with self._append_file_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
                 yield
         finally:
             self._writer.release()
