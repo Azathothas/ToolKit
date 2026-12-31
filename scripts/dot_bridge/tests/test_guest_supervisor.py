@@ -173,10 +173,14 @@ def test_a_new_router_alone_brings_the_guest_back(vm, keeps):
     (vm / "answers").touch()
     (vm / "router").write_text('echo $$ >> "$DOT_BRIDGE_GUEST_HOME"/run/routers\n' + ROUTER)
     body = """
-touch "$W"/seed/rw/alive; (while sleep 0.5; do touch "$W"/seed/rw/alive; done) &
-(sleep 2; kill -KILL "$(cat "$R"/passt.pid)"; sleep 3
- cat "$R"/linux.pid > "$W"/still; runs "$(cat "$R"/passt.pid)" && echo yes > "$W"/router-runs
- sleep 1; touch "$R"/stop; kill -KILL "$(cat "$R"/linux.pid)") &
+(
+ until [ -s "$R"/linux.pid ] && runs "$(cat "$R"/linux.pid)"; do sleep "$LOOK"; done
+ cat "$R"/linux.pid > "$W"/still
+ kill -KILL "$(cat "$R"/passt.pid)"
+ until grep -q "has its network again" "$W"/../out; do sleep "$LOOK"; done
+ runs "$(cat "$R"/passt.pid)" && runs "$(cat "$W"/still)" && echo yes > "$W"/router-runs
+ touch "$R"/stop; kill -KILL "$(cat "$W"/still)"
+) &
 machine || true
 for p in $(cat "$R"/routers); do ! runs "$p" || echo "left $p"; done
 """
