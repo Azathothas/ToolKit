@@ -95,7 +95,9 @@ def open_release(url, timeout):
         return release_opener.open(url, timeout=timeout)
     except urllib.error.HTTPError as exc:
         headers = exc.headers or {}
-        if exc.code == 429 or (exc.code == 403 and headers.get("X-RateLimit-Remaining") == "0"):
+        if exc.code == 429 or (
+            exc.code == 403 and (headers.get("X-RateLimit-Remaining") == "0" or headers.get("Retry-After"))
+        ):
             exc.close()
             raise ReleaseLimit(limit_message(headers)) from None
         exc.close()
@@ -103,7 +105,7 @@ def open_release(url, timeout):
         raise error(f"The release site returned HTTP {exc.code}. Check access, then retry.") from None
     except IncompleteRead:
         raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
-    except (urllib.error.URLError, TimeoutError):
+    except (OSError, HTTPException):
         raise ReleaseUnavailable("Cannot reach the release site. Check the connection and retry.") from None
 
 
@@ -116,7 +118,11 @@ def release_metadata(url):
             return json.load(response)
     except IncompleteRead:
         raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
-    except (HTTPException, OSError, ValueError):
+    except (HTTPException, OSError):
+        raise ReleaseUnavailable(
+            "Could not finish reading the release reply. Check the connection and retry."
+        ) from None
+    except ValueError:
         raise ValueError("Could not read release metadata. Check access to the release site, then retry.") from None
 
 

@@ -213,3 +213,64 @@ def test_abbreviated_commit_does_not_fall_back_to_a_branch_with_that_name(monkey
     monkeypatch.setattr(archive, "open_release", fetch)
     with pytest.raises(ValueError, match="full.*commit"):
         archive.resolve_archive("123abcd", read=offline)
+
+
+@pytest.mark.parametrize(
+    "failure", ["body-timeout", "connect-reset", "disconnect", "secondary-limit", "503", "429", "connect-timeout"]
+)
+def test_transport_failure_uses_advertised_commit_without_git_program(monkeypatch, failure):
+    from urllib.error import HTTPError
+    from http.client import RemoteDisconnected
+
+    class TimedOut(io.BytesIO):
+        def read(self, *args):
+            raise TimeoutError()
+
+    def open_url(request, timeout):
+        if request == archive.COMMIT_API + "main?per_page=1":
+            if failure == "body-timeout":
+                return TimedOut()
+            if failure == "connect-reset":
+                raise ConnectionResetError()
+            if failure == "disconnect":
+                raise RemoteDisconnected()
+            if failure == "connect-timeout":
+                raise TimeoutError()
+            code, headers = (403, {"Retry-After": "20"}) if failure == "secondary-limit" else (int(failure), {})
+            raise HTTPError(request, code, "", headers, None)
+        if request == archive.REPOSITORY + "/info/refs?service=git-upload-pack":
+            return io.BytesIO(advertisement((COMMIT, "refs/heads/main")))
+        assert request.full_url == archive.REPOSITORY + "/git-upload-pack"
+        return io.BytesIO(pack(COMMIT, OBJECT))
+
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(archive.release_opener, "open", open_url)
+    assert archive.resolve_archive("main") == archive.archive_identity(COMMIT, TREE)
+
+
+@pytest.mark.parametrize("reply", [b"<html>", pack(COMMIT, OBJECT)[:60], b"refused"])
+def test_failed_upload_after_quota_stops_resolution(monkeypatch, reply):
+    from urllib.error import HTTPError, URLError
+
+    def open_url(request, timeout):
+        if isinstance(request, str):
+            raise HTTPError(request, 403, "", {"X-RateLimit-Remaining": "0"}, None)
+        if reply == b"refused":
+            raise URLError("refused")
+        return io.BytesIO(reply)
+
+    monkeypatch.setattr(archive.release_opener, "open", open_url)
+    with pytest.raises(ValueError, match="rate limit.*Git verification failed"):
+        archive.resolve_archive(COMMIT)
+
+
+def test_plain_forbidden_is_terminal(monkeypatch):
+    from urllib.error import HTTPError
+
+    def forbidden(url, timeout):
+        assert url == archive.COMMIT_API + "main?per_page=1"
+        raise HTTPError(url, 403, "", {}, None)
+
+    monkeypatch.setattr(archive.release_opener, "open", forbidden)
+    with pytest.raises(ValueError, match="HTTP 403"):
+        archive.resolve_archive("main")
