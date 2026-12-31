@@ -1526,7 +1526,7 @@ def test_a_short_check_leaves_the_final_copy_to_the_timer(lease, monkeypatch):  
         m._check_lease(HANDLE, m.record(HANDLE))
     assert refused.value.code == "cleanup_pending" and not copies(m) and not discards(lease)
     assert "final_copy_failures" not in m.record(HANDLE)["compute"]
-    started.assert_called_once_with(m.home)  # The copy does not depend on a timer that is still there.
+    started.assert_called_once_with(m.home, m.records())  # The copy does not depend on a timer that is still there.
     monkeypatch.setattr(maintenance, "_in_timer", True)
     with request_deadline(time.monotonic() + 10):
         assert m._check_lease(HANDLE, m.record(HANDLE))
