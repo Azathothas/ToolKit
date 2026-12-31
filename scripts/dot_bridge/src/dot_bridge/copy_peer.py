@@ -242,7 +242,7 @@ def over_relay(cfg):
     root = place(cfg)
     if cfg["source"]:
         cfg["rows"], cfg["manifest"] = listed(
-            root, cfg.get("replacement")
+            root, cfg.get("replacement"), cfg.get("state_directory")
         )  # A wrong path is said before anything else happens.
     program = relay.podnet(cfg["podnet"]["sha256"], cfg["podnet"]["sources"], busy)
     relay.guarded(program, work)

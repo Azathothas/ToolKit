@@ -90,6 +90,8 @@ def state_identities(root, skipped, state_directory):
         ("XDG_DATA_HOME", ".local/share"),
     ):
         locations.add(home / default)
+        if setting == "XDG_STATE_HOME":
+            locations.add(Path(os.environ.get(setting) or home / default) / "ssh")
         if custom := os.environ.get(setting):
             protected.update(Path(custom) / name for name in STATE_DIRS)
     if os.name == "nt":
