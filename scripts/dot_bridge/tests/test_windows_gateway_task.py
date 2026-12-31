@@ -138,3 +138,41 @@ def test_bootstrap_reports_task_failure_and_retries(task, monkeypatch):
     assert "updated" in update()["gateway_task"].lower()
     assert json.loads(receipt.read_bytes()) == spec
     assert "gateway_task" not in install_mcp.update_codex_config(home / "unused", bootstrap=True, uninstall=True)
+
+
+@pytest.mark.parametrize("kind,logger", [("gateway", "gateway"), ("leases", "compute")])
+def test_failed_checks_log_once_per_streak_and_hour(windows, monkeypatch, kind, logger):
+    home, launcher = windows
+    spec = scheduler.settings(home, launcher, kind)
+    scheduler.atomic(Path(spec["helper"]).with_name("receipt.json"), json.dumps(spec).encode())
+    clock = [10000]
+    monkeypatch.setattr(scheduler.time, "time", lambda: clock[0])
+    outcome = [17, "first failure"]
+
+    def run(argv, **kw):
+        if "version" in argv:
+            return SimpleNamespace(returncode=0, stdout='{"version":"1"}')
+        return SimpleNamespace(
+            returncode=outcome[0],
+            stdout=json.dumps({"error": outcome[1], "password": "must-stay-private"}),
+            stderr="Authorization: must-stay-private",
+        )
+
+    monkeypatch.setattr(scheduler.subprocess, "run", run)
+    monkeypatch.setattr(scheduler.sys, "stderr", None, raising=False)
+    monkeypatch.setattr(scheduler.sys, "stdout", None, raising=False)
+    for delta, code, reason in [
+        (0, 17, "first failure"),
+        (3599, 17, "first failure"),
+        (1, 17, "first failure"),
+        (0, 7, "second failure"),
+        (0, 0, ""),
+        (0, 7, "second failure"),
+    ]:
+        clock[0] += delta
+        outcome[:] = [code, reason]
+        assert scheduler.check(home, launcher, kind) == code
+    lines = (home / ".dot_bridge/logs/bridge.log").read_text().splitlines()
+    assert len(lines) == 4
+    assert all(f"ERROR dot_bridge.{logger} " in line and "must-stay-private" not in line for line in lines)
+    assert ["first failure" in line for line in lines] == [True, True, False, False]

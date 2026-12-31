@@ -33,6 +33,7 @@ def test_registration_drift_ownership_and_cleanup(profile, monkeypatch, capsys):
         root = user_scheduler.state_dir(spec["name"])
         for name in ("receipt.json", "check.py", "failures.json"):
             (root / name).unlink()
+        (root / "last-log.json").unlink(missing_ok=True)
         root.rmdir()
 
     monkeypatch.setattr(user_scheduler, "disable", remove)

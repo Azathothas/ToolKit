@@ -378,6 +378,8 @@ def disable(spec):
         if sys.platform != "darwin":
             run(["systemctl", "--user", "daemon-reload"])
     root = state_dir(name)
+    if sys.platform == "win32":
+        (root / "last-log.json").unlink(missing_ok=True)
     for filename in ("check.py", "receipt.json", "failures.json"):
         (root / filename).unlink(missing_ok=True)
     if root.exists():
@@ -409,18 +411,31 @@ def missing_interpreter(launcher):
     return False
 
 
-def tell(home, kind, text):
+def tell(home, kind, text, *, log_text=None):
     """pythonw has no output streams. So the log of the profile gets the line, too, in the form of rpc_log."""
     print(text, file=sys.stderr)
-    if kind != LEASES or not home.is_dir():
+    windows = sys.platform == "win32"
+    if (not windows and kind != LEASES) or not home.is_dir():
         return
     path = home / ".dot_bridge" / "logs" / "bridge.log"
     try:
+        line = " ".join((log_text if windows and log_text else text).split())
+        logger = "compute" if kind == LEASES else "gateway"
+        if windows:
+            history = state_dir(user_id(home, kind)) / "last-log.json"
+            digest = hashlib.sha256(line.encode("utf-8")).hexdigest()
+            now = time.time()
+            try:
+                previous = json.loads(read(history))
+                if previous["digest"] == digest and 0 <= now - previous["time"] < 3600:
+                    return
+            except (FileNotFoundError, ValueError, KeyError, TypeError):
+                pass
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as stream:
-            stream.write(
-                f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 ERROR dot_bridge.compute {' '.join(text.split())}\n"
-            )
+            stream.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 ERROR dot_bridge.{logger} {line}\n")
+        if windows:
+            atomic(history, json.dumps({"digest": digest, "time": now}).encode())
     except OSError:
         pass
 
@@ -465,7 +480,14 @@ def check(home, launcher, kind=GATEWAY):
             raise ValueError(f"Missing profile {home}")
     except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
         permanent = permanent or isinstance(exc, FileNotFoundError)
-        tell(home, kind, f"{what} version probe failed: {exc}")
+        # Bootstrap output can contain credentials. Only the installed CLI's JSON errors are redacted.
+        reason = "no dot_bridge.exe" if isinstance(exc, FileNotFoundError) else type(exc).__name__
+        tell(
+            home,
+            kind,
+            f"{what} version probe failed: {exc}",
+            log_text=f"{what} version probe failed: {reason}. Run dot_bridge version.",
+        )
         if permanent:
             now = time.time()
             try:
@@ -501,8 +523,32 @@ def check(home, launcher, kind=GATEWAY):
             **QUIET,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        tell(home, kind, f"{what} check failed: {exc}")
+        tell(
+            home,
+            kind,
+            f"{what} check failed: {exc}",
+            log_text=f"{what} check failed: {type(exc).__name__}. Run dot_bridge {command} autostart check.",
+        )
         return 1
+    if sys.platform == "win32":
+        if result.returncode:
+            # The public CLI redacts its error message. Never copy raw stderr or the entire JSON record to disk.
+            try:
+                report = json.loads(result.stdout)
+            except ValueError:
+                report = None
+            reason = (report.get("error") or report.get("reason")) if isinstance(report, dict) else None
+            detail = f": {reason}" if isinstance(reason, str) else ""
+            tell(
+                home,
+                kind,
+                f"{what} check exited {result.returncode}{detail}. Run dot_bridge {command} autostart check.",
+            )
+        else:
+            try:
+                failures.with_name("last-log.json").unlink(missing_ok=True)
+            except OSError:
+                pass  # Logging must not change the check result.
     # pythonw has no output streams.
     print(result.stdout, end="", file=sys.stdout)
     print(result.stderr, end="", file=sys.stderr)
