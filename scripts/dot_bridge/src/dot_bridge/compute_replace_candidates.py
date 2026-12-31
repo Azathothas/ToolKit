@@ -224,9 +224,10 @@ def admit(manager, item, save, say=lambda text: None, *, source=None):
             slot["handle"] = handle
             item["outcome"] = "candidate_unconfirmed"
             return False
+        # An interrupted start may have no guest to ask yet. Admission finishes it with the current kit.
         if (
             row
-            and (slot.get("ready") or row.get("state") == "running")
+            and (slot.get("ready") or (row.get("state") == "running" and compute_admission.was_admitted(row)))
             and source is None
             and item.get("operation") != "clone"
         ):

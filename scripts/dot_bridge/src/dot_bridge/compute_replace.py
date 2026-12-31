@@ -868,7 +868,9 @@ def batch_recovery_error(manager, sources):
         if row.get("state") != "running" or "guest_options" not in member:
             continue
         if handle not in handles and not (
-            member.get("fleet") in operations and member.get("replacement_id") == member["fleet"]
+            member.get("fleet") in operations
+            and member.get("replacement_id") == member["fleet"]
+            and candidates.compute_admission.was_admitted(row)
         ):
             continue
         try:

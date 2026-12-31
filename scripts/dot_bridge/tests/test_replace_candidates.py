@@ -376,7 +376,7 @@ def test_resumed_batch_checks_reserved_guest_before_another_purchase(monkeypatch
     source = {"compute": {"guest_options": {}}}
     reserved = {
         "state": "running",
-        "compute": {"alias": "first", "guest_options": {}, "replacement_id": "op", "fleet": "op"},
+        "compute": {"alias": "first", "guest_options": {}, "replacement_id": "op", "fleet": "op", "admitted_at": 1},
     }
     rows = {"old": source, "paid": reserved}
     manager = SimpleNamespace(record=rows.get, records=lambda: rows)
@@ -396,6 +396,39 @@ def test_resumed_batch_checks_reserved_guest_before_another_purchase(monkeypatch
     with pytest.raises(BridgeError) as stopped:
         candidates.admit(manager, item, lambda: None)
     assert stopped.value.code == "exchange_recovery_unverified"
+
+
+def test_interrupted_guest_start_resumes_before_its_recovery_is_checked(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace as swap, compute_replace_candidates as candidates
+
+    source = {"state": "running", "compute": {"guest_options": {}}}
+    # Killed while its guest was starting: the machine runs, and no guest has shown a host key.
+    started = {
+        "state": "running",
+        "compute": {"alias": "first", "guest_options": {}, "replacement_id": "op", "fleet": "op"},
+    }
+    rows = {"old": source, "other": {"state": "running", "compute": {"guest_options": {}}}, "paid": started}
+    manager = SimpleNamespace(record=rows.get, records=lambda: rows)
+    item = dict(handle="old", id="op", names=["first"], candidates={"first": {"handle": "paid"}}, deadline=10**10)
+    asked, resumed = [], []
+
+    def on_machine(m, row, *args):
+        assert row is not started, "asked a guest that has not started"
+        asked.append(row)
+        return {"exit_code": 0, "stdout": "ready"}
+
+    def launch(m, args):
+        resumed.append(args.resume)
+        return {}, 0
+
+    monkeypatch.setattr(candidates.look, "on_machine", on_machine)
+    monkeypatch.setattr(candidates.compute_admission, "launch", launch)
+    monkeypatch.setattr(candidates, "disk_mark", lambda member: ("machine_id", "disk"))
+    sources = [dict(item, stage="admit"), dict(handle="other", id="next", stage="reserve")]
+    assert swap.batch_recovery_error(manager, sources) is None
+    candidates.admit(manager, item, lambda: None)
+    assert resumed == ["paid"] and item["candidates"]["first"] == dict(handle="paid", ready=True, disk="disk")
 
 
 def test_unfit_checks_later_guest_recovery_before_buying_for_first_source(tmp_path, monkeypatch):
