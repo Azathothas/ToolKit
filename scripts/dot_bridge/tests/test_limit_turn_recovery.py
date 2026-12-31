@@ -136,3 +136,35 @@ def test_ended_turn_on_limited_member_moves_to_open_member(h, monkeypatch, advan
     answer = client.post()
     assert answer and answer["output_text"] == "finished after 0", client.stuck()
     assert h.where() == ["a", "b"]
+
+
+def test_disconnect_while_pool_waits_for_the_limit(h, monkeypatch):
+    from test_pool_recovery import dot_limits, typed
+
+    client = Client(h).say()
+    client.headers["X-Dot-Bridge-Limit-Wait"] = "1"
+    peer = h.members[1].profile.codex_home
+    dot_limits.remember_worker(peer, typed("limit"), turn="prior")
+    h.service.steps = 0
+
+    def limit_during_turn(turn):
+        turn["row"]["error"] = LIMIT
+        h.asb.feed(turn["thread"]).put(typed("limit"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(h.service, "step", limit_during_turn)
+        headers = {**client.headers, "Authorization": "Bearer " + TOKEN}
+        with httpx.stream("POST", h.base + PATH, json=client.body, headers=headers, timeout=15) as response:
+            assert response.status_code == 200
+            assert any(line.startswith(": dot-bridge waiting") for line in response.iter_lines())
+        assert h.log(1)[-1]["status"] == 499
+    (turn,) = h.service.turns.values()
+    turn["row"]["status"] = INTERRUPTED
+    h.restart()
+    dot_limits.remember_success(peer, dot_limits.scope(peer))
+    assert not dot_limits.blocked(dot_limits.member_evidence(peer))
+    answer = client.post()
+    assert answer and answer["output_text"] == "finished after 0", client.stuck()
+    assert client.post()["id"] == answer["id"]
+    assert client.say().post()["output_text"] == "finished after 0"
+    assert h.where() == ["a", "b", "b"]
