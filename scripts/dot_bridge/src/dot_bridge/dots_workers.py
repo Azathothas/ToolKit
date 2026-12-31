@@ -933,7 +933,7 @@ def receipt_evidence(receipt):
     guidance = ("next_call", "suggested_action", "retryable", "retry_safe", "request_key_reusable")
     data = {k: v for k, v in receipt.items() if k not in guidance}
     if data.get("error_detail") == "<redacted>" or data.get("error_code") == dot_limits.WORKER:
-        data.pop("error_detail")
+        data.pop("error_detail", None)
     for field in ("prior_attempts", "helper_diagnostics"):
         if data.get(field):
             data[field] = [receipt_evidence(item) for item in data[field]]
