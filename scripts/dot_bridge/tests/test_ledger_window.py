@@ -231,3 +231,26 @@ def test_existing_ledger_needs_one_path_stat_per_append(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "stat", counted)
     ledger.record_turn(profile="default", plane="room", status="completed")
     assert len(calls) <= 1
+
+
+def test_failed_unlock_does_not_turn_the_next_append_into_a_nested_hold(tmp_path, monkeypatch):
+    import errno
+    from dot_bridge.analytics import FileLock
+
+    ledger = AnalyticsLedger(tmp_path)
+    release = FileLock.release
+    interrupted = False
+
+    def fail_first_release(lock, *args, **kwargs):
+        nonlocal interrupted
+        if lock.is_locked and not interrupted:
+            interrupted = True
+            raise OSError(errno.EIO, "unlock failed")
+        return release(lock, *args, **kwargs)
+
+    monkeypatch.setattr(FileLock, "release", fail_first_release)
+    with pytest.raises(OSError, match="unlock failed"):
+        ledger.record_turn(profile="default", plane="room", status="started")
+    ledger.record_turn(profile="default", plane="room", status="completed")
+    with FileLock(ledger.lock_path).acquire(timeout=0):
+        assert len(ledger.ledger_path.read_bytes().splitlines()) == 2

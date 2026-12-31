@@ -1264,8 +1264,16 @@ class AnalyticsLedger:
             if self._writer_pid != pid:
                 self._append_file_lock = FileLock(str(self.lock_path), thread_local=False)
                 self._writer_pid = pid
-            with self._append_file_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
-                yield
+            lock = self._append_file_lock
+            try:
+                with lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                    yield
+            except BaseException:
+                if lock.is_locked:
+                    # A failed release must not let the next writer inherit a recursive hold.
+                    self._append_file_lock = self._writer_pid = None
+                    lock.release(force=True)
+                raise
         finally:
             self._writer.release()
 
