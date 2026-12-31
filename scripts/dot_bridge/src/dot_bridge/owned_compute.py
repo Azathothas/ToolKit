@@ -10,6 +10,7 @@ import re
 import shlex
 import time
 from collections import Counter
+from functools import cache
 
 from .fileio import read_shared
 from .cloud_worker_env import (
@@ -158,8 +159,16 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 sign_in["sign_in"] = str(exc)
             return default
 
+    launcher = launcher_command()
+
+    @cache
+    def timer_state(home):
+        from .compute_autostart import state
+
+        return state(home)
+
     def entry(kind, name, state, command=None, **extra):
-        argv = [launcher_command(), "--codex-home", str(home), *command] if command else None
+        argv = [launcher, "--codex-home", str(home), *command] if command else None
         row = dict(kind=kind, name=name, state=state, action=None, action_argv=argv, **extra)
         rows.append(row)
         return row
@@ -435,7 +444,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             from .compute_draft import other_build
             from .compute_lifecycle import projection
 
-            item.update(compute=projection(home, handle, lease), profile=profile)
+            item.update(
+                compute=projection(home, handle, lease, launcher=launcher, timer_state=timer_state), profile=profile
+            )
             if other_build(lease):
                 command = None
                 item.update(action_argv=None, reason="Made by another build of dot_bridge. Manage it with that build.")

@@ -64,15 +64,16 @@ class RenewalPrecondition(BridgeError):
     """A local deadline guard prevented renewal."""
 
 
-def result(home, worker=None, *, state="observed", reason="lease_observed"):
+def result(home, worker=None, *, state="observed", reason="lease_observed", launcher=None):
     from .install_mcp import launcher_command
 
-    prefix = [launcher_command(), "--codex-home", str(home.resolve()), "compute"]
+    profile = str(home.resolve())
+    prefix = [launcher or launcher_command(), "--codex-home", profile, "compute"]
     return {
         "schema": "compute/1",
         "state": state,
         "reason": reason,
-        "profile": str(home.resolve()),
+        "profile": profile,
         "handle": worker,
         "name": None,
         "condition": None,
@@ -1407,7 +1408,7 @@ def reap_running(manager, worker, *, dry_run):
         return True
 
 
-def projection(home, worker, row):
+def projection(home, worker, row, *, launcher=None, timer_state=None):
     from .compute_admission import unfinished
     from .compute_maintenance import held
     from .compute_platform import shown_routes
@@ -1416,7 +1417,7 @@ def projection(home, worker, row):
     from .slot_holders import holder as slot_holder
     from .slot_holders import lease_holds_slot
 
-    out = result(home, worker)
+    out = result(home, worker, launcher=launcher)
     if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
         out["holder"] = slot_holder(home, worker, "draft")
     if other_build(row):
@@ -1496,9 +1497,10 @@ def projection(home, worker, row):
         from .compute_group import view
 
         out["group"] = view(member)
-    from . import compute_autostart
+    if timer_state is None:
+        from .compute_autostart import state as timer_state
 
-    out["autostart"] = compute_autostart.state(home)
+    out["autostart"] = timer_state(home)
     out["direct_tailnet"] = {"state": "off"}
     if member.get("direct_tailnet"):
         from .direct_tailnet import report as road_report

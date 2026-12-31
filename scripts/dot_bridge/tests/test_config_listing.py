@@ -202,3 +202,24 @@ def test_inventory_reads_unchanged_lease_map_once(tmp_path, account, monkeypatch
     report = owned_compute.inventory(tmp_path, None, account)
     assert any(row["kind"] == "lease" for row in report["resources"])
     assert len(reads) == 1
+
+
+def test_inventory_shares_the_launcher_and_timer_state_across_leases(tmp_path, account, monkeypatch):
+    from dot_bridge.compute_draft import SCHEMA
+    from dot_bridge import compute_autostart, install_mcp
+    from unittest.mock import Mock
+
+    registry = tmp_path / ".dot_bridge/env/leases.json"
+    lease = dict(
+        mode="draft", state="running", compute={"schema": SCHEMA, "admission": "admitted", "class": "dot_draft"}
+    )
+    registry.write_text(json.dumps({"env-" + ch * 32: lease for ch in "ab"}))
+    command = Mock(return_value="bridge")
+    timer = Mock(return_value="off")
+    monkeypatch.setattr(compute_autostart, "state", timer)
+    monkeypatch.setattr(owned_compute, "launcher_command", command)
+    monkeypatch.setattr(install_mcp, "launcher_command", command)
+    report = owned_compute.inventory(tmp_path, None, account, offline=True)
+    assert [r["compute"]["autostart"] for r in report["resources"] if r["kind"] == "lease"] == ["off", "off"]
+    command.assert_called_once()
+    timer.assert_called_once_with(tmp_path)
