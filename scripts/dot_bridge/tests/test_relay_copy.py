@@ -433,8 +433,15 @@ def test_a_killed_end_leaves_nothing_and_the_copy_goes_on(hub, which, monkeypatc
     killer.start()
     result, code = hub.run()
     killer.join()
-    assert code == 0 and hub.said.count("connection lost, reconnecting") == 1
-    assert result["sent"] < 40 * PIECE and snapshot(hub.dst) == snapshot(hub.src)
+    assert code == 0 and snapshot(hub.dst) == snapshot(hub.src)
+    # The worker can finish verification while its keeper is dying.
+    if "endpoint_warning" in result and "interruptions" not in result:
+        assert hub.said.count(result["endpoint_warning"]) == 1
+        assert "connection lost, reconnecting" not in hub.said
+        assert result["sent"] == 40 * PIECE
+    else:
+        assert hub.said.count("connection lost, reconnecting") == 1
+        assert result["sent"] < 40 * PIECE
     assert seen["tokens"] and not any(token.encode() in line for token in seen["tokens"] for line in seen["lines"])
     assert hub.clean()
 
@@ -883,3 +890,41 @@ def test_stop_notifies_operators_before_forced_cleanup(tmp_path, monkeypatch):
     relay.tidy(None, tmp_path)
     assert events == ["stop", "node"]
     assert "token file" in relay.refusal({}, 66, 0, "unknown")
+
+
+@pytest.mark.parametrize("tree", [False, True])
+@pytest.mark.parametrize("end", ["source", "receiver"])
+def test_keeper_killed_after_publication_does_not_repeat_copy(hub, monkeypatch, tree, end):
+    payload = fill(hub.src / "payload", PIECE + 1)
+    # Both keepers have a worker. Kill the chosen keeper after its worker
+    # finished and the receiver flushed its final event, even on a fast host.
+    late = f"""
+import time
+published = relay_copy.Path(os.environ['RELAY_HUB']) / 'published'
+message = copy_peer.files.message
+def observe(word):
+    message(word)
+    if word.get('published'):
+        published.touch()
+copy_peer.files.message = observe
+over_relay = copy_peer.over_relay
+def run(cfg):
+    if cfg['source'] == {end == "source"}:
+        tidy = relay_copy.tidy
+        def die(*args):
+            tidy(*args)
+            limit = time.monotonic() + 30
+            while not published.exists():
+                assert time.monotonic() < limit
+                time.sleep(0.01)
+            os.kill(os.getpid(), 9)
+        relay_copy.tidy = die
+    over_relay(cfg)
+copy_peer.over_relay = run
+"""
+    monkeypatch.setattr(copy, "BOOT", copy.BOOT.replace("copy_peer.main()", late + "\ncopy_peer.main()"))
+    result, code = hub.run(hub.src if tree else payload, streams=1)
+    assert code == 0 and "interruptions" not in result
+    assert end + " ended unexpectedly" in result["endpoint_warning"]
+    assert hub.said.count(result["endpoint_warning"]) == 1
+    assert snapshot(hub.src) == snapshot(hub.dst) and hub.clean()

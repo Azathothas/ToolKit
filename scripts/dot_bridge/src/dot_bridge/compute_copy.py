@@ -347,6 +347,11 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
         raise TransferError(str(exc), [75], moved=bool(seen.get("sent")), worked=True) from exc
 
 
+def refused_copy(code):
+    """Signals, a broken stream and a lost SSH session cannot revoke a publication receipt."""
+    return code > 0 and code not in (75, 255)
+
+
 def exchange(ends, commands, forward, grant, streams, show, stop, seen):
     way = way_of(grant)
     remote = [i for i, e in enumerate(ends) if e.kind != "local"]
@@ -454,7 +459,7 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             print(file=sys.stderr)
         if (
             failure is not None
-            or processes[1].wait()
+            or refused_copy(processes[1].wait())
             or last is None
             or last.pop("published", False) is not True
             or last["bytes"] != last["total"]
@@ -478,9 +483,14 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             )
         monitor.join()
         # The receiver published only what the source had confirmed. A connection that broke after that changes nothing.
-        if processes[0].returncode not in (0, 75):
+        if refused_copy(processes[0].returncode) or any(refused_copy(word["exit"]) for word in refused):
             raise OSError(
                 "Receiver confirmed publication, but the source failed. Check the source diagnostic and verify the destination."
+            )
+        if processes[0].returncode or processes[1].returncode:
+            end = "source" if processes[0].returncode else "receiver"
+            last["endpoint_warning"] = (
+                f"The {end} ended unexpectedly. The receiver confirmed publication. No repeat is needed."
             )
         if source_path := ready[0].get("manifest", {}).get("source_path"):
             last["source_path"] = printable(said(source_path))
@@ -705,6 +715,8 @@ def attempts(way, ends, argv, forward, streams, show, say, stop):
         try:
             with opening[way]() as grant:
                 result = transfer(ends, commands, forward, grant, streams, show, stop=stop)
+                if warning := result.get("endpoint_warning"):
+                    say(warning)
                 if interruptions:
                     result["interruptions"] = interruptions
                 return result, 0

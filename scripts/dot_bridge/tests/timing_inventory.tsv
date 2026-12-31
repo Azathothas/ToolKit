@@ -1734,6 +1734,7 @@ test_relay_copy.py	607	test_no_slow_connection_is_left_alone_with_a_large_order.
 test_relay_copy.py	782	test_relay_child_that_ignores_termination_is_reaped	CLOSE_S	0.1
 test_relay_copy.py	785	test_relay_child_that_ignores_termination_is_reaped	embedded time.sleep	2.0
 test_relay_copy.py	833	test_a_stalled_receiver_reconnects_without_publishing_partial_bytes	embedded time.sleep	2.0
+test_relay_copy.py	912	test_keeper_killed_after_publication_does_not_repeat_copy	embedded time.sleep	0.01
 test_remote_ssh.py	141	test_invalid_machine	connect_timeout	0.0
 test_remote_ssh.py	155	test_transfer_repeats_only_the_first_connection	shell sleep	5.0
 test_remote_ssh.py	155	test_transfer_repeats_only_the_first_connection	shell sleep	0.0
