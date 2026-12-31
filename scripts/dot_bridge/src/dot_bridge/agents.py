@@ -3200,8 +3200,8 @@ class AgentTeam:
                         acquiring.append(
                             (row.get("turn_started_s", 0), row["id"], row["helpers"].index(member), included)
                         )
-                    else:
-                        occupied += stage == "fork"
+                    elif stage == "fork":
+                        occupied += 1
                         running += included
         free = max(0, limit - occupied)
         for rank, (_, _, _, included) in enumerate(sorted(acquiring)):

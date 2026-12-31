@@ -131,3 +131,19 @@ def test_forced_limit_does_not_suggest_another_force(dispatcher):
     page = tool(d, "result", name="job")["structuredContent"]
     assert page["error_code"] == dot_limits.WORKER and page["retry_after"]
     assert "Force one try" not in page["error"]
+
+
+def test_fork_capacity_excludes_workers_past_fork(dispatcher, monkeypatch):
+    d, _ = dispatcher
+    states = {"a": "run", "b": "verify", "c": "start", "d": "fork", "e": "acquire", "f": "queue"}
+    row = dict(
+        id="batch",
+        backend="dots",
+        owner=d.team.session,
+        status="running",
+        helpers=list(states),
+        inflight={"1": list(states)},
+        helper_progress={h: {"stage": s} for h, s in states.items()},
+    )
+    monkeypatch.setattr(d.team, "_fork_limit", lambda: 2)
+    assert d.team._fork_capacity([row], {"batch": list(states)}) == {"limit": 2, "running_now": 2, "queued": 1}
