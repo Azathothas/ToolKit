@@ -185,10 +185,12 @@ def test_limit_evidence(tmp_path):
 
 def test_supervisor_crash_loop_and_drain(tmp_path, monkeypatch):
     from dot_bridge import gateway
+    from dot_bridge.windows_console import BACKGROUND
 
     calls = []
 
-    def spawn(cmd, stdin):
+    def spawn(cmd, stdin, **options):
+        assert options == BACKGROUND
         calls.append(cmd)
         return subprocess_stub
 

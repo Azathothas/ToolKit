@@ -40,6 +40,7 @@ class WorkspaceExecTests(TestCase):
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            **workspace_exec.BACKGROUND,
         )
         self.assertEqual(result, {"exit_code": 0, "output": "ok"})
 
