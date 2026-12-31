@@ -1070,6 +1070,7 @@ def retire(root, bins, *, uninstall=False):
         plan = json.loads((stage / "plan.json").read_bytes())
         generation(root, plan["new"])
         aside = aside_dir(bins, plan["new"])
+        resolve_preparation(root, bins, stage, plan["new"])
         obsolete = plan["old"] if (stage / "committed").exists() else plan["new"]
         if current(root)[0] == obsolete:
             raise ValueError("Refusing to retire the current installation.")
