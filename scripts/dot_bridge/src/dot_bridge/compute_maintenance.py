@@ -267,12 +267,23 @@ def spawn(home):
 def start_installed(home):
     """The timer of the installation that a new command would run now."""
     from .install_mcp import launcher_command
+    from .distribution import running_build
+    from .release_layout import install_root
 
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    quiet["env"] = dict(os.environ, _BRIDGE_TIMER_FROM=running_build())
+    command = launcher_command()
     if os.name == "nt":
         quiet["creationflags"] = NO_WINDOW
+        # A held public executable can still start the old interpreter. The private
+        # command also runs forward(), so a pinned release keeps its selection.
+        with suppress(OSError, ValueError, KeyError):
+            root = install_root()
+            private = root / "Scripts/dot_bridge.exe"
+            if root != Path(sys.prefix) and private.is_file():
+                command = str(private)
     try:
-        subprocess.run([launcher_command(), "_lease-timer", str(home.resolve())], timeout=SUCCESSOR_S, **quiet)
+        subprocess.run([command, "_lease-timer", str(home.resolve())], timeout=SUCCESSOR_S, **quiet)
     except (OSError, subprocess.SubprocessError):
         pass  # The caller looks whether it runs.
 
@@ -700,8 +711,20 @@ class Program:
         from . import distribution
 
         self.own = self.seen = distribution.program_files()
-        distribution.running_build()
+        build = distribution.running_build()
+        self.returned = bool(build) and os.environ.pop("_BRIDGE_TIMER_FROM", None) == build
         self.again = 0
+        if self.returned:
+            self.selection = self.target()
+
+    @staticmethod
+    def target():
+        from .release_layout import install_root, selected, VERSIONS
+
+        with suppress(OSError, ValueError, KeyError):
+            root = install_root()
+            return root, selected(root / VERSIONS)
+        return None
 
     def replaced(self):
         """Two equal looks, because an update writes its files one after the other."""
@@ -712,7 +735,14 @@ class Program:
         except OSError:
             now = None
         settled, self.seen = now is not None and now == self.seen, now
-        return settled and time.monotonic() >= self.again and (now != self.own or not distribution.is_selected())
+        return (
+            settled
+            and time.monotonic() >= self.again
+            and (
+                now != self.own
+                or ((not self.returned or self.target() != self.selection) and not distribution.is_selected())
+            )
+        )
 
 
 def hand_over(home, lock, visits):

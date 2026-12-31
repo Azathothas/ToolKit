@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: 0BSD
+"""The program reached through a Windows public launcher held across an update."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import history
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_lifecycle import spec
+from test_compute_routes import admitted_row
+from test_pending_publication import pending  # noqa: F401
+
+from dot_bridge import __main__ as entry
+from dot_bridge import compute_admission as admission
+from dot_bridge import compute_maintenance as timer
+from dot_bridge import distribution, release_layout
+from dot_bridge import upgrade_install as installer
+
+
+@pytest.fixture
+def windows(pending, monkeypatch):  # noqa: F811
+    distribution.running_build.cache_clear()
+    root, bins, _, stage, held, install = pending
+    name = json.loads((stage / "plan.json").read_bytes())["new"]
+    base = installer.generation(root, name) / "tools/dot-bridge"
+    nt = SimpleNamespace(**(vars(os) | {"name": "nt"}))
+    for module in (distribution, release_layout, timer):
+        monkeypatch.setattr(module, "os", nt)
+    monkeypatch.setattr(sys, "prefix", str(base))
+    monkeypatch.setattr(distribution.sysconfig, "get_path", lambda key: str(Path(sys.prefix) / "Scripts"))
+    yield SimpleNamespace(root=root, bins=bins, stage=stage, base=base, held=held, install=install)
+    distribution.running_build.cache_clear()
+
+
+def test_old_program_and_guard(windows, tmp_path, monkeypatch):
+    import dot_bridge
+
+    w = windows
+    modules = {}
+    names = ("compute_maintenance", "distribution", "release_layout", "upgrade_install")
+    folder = history.unpack(
+        tmp_path / "old", "dot-bridge-v0.2.4", "src/dot_bridge/guest_kit", *(f"src/dot_bridge/{n}.py" for n in names)
+    )
+    with monkeypatch.context() as patch:
+        for name in names:
+            path = folder / f"src/dot_bridge/{name}.py"
+            module = modules[name] = type(sys)("dot_bridge." + name)
+            module.__file__, module.__package__ = str(path), "dot_bridge"
+            exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
+            module.os = distribution.os
+            patch.setattr(dot_bridge, name, module)
+            patch.setitem(sys.modules, module.__name__, module)
+        old = modules["upgrade_install"]
+        old.install_lock = installer.install_lock
+        old.publish = installer.publish
+        old.holders = installer.holders
+        old.start_publication_retry = installer.start_publication_retry
+        patch.setattr(sys, "argv", [str(w.bins / "dot_bridge.exe"), "_lease-timer", str(tmp_path)])
+        patch.setattr(entry, "run", entry.run)
+        patch.setattr(entry, "cg_profile", entry.cg_profile)
+        old.publication_guard(w.root, w.bins)
+        commands = []
+        patch.setattr(subprocess, "call", commands.append)
+        for _ in range(2):
+            entry.run()
+            assert commands[-1] == [w.base / "Scripts/dot_bridge.exe", *sys.argv[1:]]
+            assert modules["compute_maintenance"].Program().replaced()
+    assert not timer.Program().replaced()
+    marker = w.stage / "publishing"
+    marker.unlink()
+    assert release_layout.newest_build(w.root) == installer.current(w.root)[1]
+    marker.touch()
+    (w.stage / "pending.json").unlink()
+    assert release_layout.newest_build(w.root) == w.base
+    with pytest.raises(installer.PublicationDeferred):
+        installer.replace(w.root, w.bins, lambda p, b: w.install(p, b, "new"), lambda *a: None, finish=True)
+    target = release_layout.newest_build(w.base)
+    assert target != w.base
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: calls.append(command))
+    timer.start_installed(tmp_path)
+    assert Path(calls[0][0]) == target / "Scripts/dot_bridge.exe"
+    monkeypatch.setattr(sys, "prefix", str(target))
+    program = timer.Program()
+    assert not any(program.replaced() for _ in range(5))
+    w.held.clear()
+    installer.resume_publication(w.root, w.bins, json.loads((w.stage / "plan.json").read_bytes())["new"])
+    assert not program.replaced() and program.replaced()
+    assert not timer.Program().replaced()
+
+
+def test_same_successor_waits_for_a_change(windows, tmp_path, monkeypatch):
+    # The guarded command reaches this copy despite a launcher that no longer matches its saved hard link.
+    public = windows.bins / "dot_bridge.exe"
+    public.unlink()
+    public.write_bytes(b"another launcher")
+    assert timer.Program().replaced()
+    options = {}
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: options.update(kw))
+    timer.start_installed(tmp_path)
+    for key, value in options.get("env", {}).items():
+        if os.environ.get(key) != value:
+            monkeypatch.setenv(key, value)
+    successor = timer.Program()
+    assert not any(successor.replaced() for _ in range(10))
+    public.write_bytes(b"changed")
+    assert not successor.replaced() and successor.replaced()
+
+
+def test_pending_admission_and_renewal(windows, lease, monkeypatch):  # noqa: F811
+    import time
+
+    now = int(time.time())
+    grant = [now + 9000]
+    row = admitted_row(lease, clock=now, admission="certifying", timer={}, checkpoint_required=True, ttl_seconds=30000)
+    admission.issue(row["compute"], "certify")
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "live_proof", lambda *a: ({"boot_id": "boot-1"}, grant[0]))
+
+    def service(method, *a, **kw):
+        if method.endswith("/ResumeManagedEnvironment"):
+            grant[0] += 9000
+        return spec(row, grant[0])
+
+    lease.m.asb.unary.side_effect = service
+    monkeypatch.setattr("dot_bridge.compute_checkpoint.copy_outputs", lambda *a: {"verified_at": time.time()})
+    program = timer.Program()
+    visits = timer.Visits(lambda: lease.m)
+    for offset in (1, 8500):
+        monkeypatch.setattr(time, "time", lambda: now + offset)
+        assert not program.replaced()
+        assert visits.look()
+        visits.threads[HANDLE].join(10)
+        assert not visits.active()
+        current = lease.m.record(HANDLE)
+        member = current["compute"]
+        assert member["timer"].get("last_tick") == now + offset, member["timer"]
+        if offset == 1:
+            assert admission.commit(lease.m, HANDLE, current)["compute"]["admission"] == "admitted"
+        else:
+            assert member["grant"] == now + 18000
