@@ -834,13 +834,41 @@ def test_refusal_of_an_open_call_keeps_its_own_error(h, error, status):
     assert [text for _, _, text in h.asb.responses] == ["parallel 1"] and threads(h.asb) == {old}
 
 
+def silence_after_output(monkeypatch, feed, thread, *, after_replay, last_event):
+    """Act on the replay boundary. Spend the silence budget after the stream consumes the selected event."""
+    monkeypatch.setattr(provider_bridge, "ATTACH_WAIT_S", 0)
+    events = provider_bridge.Exchange._events
+    clock = Mock(wraps=time)
+    monkeypatch.setattr(provider_bridge, "time", clock)
+    expired = False
+    observed = []
+
+    def read(exchange, timeout):
+        nonlocal expired
+        if expired:
+            # Only a turn that survived the silence can read this completion.
+            feed.put(done(thread, "turn-1"))
+        for event in events(exchange, timeout):
+            yield event
+            kind = event.kind if event.type == "signal" else event.type
+            observed.append(kind)
+            if kind == provider_bridge.REPLAY_END and after_replay:
+                after_replay()
+            if kind == last_event:
+                clock.monotonic.side_effect = lambda: time.monotonic() + replay.MAX_OUTAGE_S + 1
+                expired = True
+                return
+
+    monkeypatch.setattr(provider_bridge.Exchange, "_events", read)
+    return observed
+
+
 def test_repeated_reasoning_does_not_prove_that_the_turn_goes_on(h, monkeypatch):
     """The first Attach ends. The next one repeats the reasoning of a dead turn."""
     headers = IDENTITY["header"]
     body, old = pause(h, headers)
     h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
     on_thread(h.asb, "respond_server_request", old, not_found)
-    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1.5)
     reasoning = notif("itemReasoningSummaryTextDelta", threadId=old, turnId="turn-1", delta="thinking")
     attach, seen = h.asb.attach, []
 
@@ -852,17 +880,12 @@ def test_repeated_reasoning_does_not_prove_that_the_turn_goes_on(h, monkeypatch)
         yield from attach(t, **kwargs)
 
     h.asb.attach = repeat
-    timers = [
-        threading.Timer(provider_bridge.ATTACH_WAIT_S + 0.7, lambda: h.asb.feed(old).put(None)),
-        threading.Timer(provider_bridge.ATTACH_WAIT_S + 6, lambda: h.asb.feed(old).put(done(old, "turn-1"))),
-    ]
-    for timer in timers:
-        timer.start()
-    try:
-        status, events = post_within(h, body, headers)
-    finally:
-        for timer in timers:
-            timer.cancel()
+    feed = h.asb.feed(old)
+    observed = silence_after_output(
+        monkeypatch, feed, old, after_replay=lambda: feed.put(None), last_event="reasoning_delta"
+    )
+    status, events = post_within(h, body, headers)
+    assert observed.index(provider_bridge.REPLAY_END) < observed.index("reasoning_delta")
     assert status == 200 and len(seen) > 1
     assert events[-1]["type"] == "response.failed" and "turn-1" in h.asb.interrupts
 
@@ -874,12 +897,8 @@ def test_only_new_output_proves_that_the_turn_goes_on(h, monkeypatch, shown):
     body, old = pause(h, headers)
     h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
     on_thread(h.asb, "respond_server_request", old, not_found)
-    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1.5)
     text = notif("itemAgentMessageDelta", threadId=old, turnId="turn-1", delta="working")
-    timers = [threading.Timer(provider_bridge.ATTACH_WAIT_S + 4, lambda: h.asb.feed(old).put(done(old, "turn-1")))]
-    if shown == "after":
-        timers.append(threading.Timer(provider_bridge.ATTACH_WAIT_S + 1, lambda: h.asb.feed(old).put(text)))
-    else:
+    if shown == "before":
         attach = h.asb.attach
 
         def repeat(t, **kwargs):
@@ -888,13 +907,29 @@ def test_only_new_output_proves_that_the_turn_goes_on(h, monkeypatch, shown):
             yield from attach(t, **kwargs)
 
         h.asb.attach = repeat
-    for timer in timers:
-        timer.start()
-    try:
-        status, events = post_within(h, body, headers)
-    finally:
-        for timer in timers:
-            timer.cancel()
+        # The reader can queue the replay before its pump has converted the text.
+        queued = threading.Event()
+        emit = worker_plane.AsbTurnDriver._emit
+
+        def emit_in_order(driver, event):
+            if event.kind == provider_bridge.REPLAY_END:
+                assert queued.wait(10), "The replay never supplied the text."
+            emit(driver, event)
+            if event.type == "text_delta":
+                queued.set()
+
+        monkeypatch.setattr(worker_plane.AsbTurnDriver, "_emit", emit_in_order)
+    feed = h.asb.feed(old)
+    replay_end = provider_bridge.REPLAY_END
+    observed = silence_after_output(
+        monkeypatch,
+        feed,
+        old,
+        after_replay=(lambda: feed.put(text)) if shown == "after" else None,
+        last_event="text_delta" if shown == "after" else replay_end,
+    )
+    status, events = post_within(h, body, headers)
+    assert (observed.index("text_delta") < observed.index(replay_end)) == (shown == "before")
     assert status == 200
     if shown == "after":
         assert events[-1]["response"]["output_text"] == "working" and not h.asb.interrupts
