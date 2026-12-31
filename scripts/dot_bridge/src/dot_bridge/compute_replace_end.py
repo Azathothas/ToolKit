@@ -481,11 +481,11 @@ def before_discard(manager, worker, row, item):
         work.workspace_idle(manager, note, sessions=True)
         _, only, _, seen = last_look(manager, worker, ending=False, after_handover=True)
         if only:
-            paths = ["/workspace/" + path for path in seen["changed"]]
+            paths = ["/workspace/" + path for path in seen["changed_paths"]]
             raise BridgeError(
                 "The previous machine holds unverified work. Check compute list.",
                 code="saved_source_changed",
-                details={"changed_paths": paths, "changed_more": seen["changed_more"]},
+                details={"changed_paths": paths, "changed_more": 0},
             )
         work.workspace_idle(manager, note, sessions=True)
         return

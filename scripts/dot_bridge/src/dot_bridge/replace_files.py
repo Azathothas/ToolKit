@@ -384,9 +384,7 @@ def retirement_changes(root, manifest, expected, notice):
         ".git" in name.split("/") or (name.split("/", 1)[0] + "/HEAD") in after for name in sources
     ):
         sources = sorted({name.split("/", 1)[0] for name in sources})
-    return dict(
-        changed=changed[:3], more=max(0, len(changed) - 3), sources=sources[:3], copied=sorted(files.keys() - tops)
-    )
+    return dict(changed=changed, sources=sources, copied=sorted(files.keys() - tops))
 
 
 class ExtentReader:

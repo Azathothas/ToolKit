@@ -163,7 +163,10 @@ def test_with_yes_it_ends_nothing_that_exists_only_there(swapped, outside, files
     assert len(machine["copy_commands"]) == len(copies) and all(
         part.replace('"', "") in text.replace('"', "") for part in copies
     )
-    assert machine["end_command"].endswith("down dev-old --yes") and machine["end_command"] in text
+    if not swapped.seen["complete"]:
+        assert machine["end_command"] is None and "down dev-old --yes" not in text
+    else:
+        assert machine["end_command"].endswith("down dev-old --yes") and machine["end_command"] in text
     assert text.count("Only on dev-old") <= 1 and "raw" not in machine["left_behind"]
     json.dumps(report)
 
@@ -928,3 +931,26 @@ def test_silent_old_disk_keeps_its_receipt_and_both_leases(swapped, disks, monke
     assert "does not answer" in str(error.value) and "nothing was ended" in str(error.value)
     assert json.dumps(swapped.rows, sort_keys=True) == before
     assert (old / "project/.git/index").read_bytes() == (new / "project/.git/index").read_bytes()
+
+
+@pytest.mark.parametrize("count", [1, 3, 4, 40])
+@pytest.mark.parametrize("manifest", [True, False])
+def test_all_changed_entries_have_copy_commands(swapped, disks, count, manifest):
+    import shlex
+
+    if not manifest:
+        swapped.rows[OLD]["compute"]["replacement_old"].pop("handover_manifest")
+    names = [f"-edit {i} 'quoted'" for i in range(count)]
+    for name in names:
+        (disks[0][OLD] / name).write_bytes(b"work")
+    report, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    result = report["machines"][0]
+    assert code and len(result["copy_commands"]) == count
+    assert result["left_behind"]["changed_paths"] == sorted(names)
+    for name, cmd in zip(sorted(names), result["copy_commands"], strict=True):
+        assert cmd in swap.display(report)
+        if os.name != "nt":
+            assert shlex.split(cmd)[-2:] == [
+                f"dev-old.dbr:/workspace/{name}",
+                f"dev.dbr:/workspace/{name}-from-dev-old",
+            ]

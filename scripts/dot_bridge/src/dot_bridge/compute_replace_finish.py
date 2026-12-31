@@ -62,18 +62,14 @@ def checked_changes(delta, worker):
 
     if not (
         isinstance(delta, dict)
+        and delta.keys() == {"changed", "copied", "sources"}
         and all(path_list(key) for key in ("changed", "copied", "sources"))
-        and len(delta["changed"]) <= 3
-        and len(delta["sources"]) <= 3
-        and type(delta.get("more")) is int
-        and delta["more"] >= 0
-        and (delta["more"] == 0 or len(delta["changed"]) == 3)
     ):
         raise BridgeError(
             f"The previous workspace check was incomplete. Inspect it with dot_bridge compute status {worker}.",
             code="replacement_unverified",
         )
-    return delta["changed"], delta["copied"], delta["sources"], delta["more"]
+    return delta["changed"], delta["copied"], delta["sources"]
 
 
 def workspace_changes(manager, note, worker, verified, after_handover):
@@ -92,11 +88,9 @@ def workspace_changes(manager, note, worker, verified, after_handover):
         files = work.inventory(manager, note, worker)
     changed = {name for name, digest in files.items() if not verified or note["files"].get(name) != digest}
     same = [name for name in files if name not in changed]
-    sources = sorted(changed)[:3]
+    sources = sorted(changed)
     changed = sorted(changed | missing)
-    if after_handover:
-        return changed[:3], same, sources, max(0, len(changed) - 3)
-    return changed, same, sources, 0
+    return changed, same, sources
 
 
 def last_look(manager, worker, *, limit=60, ending=True, locations=False, after_handover=False):
@@ -110,7 +104,12 @@ def last_look(manager, worker, *, limit=60, ending=True, locations=False, after_
     verified = left.has_copy(manager, note, limit=limit)
     received = note.get("received_outside", ()) if after_handover else ()
     seen = left.look(manager, worker, new if verified else None, limit=limit, received=received)
-    changed, same, sources, changed_more = workspace_changes(manager, note, worker, verified, after_handover)
+    changed, same, sources = workspace_changes(manager, note, worker, verified, after_handover)
+    all_changes = changed
+    changed_more = 0
+    if after_handover:
+        changed = all_changes[:3]
+        changed_more = len(all_changes) - len(changed)
     # A plain down still warns when the current winner no longer holds the old version.
     lost = left.missing(manager, note, same) if same and not after_handover else []
     found = dict(
@@ -122,6 +121,7 @@ def last_look(manager, worker, *, limit=60, ending=True, locations=False, after_
         raw=dict(seen, sources=sources, verified_winner=new if verified else None),
     )
     if after_handover:
+        found["changed_paths"] = all_changes
         found["changed_more"] = changed_more
     from . import compute_unsaved
 
@@ -139,6 +139,9 @@ def last_look(manager, worker, *, limit=60, ending=True, locations=False, after_
             more = f" and {remaining} more" if remaining else ""
             location = "on" if found.get("verified_copies") else "only on"
             lines.append(f"{words} {location} {name}: {', '.join(map(printable, entries[:8]))}{more}")
+    if changed_more:
+        tops = sorted({entry.split("/", 1)[0] for entry in all_changes})
+        lines.append("Affected entries in /workspace: " + ", ".join(map(printable, tops)))
     changed += lost
     lines += compute_unsaved.copy_history(found)
     lines += finished_jobs(manager, worker, name)
@@ -334,8 +337,8 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         after = f"To end it, repeat with --yes. {name} stays."
         if only:
             after = (
-                f"With --yes it ends nothing, but prints the commands that copy these. Copy what you need, then end it "
-                f"with: dot_bridge compute down {kept} --yes. A repeat of --end-old after a copy ends nothing either."
+                "With --yes it ends nothing, but prints the available copy commands. "
+                "A repeat of --end-old after a copy ends nothing either."
             )
         text = " ".join([buys, *lines, *([after] if only or not dry_run else [])])
         reason = None if dry_run else "confirmation_required"
@@ -359,11 +362,15 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
                 if copies:
                     lines += [f"To bring it to {name} (choose an unused destination):", *copies]
                 # The copies lie under other names, so this option would refuse again.
-                lines += [
-                    f"{name} and {kept} both live and cost. "
-                    f"{'Copy what you need, then end' if copies else 'Save what you need, then end'} {kept} with:",
-                    down,
-                ]
+                if not seen["complete"] or seen["raw"]["more"] or (seen["raw"]["sources"] and not copies):
+                    down = None
+                    lines.append(f"Both machines still cost. Inspect {kept} with dot_bridge compute ssh {kept}.")
+                else:
+                    lines += [
+                        f"{name} and {kept} both live and cost. "
+                        f"{'Copy what you need, then end' if copies else 'Save what you need, then end'} {kept} with:",
+                        down,
+                    ]
                 why = "unsaved_unknown" if not seen["complete"] and not anything(seen) else "unsaved_work"
                 text = "\n  ".join([first, *lines])
                 more = dict(copy_commands=copies, end_command=down)
