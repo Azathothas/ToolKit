@@ -300,23 +300,23 @@ def test_timer_refreshes_a_routers_optional_default_route(monkeypatch):
     guest.record_network(member, dict(receipt, route_status={"networks": [network]}))
     member["tls"] = {"state": "whole", "at": 1}
     network["fallback_in_use"] = True
-    manager.service.read_file.return_value = json.dumps(dict(router, networks=[network])).encode()
+    manager.service.execute.return_value = {"exit_code": 0, "stdout": json.dumps({"networks": [network]})}
     guest.refresh_route(manager, HANDLE, row)
     assert compute_tls.report(member)["way"] == "out" and "tls" not in member
     since = member["guest_route"]["since"]
     guest.refresh_route(manager, HANDLE, row)
     assert member["guest_route"]["since"] == since
     network["fallback_in_use"] = False
-    manager.service.read_file.return_value = json.dumps(dict(router, networks=[network])).encode()
+    manager.service.execute.return_value = {"exit_code": 0, "stdout": json.dumps({"networks": [network]})}
     guest.refresh_route(manager, HANDLE, row)
     assert not compute_tls.report(member)["fallback"]
-    manager.service.read_file.side_effect = TimeoutError()
+    manager.service.execute.side_effect = TimeoutError()
     guest.refresh_route(manager, HANDLE, row)
     assert member["guest_route"]["way"] == "warp"
     guest.record_network(member, dict(receipt, route_status={"networks": [{"name": "warp"}]}))
-    manager.service.read_file.reset_mock()
+    manager.service.execute.reset_mock()
     guest.refresh_route(manager, HANDLE, row)
-    manager.service.read_file.assert_not_called()
+    manager.service.execute.assert_not_called()
 
 
 def test_checkpoint_start_records_the_selected_fallback(monkeypatch):

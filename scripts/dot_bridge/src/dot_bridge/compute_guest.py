@@ -464,9 +464,49 @@ def lease_proxy_ca(manager, worker, row, published):
     return published
 
 
-VERIFY = """
-import hashlib,json,os,stat,sys
+READ_ROUTER = """
+import json,os,stat,sys
 from pathlib import Path
+
+def read_object(path):
+    try:
+        if path != path.resolve(strict=True):
+            return {}
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return {}
+            body=stream.read(65537)
+        if len(body)<=65536:
+            value=json.loads(body)
+            if isinstance(value,dict):
+                return value
+    except (OSError,ValueError,RuntimeError):
+        pass
+    return {}
+
+def router_status(root,digest,birth):
+    ready=read_object(root/"vm/run/podnet-ready.json")
+    if not digest or ready.get("exe_sha256")!=digest or str(ready.get("start_ticks"))!=birth:
+        return {}
+    networks=ready.get("networks")
+    if not isinstance(networks,list):
+        return {}
+    return {"networks":[
+        {k:n[k] for k in ("name","fallback","fallback_in_use") if k in n}
+        for n in networks if isinstance(n,dict) and n.get("name") in ("warp","out")
+    ]}
+"""
+ROUTER_ONLY = (
+    READ_ROUTER
+    + """
+print(json.dumps(router_status(Path("/workspace")/sys.argv[1],sys.argv[2],sys.argv[3])))
+"""
+)
+VERIFY = (
+    READ_ROUTER
+    + """
+import hashlib
 root = Path("/workspace") / sys.argv[1] / "kit"
 def refuse(why):
     print(why,file=sys.stderr); sys.exit(76)
@@ -508,20 +548,13 @@ if asked.get("route_report"):
         main(receipt=True)
     data=json.loads(output.getvalue())
     if asked.get("read_wish") and "host_key" in data and "wish" not in data:
-        with contextlib.suppress(OSError,ValueError):
-            data["wish"]=json.loads((root.parent/"settings.json").read_bytes()).get("via","out")
+        settings=read_object(root.parent/"settings.json")
+        if settings:
+            data["wish"]=settings.get("via","out")
     if data.get("podnet_sha256"):
-        # podnet replaces this file when its networks change. Match the verified router's executable and birth.
-        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError):
-            path=root.parent/"vm/run/podnet-ready.json"
-            with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as stream:
-                if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    ready=json.loads(stream.read(65537))
-                    if ready.get("exe_sha256")==data["podnet_sha256"] and str(ready.get("start_ticks"))==data.get("birth"):
-                        data["route_status"]={"networks":[
-                            {k:n[k] for k in ("name","fallback","fallback_in_use") if k in n}
-                            for n in ready.get("networks",[]) if n.get("name") in ("warp","out")
-                        ]}
+        status=router_status(root.parent,data["podnet_sha256"],data.get("birth"))
+        if status:
+            data["route_status"]=status
     print(json.dumps(data))
 else:
     main(receipt=True)
@@ -532,6 +565,7 @@ try:
     print(json.dumps({"kernel":next(r[1] for r in rows if r[:1]==["file=linux"]) if engine=="inproc" else engine}))
 except (OSError,StopIteration,IndexError): pass
 """
+)
 # These show old private memory in place of a mapped file when a program comes near the limit of memory areas.
 OLD_KERNELS = frozenset(
     {
@@ -710,10 +744,11 @@ def refresh_route(manager, worker, row):
     if not watched or member.get("guest_stopped"):
         return
     try:
-        path = f"/workspace/{worker}/vm/run/podnet-ready.json"
-        status = json.loads(manager.service.read_file(row["environment_id"], path, timeout=1))
-        if status.get("exe_sha256") != watched["digest"] or str(status.get("start_ticks")) != watched["birth"]:
+        argv = ["python3", "-IB", "-c", ROUTER_ONLY, worker, watched["digest"], watched["birth"]]
+        reply = host_command(manager, row, argv, timeout_ms=1000, output_bytes_cap=2048)
+        if reply.get("exit_code") != 0:
             return
+        status = json.loads(reply["stdout"])
         selected = watched["route"]
         if not any(n.get("name") == selected for n in status["networks"]):
             return

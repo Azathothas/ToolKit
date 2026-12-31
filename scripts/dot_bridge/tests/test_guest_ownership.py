@@ -857,7 +857,7 @@ def test_legacy_route_receipt_reads_disk_policy_without_restart(tmp_path, saved,
     root = tmp_path / HANDLE
     kit = root / "kit"
     kit.mkdir(parents=True)
-    (root / "settings.json").write_text(json.dumps(saved))
+    (root / "settings.json").write_text(json.dumps({"net": "podnet", **saved}))
     program = (
         "import json,sys\ndef main(receipt):\n"
         "    assert receipt and sys.argv[1:] == ['up', '--lease', " + repr(HANDLE) + "]\n"
@@ -932,3 +932,36 @@ def test_verified_receipt_reads_only_the_active_network(tmp_path, active, expect
     ready.unlink()
     os.mkfifo(ready)
     assert observe() == active
+
+
+@posix
+def test_timer_route_read_is_bounded_on_the_machine(tmp_path, monkeypatch):
+    root = tmp_path / HANDLE / "vm/run"
+    root.mkdir(parents=True)
+    ready = root / "podnet-ready.json"
+    state = {
+        "exe_sha256": "b" * 64,
+        "start_ticks": 42,
+        "networks": [{"name": "warp", "fallback": "out", "fallback_in_use": True}],
+    }
+    ready.write_text(json.dumps({**state, "padding": "x" * 70000}))
+    manager = Mock()
+
+    def execute(env, argv, **kw):
+        argv[3] = argv[3].replace('Path("/workspace")', f"Path({str(tmp_path)!r})")
+        done = subprocess.run([sys.executable, *argv[1:]], capture_output=True, text=True, timeout=3)
+        assert len(done.stdout) < 500
+        return {"exit_code": done.returncode, "stdout": done.stdout}
+
+    manager.service.execute.side_effect = execute
+    manager.service.read_file.side_effect = lambda *a, **kw: ready.read_bytes()
+    member = {
+        "guest_optional_route": {"route": "warp", "birth": "42", "digest": state["exe_sha256"]},
+        "guest_route": {"way": "warp", "since": 1},
+    }
+    row = {"compute": member, "environment_id": "test"}
+    guest.refresh_route(manager, HANDLE, row)
+    assert member["guest_route"]["way"] == "warp"
+    ready.write_text(json.dumps(state))
+    guest.refresh_route(manager, HANDLE, row)
+    assert member["guest_route"]["way"] == "out"
