@@ -14,6 +14,10 @@ from dot_bridge.result_recovery import recover_result
 
 
 def test_o01_parent_change_at_publication_preserves_replacement(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from dot_bridge import result_files
+
     root = tmp_path / "work"
     parent = root / "out"
     parent.mkdir(parents=True)
@@ -26,6 +30,10 @@ def test_o01_parent_change_at_publication_preserves_replacement(tmp_path, monkey
     class AtClose:
         def __init__(self, fd, *args, **kwargs):
             self.stream = real_fdopen(fd, *args, **kwargs)
+            # An unrelated close while the temporary file exists must not run the swap.
+            if kwargs.get("closefd") is False:
+                with os.fdopen(os.dup(fd), "wb"):
+                    pass
 
         def __enter__(self):
             return self.stream
@@ -42,7 +50,9 @@ def test_o01_parent_change_at_publication_preserves_replacement(tmp_path, monkey
             for temp in (tmp_path / "moved").glob(".dot-bridge-*"):
                 (parent / temp.name).write_bytes(b"unrelated")
 
-    monkeypatch.setattr(os, "fdopen", AtClose)
+    local_os = SimpleNamespace(**vars(os))
+    local_os.fdopen = AtClose
+    monkeypatch.setattr(result_files, "os", local_os)
     try:
         ResultWriter(root).write("out/dest", b"result", overwrite=True)
     except ResultFileError:
