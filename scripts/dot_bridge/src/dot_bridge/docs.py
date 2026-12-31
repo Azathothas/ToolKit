@@ -519,6 +519,7 @@ def cli_text(spec, owner=None):
         if key == "doctor":
             out.append(
                 "Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. "
+                "It also lists gateways on other versions with their port, process number and graceful restart command. "
                 "Check `serve_gateways` for running listeners whose saved arguments would fail on restart. "
                 "Use the reported replacement arguments when restarting that listener."
             )
@@ -550,8 +551,9 @@ def cli_text(spec, owner=None):
         if key == "update":
             out.append(
                 "Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. "
+                "Read `older_gateways` in JSON for listeners still running another release. Each entry includes a graceful restart command. "
                 "Setup, update and uninstall edit their own entries. A settings link must point to a regular file. "
-                "That file must be owned by you. \n\nA permissions change can happen during the edit. "
+                "That file must be owned by you.\n\nA permissions change can happen during the edit. "
                 "Then review the file and retry. "
                 "A TOML section can need reformatting. "
                 "Then check the warning for the backup path.\n\n"

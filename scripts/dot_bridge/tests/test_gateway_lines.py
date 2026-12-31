@@ -134,3 +134,42 @@ def test_the_update_report_and_doctor_name_it(monkeypatch, tmp_path, capsys):
     except BridgeError as exc:
         pytest.fail(str(exc))
     assert "error" not in preview and preview["serve_gateways"]["gateways"][0]["port"] == 18990
+
+
+def test_doctor_reports_old_versions_for_this_home_only(tmp_path, monkeypatch, capsys):
+    import socket
+    from filelock import FileLock
+    from dot_bridge import cli
+
+    home = tmp_path / "home/user"
+    root = home / ".dot_bridge"
+    root.mkdir(parents=True)
+    calls = []
+    monkeypatch.setattr(gateway_lines, "processes", lambda: calls.append(1) or iter(()))
+    with socket.socket() as server, FileLock(root / "gateway.owner"):
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        (root / f"serve-{port}.json").write_text(json.dumps(dict(pid=os.getpid(), version="0.2.2")))
+        (root / "managed.json").write_text(
+            json.dumps(dict(pid=os.getpid(), port=18920, mode="worker", instance="a" * 32, code_version="0.2.3+live"))
+        )
+        cli.main(["--codex-home", str(home), "doctor", "--local-only", "--json"])
+        report = json.loads(capsys.readouterr().out)
+        for n, ver in [(port, "0.2.2"), (18920, "0.2.3")]:
+            assert any(
+                str(n) in line
+                and ver in line
+                and str(os.getpid()) in line
+                and "--graceful" in line
+                and "--port" in line
+                for line in report["advisories"]
+                if line
+            )
+        assert calls == [1]
+    assert gateway_lines.check([home]) == []
+
+
+def test_same_release_with_build_digest_needs_no_release_restart():
+    row = dict(port=18000, pid=12, running_version="0.2.5+build")
+    assert not gateway_lines.older_gateways({"/home/user": row}, [], "0.2.5")

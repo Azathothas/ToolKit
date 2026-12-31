@@ -129,7 +129,10 @@ def gateway_info(home, launcher):
         install_launcher=row.get("install_launcher"),
         healthy=bool(proof),
         instance=row["instance"],
-        running_version=row.get("code_version"),
+        pid=row.get("pid"),
+        running_version=proof.get("code_version", row.get("code_version"))
+        if isinstance(proof, dict)
+        else row.get("code_version"),
         **_activity(proof),
     )
 
@@ -232,8 +235,9 @@ def clients(python, homes, launcher, args, apply=False, documents=None):
 def serve_gateways(python, homes):
     """Running foreground gateways whose start line the selected release would refuse. Nothing is changed."""
     code = (
-        "import json, sys; from dot_bridge import __version__; from dot_bridge.gateway_lines import advice, check; "
-        "rows = check(sys.argv[1:]); print(json.dumps(dict(version=__version__, gateways=rows, notes=advice(rows))))"
+        "import json, sys; from dot_bridge import __version__; from dot_bridge import gateway_lines as lines; "
+        "rows = getattr(lines, 'start_lines', lines.check)(sys.argv[1:]); "
+        "print(json.dumps(dict(version=__version__, gateways=rows, notes=lines.advice(rows))))"
     )
     try:
         done = subprocess.run(
@@ -243,9 +247,9 @@ def serve_gateways(python, homes):
             return json.loads(done.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass  # This look never fails an update.
-    from .gateway_lines import advice, check
+    from .gateway_lines import advice, start_lines
 
-    rows = check(homes)  # The other release is older and has no such look. This one says what it knows itself.
+    rows = start_lines(homes)  # The other release is older and has no such look. This one says what it knows itself.
     return dict(version=__version__, gateways=rows, notes=advice(rows))
 
 
@@ -688,7 +692,7 @@ def maintenance(home, launcher, previous, tag, *, python=None, stopped=None):
         stopped(home, previous["instance"])  # Durable intent before the external stop.
     stop = manage(home, "stop", if_idle=5, maintenance="stop", expected_instance=previous["instance"])
     if not stop.get("stopped"):
-        return dict(stop, restart_pending=True, command=command, then=start)
+        return dict(previous, **stop, restart_pending=True, command=command, then=start)
     # The user chose this release, also when it is an older one.
     (Path(home) / ".dot_bridge" / "gateway-release.json").unlink(missing_ok=True)
     start_checked(python or sys.executable, home)
@@ -1071,17 +1075,21 @@ def leftovers(tools, launcher):
                 clients_[proc.pid] = f", started by {parent.name()} (process {parent.pid})," if parent else ""
             except psutil.Error:
                 continue
-        for home in sorted(gateways):
-            row = gateway_info(home, launcher)
+        from .gateway_lines import advice, foreground_versions, older_gateways, start_lines
+
+        managed = {str(home): gateway_info(home, launcher) for home in sorted(gateways)}
+        foreground = foreground_versions(homes, managed, __version__)
+        for row in foreground:
+            clients_.pop(row["pid"], None)
+        for home, row in managed.items():
             if row["running"] and row.get("owned", True) and row["running_version"] != _code_version():
                 version = (row["running_version"] or "an unknown version").partition("+")[0]
                 prefix = [launcher, "--codex-home", home, "gateway"]
-                print(f"The gateway of {home} still runs {version}. Restart it when no work is open:")
+                where = f" on port {row['port']} (process {row['pid']})" if row.get("pid") else ""
+                print(f"The gateway of {home}{where} still runs {version}. Restart it when no work is open:")
                 print(command_line([*prefix, "stop"]))
                 print(command_line([*prefix, "start"]))
-        from .gateway_lines import advice, check
-
-        for line in advice(check(homes)):
+        for line in advice(start_lines(homes) + older_gateways({}, foreground, __version__)):
             print(line)
         for pid, origin in clients_.items():
             print(f"dot_bridge process {pid}{origin} still runs the previous version. Close and reopen that program.")
@@ -1584,10 +1592,14 @@ def _update_release(args, *, ask=None):
             ]
 
         def summarize():
-            from .gateway_lines import foreground_versions
+            from .gateway_lines import foreground_versions, older_gateways
 
-            if rows := foreground_versions(homes, report["gateways"], TAG.fullmatch(tag)[1]):
+            version = TAG.fullmatch(tag)[1]
+            rows = foreground_versions(homes, report["gateways"], version)
+            if rows:
                 report["foreground_gateways"] = rows
+            if older := older_gateways(report["gateways"], rows, version):
+                report["older_gateways"] = older
             count = sum("error" in row for row in report["profiles"].values())
             report["profile_errors"] = count
             if count:

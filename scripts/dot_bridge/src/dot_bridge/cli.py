@@ -3693,6 +3693,11 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 print(f"Already at {result['path_version']}.")
             _emit(result, as_json=args.as_json)
+            if not args.as_json and result.get("older_gateways"):
+                from .gateway_lines import advice
+
+                for line in advice(result["older_gateways"]):
+                    print(line)
             if not args.as_json and "publication" in result:
                 print(result["publication"]["message"])
             if "path_version" in result and not result["finished"]:

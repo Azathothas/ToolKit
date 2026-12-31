@@ -1412,3 +1412,48 @@ def test_update_already_selected(update, monkeypatch, capsys):
     assert capsys.readouterr().out.lower().startswith("already at 2.0.0")
     assert main([*cmd, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["finished"] is True
+
+
+def test_both_old_listeners_have_restart_commands(update, monkeypatch, capsys):
+    import socket
+    from filelock import FileLock
+    from dot_bridge import cli, gateway
+
+    args, _, home, launcher = update
+    records = home / ".dot_bridge"
+    records.mkdir()
+    monkeypatch.setattr(gateway, "_probe", lambda *_: dict(code_version="0.2.3+live", idle_seconds=1, in_flight=0))
+    monkeypatch.setattr(gateway, "_reusable_token", lambda *_: None)
+    with socket.socket() as server, FileLock(records / "gateway.owner"):
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        (records / f"serve-{port}.json").write_text(json.dumps(dict(pid=os.getpid(), version="0.2.2")))
+        (records / "managed.json").write_text(
+            json.dumps(
+                dict(
+                    pid=os.getpid(),
+                    port=18920,
+                    mode="worker",
+                    instance="a" * 32,
+                    code_version="0.2.3+live",
+                    install_launcher=str(launcher),
+                )
+            )
+        )
+        cmd = ["--codex-home", str(home), "update", "--to", args.to, "--keep-gateways"]
+        assert cli.main(cmd) == 0
+        lines = capsys.readouterr().out.splitlines()[-2:]
+        for n, ver in [(port, "0.2.2"), (18920, "0.2.3")]:
+            assert any(
+                str(n) in line
+                and ver in line
+                and str(os.getpid()) in line
+                and "--graceful" in line
+                and "--port" in line
+                for line in lines
+            )
+        assert cli.main([*cmd, "--json"]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert {row["port"] for row in report["older_gateways"]} == {port, 18920}
+        assert server.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)

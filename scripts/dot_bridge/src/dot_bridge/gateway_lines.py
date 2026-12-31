@@ -17,22 +17,24 @@ NAMES = ("dot_bridge", "dot-bridge")
 
 
 def processes():
-    """(process ID, words, its CODEX_HOME) for each program of this user. No words: the system does not show them."""
+    """(process ID, words, its CODEX_HOME) for possible foreground servers of this user. No words: the system does not show them."""
     import psutil
 
     me = psutil.Process().username()
     for proc in psutil.process_iter():
         try:
+            words = proc.cmdline()
+        except (psutil.Error, OSError):
+            words = None
+        if words and "serve" not in words:
+            continue
+        try:
             if proc.username() != me:
                 continue
         except (psutil.Error, OSError):
             continue
-        try:
-            words = proc.cmdline()
-        except (psutil.Error, OSError):
-            words = None
         home = None
-        if words and "serve" in words:
+        if words:
             try:
                 home = (proc.as_dict(["environ"])["environ"] or {}).get("CODEX_HOME")
             except (psutil.Error, OSError):
@@ -120,6 +122,56 @@ def _value(words, option):
 
 
 def check(homes=()):
+    """Doctor checks start lines and the versions still listening in the requested homes."""
+    from . import __version__
+    from .status import gateway_lease_active
+
+    homes = list(map(Path, homes))
+    rows = start_lines(homes)
+    managed = {}
+    for home in homes:
+        root = home / ".dot_bridge"
+        managed[str(home)] = {}
+        try:
+            if (root / "managed.json").is_file() and gateway_lease_active(root):
+                record = json.loads(read_shared(root / "managed.json"))
+                managed[str(home)] = dict(
+                    port=record["port"], pid=record["pid"], running_version=record["code_version"]
+                )
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    foreground = foreground_versions(homes, managed, __version__)
+    return rows + older_gateways(managed, foreground, __version__)
+
+
+def older_gateways(managed, foreground, version):
+    """Use only recorded identities. Restart through the supervisor without exposing start arguments."""
+    from .updater import command_line
+
+    found = []
+    for row in [*foreground, *(dict(row, home=home) for home, row in managed.items())]:
+        running, port, pid = row.get("running_version"), row.get("port"), row.get("pid")
+        if not isinstance(running, str) or not running or running.partition("+")[0] == version:
+            continue
+        if type(port) is not int or not 0 < port < 65536 or type(pid) is not int or pid <= 0:
+            continue
+        home = row["home"]
+        restart = command_line(["dot_bridge", "--codex-home", home, "gateway", "restart", "--graceful", "--port", port])
+        found.append(
+            dict(
+                state="different version",
+                home=home,
+                port=port,
+                pid=pid,
+                running_version=running,
+                target_version=version,
+                restart=restart,
+            )
+        )
+    return found
+
+
+def start_lines(homes=()):
     """The running gateways that would not start again with this version, and those that could not be checked."""
     from .http_server import DEFAULT_BIND_PORT
     from .profiles import default_codex_home
@@ -196,6 +248,10 @@ def advice(rows):
     lines = []
     for row in rows:
         what = f"The gateway on port {row['port']} ({row['home']}, process {row['pid']})"
+        if row["state"] == "different version":
+            version = row["running_version"].partition("+")[0]
+            lines.append(f"{what} still runs {version}. To load {row['target_version']}, run {row['restart']}")
+            continue
         if row["state"] == "not checked":
             lines.append(
                 f"{what} is not checked: its start line cannot be read. Compare it with dot_bridge serve --help."
