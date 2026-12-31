@@ -526,6 +526,11 @@ def test_what_the_setup_made_gives_way_to_the_entry_of_the_source(monkeypatch, c
     monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
 
     def on_machine(manager, asked, argv, limit):
+        from dot_bridge.compute_exchange import probe_argv
+
+        if argv == probe_argv():
+            assert guest
+            return {"exit_code": 0, "stdout": "ready"}
         conditional = argv[0] == "sh"
         if conditional:
             assert guest and "sudo -n" in argv[2]
