@@ -1029,10 +1029,9 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
     specs = [
         tool_spec(
             "compute_up",
-            "Create a lease: a draft on a compute configuration with a guest, then verify SSH "
-            "routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
+            "Lease a draft with a guest and verify SSH. No model turn. resume rechecks. compute_down removes it.",
             {
-                "compute_configuration": {"type": "string", "description": "Name."},
+                "compute_configuration": {"type": "string"},
                 "name": {"type": "string", "description": "dev gives dev.dbr."},
                 "plain": {"type": "boolean", "description": "No guest."},
                 "net": {"type": "string", "enum": ["passt", "podnet"]},
@@ -1050,7 +1049,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 "setup": {**LOCAL, "description": "Setup script below the server file root."},
                 "setup_timeout": {
                     "type": "string",
-                    "description": "Limit the setup job on the lease, for example 10m. The default has no limit.",
+                    "description": "Setup time limit, e.g. 10m. Default unlimited.",
                 },
                 "verbose": VERBOSE,
             },

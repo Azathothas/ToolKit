@@ -244,9 +244,9 @@ def machine(tmp_path, monkeypatch):
         code = 255 if argv[1:2] == ["-G"] and state.__dict__.get("sshd_old") else 0
         return NS(stdout=state.unit if argv[:3] == ["systemctl", "show", "tailscaled"] else "", returncode=code)
 
-    def check():
+    def check(net="podnet"):
         ran.clear()
-        monkeypatch.setattr(trust.sys, "argv", ["trust", digest, "podnet", "inproc", key_digest])
+        monkeypatch.setattr(trust.sys, "argv", ["trust", digest, net, "inproc", key_digest])
         monkeypatch.setattr(trust.sys, "stdin", NS(buffer=NS(read=lambda: pem)))
         trust.main()
         return ran
@@ -835,3 +835,13 @@ def test_guest_stage_reuses_verified_payload_digests_in_the_receipt(container, m
     monkeypatch.setattr(hashlib, "sha256", counted)
     container(report_kit=True)
     assert digested == [1]
+
+
+@posix
+def test_warp_only_leaves_proxy_out_of_system_and_docker_trust(machine):
+    for _ in range(2):
+        ran = machine.check("warp")
+        assert ["update-ca-certificates"] not in ran and RESTART not in ran
+        assert machine.root("/usr/local/share/compute-proxy.pem").is_file()
+        assert not machine.root("/usr/local/share/ca-certificates/compute-proxy.crt").exists()
+        assert not machine.root("/etc/docker/certs.d/registry-1.docker.io/compute-proxy.crt").exists()

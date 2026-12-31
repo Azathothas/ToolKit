@@ -548,3 +548,11 @@ assert "xml.etree.ElementTree" not in sys.modules
         ],
         check=True,
     )
+
+
+def test_doctor_one_tls_advisory_for_two_readable_leases(desk, capsys):
+    row = {**LEASE, "compute": {**LEASE["compute"], "tls": {"state": "readable", "at": 1}}}
+    desk.store({HANDLE: row, "env-" + "b" * 32: row})
+    cli.main(["--codex-home", str(desk.home), "doctor", "--local-only", "--json"])
+    notes = json.loads(capsys.readouterr().out)["advisories"]
+    assert len([line for line in notes if "2 leased" in line and "--via warp" in line]) == 1

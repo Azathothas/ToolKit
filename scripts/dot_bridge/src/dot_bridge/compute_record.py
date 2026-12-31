@@ -215,6 +215,7 @@ RULES = {
     "renewal": _latest("attempt_at"),
     "timer": _timer,
     "machine": _latest("at"),
+    "tls": _latest("at"),
     "network_history": lambda mine, theirs, before: compute_network.history((mine, theirs), time.time()),
     "replaced": _present,
     "restart": _present,

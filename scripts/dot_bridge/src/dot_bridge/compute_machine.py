@@ -8,6 +8,7 @@ import re
 import sys
 import time
 
+from . import compute_tls
 from .compute_exchange import host_command
 from .compute_draft import grant_ended, reply_lost
 from .compute_errors import printable
@@ -30,7 +31,7 @@ MISSED_LOOKS = 2
 # says whether anything accepts connections on the port of the owner portal. `busy_us` and the bytes of the network
 # count up, so two looks give the use between them. Memory that only caches files is free. `grows`: the kernel and the
 # image take a longer disk while they run (compute_grow).
-OBSERVE = """
+OBSERVE_FACTS = """
 import json,os,re,socket
 from pathlib import Path
 def text(path):
@@ -93,13 +94,15 @@ ordered=sorted(jobs.items(),key=lambda j:j[1][0])
 ended=[item for item in ordered if item[1][2]!="running"][-51:]
 running=[item for item in ordered if item[1][2]=="running"]
 jobs={k:v[1:] for k,v in ended+running[-20:]}
-print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*disk.f_frsize,disk_used_bytes=taken,
+"""
+OBSERVE_RESULT = """print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*disk.f_frsize,disk_used_bytes=taken,
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
     process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
     memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
     boot=boot,grows=grows,jobs=jobs,jobs_running=len(running),cpu_model=chip, probes=globals().get("previous_probes", []), probe_ids=globals().get("previous_probe_ids"),
     download=globals().get("previous_download"))))
 """
+OBSERVE = OBSERVE_FACTS + OBSERVE_RESULT
 MOST = 2**60  # No machine has more bytes or processes. A larger number would break every report that shows it.
 NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_bytes", "processes", "process_limit")
 # What a look can also have. A report leaves out what it does not know.
@@ -159,7 +162,16 @@ def look(manager, row, *, read_only=False):
     previous = row["compute"].get("last_network_probe")
     due = not isinstance(previous, (int, float)) or not 0 <= now - previous < OBSERVE_S - compute_network.EARLY_S
     sample = routine and due
-    argv = ["/usr/bin/python3", "-IB", "-c", OBSERVE]
+    member = row["compute"]
+    check_tls = routine and compute_tls.due(member, now)
+    program = OBSERVE
+    if check_tls:
+        program = (
+            OBSERVE_FACTS
+            + compute_tls.source(member)
+            + OBSERVE_RESULT.replace("dict(cpus=", "dict(tls=tls_result,cpus=", 1)
+        )
+    argv = ["/usr/bin/python3", "-IB", "-c", program]
     if sample:
         urls = compute_network.targets(row["compute"].get("probe_urls"))
         download_url = compute_download.target(row["compute"].get("download_url"))
@@ -170,15 +182,17 @@ def look(manager, row, *, read_only=False):
             + compute_download.TIMER
             + compute_probe_quiet.SKIP
             + compute_network.TIMER_PROBE
-            + OBSERVE
+            + program
         )
         argv.extend([json.dumps(urls), download_url, "1" if download_due else "0"])
     elif routine:
-        argv[-1] = compute_probe_quiet.STATE + compute_probe_quiet.SKIP + OBSERVE
-    guest = "guest_options" in row["compute"]
+        argv[-1] = compute_probe_quiet.STATE + compute_probe_quiet.SKIP + program
+    guest = "guest_options" in member
     started = time.monotonic()
     with rpc_log.private_probe(
-        sample and (tuple(urls) != compute_network.DEFAULT or download_url != compute_download.DEFAULT_URL)
+        (check_tls and bool(member.get("probe_urls")))
+        or sample
+        and (tuple(urls) != compute_network.DEFAULT or download_url != compute_download.DEFAULT_URL)
     ):
         if guest:
             from .compute_guest import direct
@@ -200,6 +214,8 @@ def look(manager, row, *, read_only=False):
     if routine and seen.get("probe_quiet") is True:
         return {"probe_quiet": True}
     facts = {name: number(seen[name], name == "cpus") for name in NUMBERS}
+    if check_tls:
+        facts["tls"] = compute_tls.observation(seen.get("tls"), now)
     if sample:
         facts["last_network_probe"] = now
         received = time.time()
@@ -277,7 +293,11 @@ def observe(manager, worker, row, *, read_only=False, at_once=False):
     pause = CLOSE_S if last and findings(report(member, time.time())) else OBSERVE_S
     if member.get("guest_stopped") or not time_for_repair():
         return
-    if not at_once and 0 <= time.time() - last.get("at", 0) < pause:
+    if (
+        not at_once
+        and 0 <= time.time() - last.get("at", 0) < pause
+        and not (not read_only and member.get("guest_route") and "tls" not in member)
+    ):
         return
     if read_only:
         from .compute_admission import authority_check
@@ -334,6 +354,8 @@ def observe(manager, worker, row, *, read_only=False, at_once=False):
             from . import compute_download
 
             compute_download.remember(member, download, facts["boot"], facts["at"])
+        if tls := facts.pop("tls", None):
+            member["tls"] = tls
         member["machine"] = facts
         manager._store(worker, row)
 

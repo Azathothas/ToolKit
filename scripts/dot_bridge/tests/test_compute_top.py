@@ -73,6 +73,7 @@ KEYS = [
     "shares",
     "group",
     "kernel_old",
+    "tls",
     "warnings",
 ]
 
@@ -697,3 +698,27 @@ def test_assignment_keeps_a_foreign_fleet_member(lease):  # noqa: F811
     with pytest.raises(ValidationError):
         compute_top.assign(lease.m.home, HANDLE, "batch")
     assert lease.m.path.read_bytes() == before
+
+
+def test_tls_fallback_visible_in_status_top_and_check(live, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_fleet_look as fleet, compute_lifecycle, compute_tls
+    from types import SimpleNamespace
+
+    facts(live.m)
+    row = live.m.record(HANDLE)
+    member = row["compute"]
+    member["guest_options"] = {"via": "warp"}
+    compute_tls.record(member, "out", [{"route": "warp", "detail": "egress failed"}])
+    member["tls"] = {"state": "readable", "at": time.time(), "issuer": "test"}
+    live.m._store(HANDLE, row)
+    status = compute_lifecycle.projection(live.m.home, HANDLE, row)
+    top = compute_top.look(live.m.home)
+    entry = top["machines"][0]
+    assert "READABLE" in compute_top.table(top)
+    assert "egress failed" in reasons(live.m)["guest_route"]
+    monkeypatch.setattr(fleet, "check_many", lambda *args: [dict(name="dev", handle=HANDLE, ok=True, faults=[])])
+    report, code = fleet.check_command(live.m, SimpleNamespace(leases=["dev"], tools=None, as_json=True))
+    check = report["machines"][0]
+    assert code and "egress failed" in check["faults"][0]
+    assert status["tls"] == entry["tls"] == check["tls"]
+    assert status["tls"]["fallback"] and status["tls"]["way"] == "out"

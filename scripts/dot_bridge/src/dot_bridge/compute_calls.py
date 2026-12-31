@@ -290,6 +290,8 @@ def up(manager, **options):
         config_name=None,
         name=None,
         net=None,
+        via=None,
+        no_fallback=False,
         size=None,
         ram_percent=None,
         persistent_tailnet=None,

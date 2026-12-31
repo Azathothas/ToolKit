@@ -397,16 +397,26 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
 
     tools = {}
 
+    from . import compute_tls
+
+    member = row["compute"]
+    tls_source = compute_tls.source(member) if compute_tls.due(member, time.time()) else ""
+
     def inventory():
         if "guest_options" in row["compute"]:
             from .compute_guest import tool_inventory
 
-            tools.update(tool_inventory(manager, worker, row, route, R4_TOOLS + R5_TOOLS))
+            tools.update(tool_inventory(manager, worker, row, route, R4_TOOLS + R5_TOOLS, tls_source))
             return
         expected = row["compute"]["publication"]["manifest"]
         names = ",".join(R4_TOOLS + R5_TOOLS)
         port = str(compute_transport.port_number(row))
-        tools.update(json.loads(command(["/usr/bin/python3", "-IB", "-c", TOOLS, expected, names, port, worker])))
+        program = TOOLS
+        if tls_source:
+            program = program.replace(
+                "print(json.dumps(out))", tls_source + "out['tls']=tls_result\nprint(json.dumps(out))"
+            )
+        tools.update(json.loads(command(["/usr/bin/python3", "-IB", "-c", program, expected, names, port, worker])))
 
     def tool_result(name):
         if not inventoried["ok"] or tools.get("manifest") is not True:
@@ -436,7 +446,12 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
             require(reply[:1] == ["200"] and reply[1:2] == ["200"], "Proxy traversal unverified.")
 
     checks = {"R3": noted(tmux)}
-    inventoried = noted(inventory)
+    from . import rpc_log
+
+    with rpc_log.private_probe(bool(tls_source and member.get("probe_urls"))):
+        inventoried = noted(inventory)
+    if tls_source:
+        checks["tls"] = compute_tls.observation(tools.pop("tls", None), time.time())
     results = {name: tool_result(name) for name in R4_TOOLS + R5_TOOLS}
     base = GUEST_BASE_TOOLS if guest else R4_TOOLS
     for key, names, required, observer in (
@@ -1131,6 +1146,7 @@ def lease_busy(cause=None):
 PARALLEL = (
     "timer",
     "machine",
+    "tls",
     "checkpoint",
     "copy_progress",
     "proof",
@@ -1737,6 +1753,8 @@ def certification(manager, worker, row):
 
         observe_road(manager, worker, row, first=True)
     local(manager, worker, row)
+    if observed_tls := checks.pop("tls", None):
+        member["tls"] = observed_tls
     member["core_checks"], member["tool_checks"] = check_groups(member, checks)
     member.update(routes=routes, checks=checks, checks_completed_at=time.time())
     manager._store(worker, row)

@@ -4,7 +4,7 @@
 import time
 
 from .compute_errors import printable, redact_addresses
-from .errors import redact_text
+from .errors import redact_text, ValidationError
 
 
 def wish(member):
@@ -45,6 +45,30 @@ def record(member, way, failures=()):
     member.pop("tls", None)
 
 
+def findings(member, name):
+    """Compare the router report and the independent handshake separately from the saved policy."""
+    found = []
+    if text := warning(member, name):
+        found.append({"reason": "guest_route", "text": text})
+    way = member.get("guest_route", {}).get("way")
+    state = member.get("tls", {}).get("state")
+    if way == "warp" and state == "readable":
+        found.append(
+            {
+                "reason": "tls_mismatch",
+                "text": f"The router says warp, the certificate is the proxy's. Run dot_bridge compute guest restart {name}.",
+            }
+        )
+    elif way in ("out", "passt") and state == "whole":
+        found.append(
+            {
+                "reason": "tls_mismatch",
+                "text": f"The router says {way}, but the certificate verified with public roots. Check dot_bridge compute status {name}.",
+            }
+        )
+    return found
+
+
 def warning(member, name):
     from .compute_lifecycle import utc
 
@@ -56,6 +80,134 @@ def warning(member, name):
         return f"The guest has no network. Fallback is disabled. Run dot_bridge compute guest restart {name}."
     why = route.get("cause") or "the router did not report a cause"
     since = utc(route["since"])
-    if wish(member) == "warp":
+    if wish(member) == "warp" and member.get("tls", {}).get("state") != "whole":
         return f"The TLS of this machine is readable by the platform's proxy again since {since}. WARP failed: {why}."
     return f"The guest has used {way} since {since}. The requested route {wish(member)} failed: {why}."
+
+
+INTERVAL = 6 * 3600
+DEFAULT = ("https://api.github.com/", "https://pypi.org/")
+PROXY_CA = "/usr/local/share/ca-certificates/compute-proxy.crt"
+PUBLIC = "/usr/share/ca-certificates/mozilla"
+
+# A daemon thread bounds DNS too. This is the last work of the short-lived observation program.
+REMOTE = r"""
+def tls_check(addresses, proxy_ca, public):
+    import socket,ssl
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from urllib.request import getproxies_environment,proxy_bypass_environment
+
+    proxies=getproxies_environment()
+    proxy=proxies.get("https")
+    def connect(host,port):
+        if not proxy or proxy_bypass_environment(host,proxies):
+            return socket.create_connection((host,port),timeout=2)
+        from http.client import HTTPConnection
+        target=urlsplit(proxy)
+        if target.scheme!="http" or not target.hostname:
+            raise ValueError("unsupported proxy")
+        tunnel=HTTPConnection(target.hostname,target.port or 80,timeout=2)
+        tunnel.set_tunnel(host,port)
+        tunnel.connect()
+        return tunnel.sock
+
+    contexts=[]
+    path=Path(proxy_ca)
+    anchor=None
+    if path.is_file():
+        anchor=ssl.PEM_cert_to_DER_cert(path.read_text())
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=anchor)
+        contexts.append(("readable",context))
+    roots=Path(public)
+    reason="no certificate"
+    for host,port in addresses:
+        for state,context in [*contexts,("whole",None)]:
+            try:
+                if context is None:
+                    context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    # Only distribution roots. The system bundle includes locally installed CAs.
+                    paths=roots.glob("*.crt") if roots.is_dir() else [roots]
+                    for cert in paths:
+                        der=ssl.PEM_cert_to_DER_cert(cert.read_text())
+                        if der!=anchor:
+                            context.load_verify_locations(cadata=der)
+                with connect(host,port) as raw,context.wrap_socket(raw,server_hostname=host) as stream:
+                    issuer=stream.getpeercert()["issuer"]
+                    return dict(state=state,issuer=", ".join(k+"="+v for group in issuer for k,v in group)[:300])
+            except ssl.SSLCertVerificationError:
+                reason="certificate did not verify" if anchor else "proxy CA missing and public verification failed"
+            except (OSError,ValueError) as error:
+                reason=type(error).__name__
+                break
+    return dict(state="unknown",reason=reason)
+
+def tls_bounded(*args):
+    try:
+        import threading
+        result=[]
+        def run():
+            try:
+                result.append(tls_check(*args))
+            except Exception as error:
+                result.append(dict(state="unknown",reason=type(error).__name__))
+        task=threading.Thread(target=run,daemon=True)
+        task.start()
+        task.join(4.8)
+        return result[0] if result else dict(state="unknown",reason="TLS check timed out")
+    except Exception as error:
+        return dict(state="unknown",reason=type(error).__name__)
+"""
+
+
+def program(addresses, proxy_ca=PROXY_CA, public=PUBLIC):
+    return REMOTE + f"\ntls_result=tls_bounded({addresses!r},{proxy_ca!r},{public!r})\n"
+
+
+def due(member, now):
+    last = member.get("tls", {})
+    return not isinstance(last.get("at"), (int, float)) or not 0 <= now - last["at"] < INTERVAL
+
+
+def source(member):
+    from urllib.parse import urlsplit
+    from .compute_network import targets
+
+    try:
+        urls = targets(member.get("probe_urls") or DEFAULT)
+        addresses = [(u.hostname, u.port or 443) for u in map(urlsplit, urls[:2])]
+    except (ValueError, TypeError, AttributeError, ValidationError):
+        return 'tls_result=dict(state="unknown",reason="invalid TLS targets")\n'
+    strict = wish(member) == "warp" and not member["guest_options"].get("fallback", True)
+    return program(addresses, "/usr/local/share/compute-proxy.pem" if strict else PROXY_CA)
+
+
+def observation(result, now):
+    if not isinstance(result, dict) or result.get("state") not in ("readable", "whole", "unknown"):
+        result = {"state": "unknown", "reason": "no TLS result"}
+    item = {"state": result["state"], "at": now}
+    for key in ("issuer", "reason"):
+        if isinstance(result.get(key), str):
+            item[key] = printable(result[key][:300])
+    return item
+
+
+def report(member):
+    from .compute_lifecycle import utc
+
+    route = member.get("guest_route", {})
+    way = route.get("way", None if "guest_options" in member else "out")
+    last = member.get("tls", {})
+    info = dict(
+        state=last.get("state", "unknown"),
+        issuer=last.get("issuer"),
+        checked_at=utc(last["at"]) if last.get("at") else None,
+        way=way,
+        wish=wish(member),
+        fallback=bool(way and way != "offline" and way != wish(member)),
+        since=utc(route["since"]) if route else None,
+    )
+    if info["state"] == "unknown":
+        info["reason"] = last.get("reason", "not checked yet")
+    return info

@@ -3283,6 +3283,11 @@ def _doctor_report(args, pctx, cli_info, binary):
 
     if text := old_kernels_line(pctx.codex_home):
         advisories.append(text)
+    if count := timer.get("readable_tls"):
+        advisories.append(
+            f"The platform proxy can read TLS on {count} leased machine{'s' if count != 1 else ''}. "
+            "Start a guest with dot_bridge compute up --via warp --no-fallback."
+        )
     if timer["leases"] and not timer["running"]:
         issues.append(
             f"The lease timer does not run, so nothing renews {timer['leases']} lease(s) or copies their outputs. "

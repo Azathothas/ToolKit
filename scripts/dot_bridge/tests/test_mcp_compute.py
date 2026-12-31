@@ -296,13 +296,14 @@ def test_compute_tools_call_the_cli_code_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     d = server(tmp_path)
     try:
-        call(d, "compute_up", tailnet="persistent", ram_percent=80, outputs=["out"])
+        call(d, "compute_up", tailnet="persistent", ram_percent=80, outputs=["out"], via="warp", no_fallback=True)
         call(d, "compute_status", lease="dev.dbr")
         call(d, "compute_down", lease=HANDLE)
     finally:
         d.close()
     launch = seen[0][1][1]
     assert seen[0][0] == "launch" and launch.persistent_tailnet is True and launch.output == ["out"]
+    assert launch.via == "warp" and launch.no_fallback is True
     assert launch.ttl == "2h" and launch.route == "auto" and launch.plain is False and launch.resume is None
     assert seen[1][0] == "command" and seen[1][1][1:] == ("status", "dev.dbr")
     assert seen[2][0] == "down" and seen[2][1][1] == HANDLE and callable(seen[2][1][2])

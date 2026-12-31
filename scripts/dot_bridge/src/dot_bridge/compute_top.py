@@ -10,7 +10,7 @@ import stat
 import sys
 import time
 
-from . import compute_download, compute_fitness, compute_machine
+from . import compute_download, compute_fitness, compute_machine, compute_tls
 from .compute_draft import other_build
 from .compute_fleet_mark import claim, refuse_open_replacement, shown, spare
 from .compute_lifecycle import expiry_warning, projection, utc
@@ -20,7 +20,7 @@ from .compute_session import NewDisk
 SCHEMA = "compute-top/1"
 COLUMNS = (
     *("NAME", "STATE", "PROCESSOR", "SPEED", "WORK", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
-    *("SEEN", "ENDS", "PROFILE", "UNFIT", "DOWNLOAD"),
+    *("SEEN", "ENDS", "PROFILE", "UNFIT", "DOWNLOAD", "TLS"),
 )
 GONE = ("expired", "replaced", "ending", "closing")  # Nobody can act on the disk of a machine that ended.
 
@@ -111,10 +111,8 @@ def machine(home, profile, handle, row, now, workers=None):
         found.insert(0, {"reason": "new_disk", "text": str(NewDisk.of(row["compute"]))})
     elif lease["condition"] not in GONE:
         found += compute_machine.findings(seen, name)
-        from . import compute_tls
 
-        if text := compute_tls.warning(row["compute"], name):
-            found.append({"reason": "guest_route", "text": text})
+        found += compute_tls.findings(row["compute"], name)
     if other_build(row):
         text = "Another build of dot_bridge looks after this lease. Its values are in the reports of that build."
         found = [{"reason": "other_build", "text": text}]
@@ -165,6 +163,7 @@ def machine(home, profile, handle, row, now, workers=None):
         "shares": lease["shares"] or [],
         "group": lease["group"],
         "kernel_old": runs_old_kernel(row),
+        "tls": lease.get("tls") or compute_tls.report({}),
         "warnings": found,
     }
 
@@ -251,6 +250,7 @@ def cells(row):
         row["profile"],
         compute_fitness.label(row),
         compute_download.text(row.get("download")),
+        {"readable": "READABLE", "whole": "whole"}.get(row.get("tls", {}).get("state"), "?"),
     )
 
 

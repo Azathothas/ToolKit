@@ -247,6 +247,8 @@ def timer_health(home):
         from .compute_fitness import verdict
         from .compute_replace_plan import notice
 
+        if count := sum(row["compute"].get("tls", {}).get("state") == "readable" for row in rows.values()):
+            found["readable_tls"] = count
         if unfit := [
             notice(alias_of(row["compute"]) or worker, fault)
             for worker, row in rows.items()

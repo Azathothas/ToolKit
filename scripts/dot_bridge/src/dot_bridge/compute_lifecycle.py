@@ -1318,6 +1318,10 @@ def maintain(manager, worker, row, *, now=None):
                     proof(manager, worker, row, running=True)
                     with long_work():  # A guest that is down boots in this call.
                         observed = compute_guest.seen(manager, worker, row, "up")
+                    previous_route = member.get("guest_route")
+                    compute_guest.record_network(member, observed)
+                    if previous_route != member.get("guest_route"):
+                        manager._store(worker, row)
                     listener = member.get("ssh") or {}
                     if not member.get("guest_repair_pending") and compute_guest.router_only(listener, observed):
                         compute_guest.follow(member, observed)
@@ -1575,6 +1579,7 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
     member = row["compute"]
     from . import compute_tls
 
+    out["tls"] = compute_tls.report(member)
     if route := member.get("guest_route"):
         out["guest_route"] = {**route, "since": utc(route["since"])}
     out["guest_name"] = (member.get("uml_identity") or {}).get("name") if "guest_options" in member else None
@@ -1672,8 +1677,8 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out["warning"] = " ".join(filter(None, (out.get("warning"), message)))
     elif text := held(home, row, out["name"] or worker) or unfinished(row, out["name"] or worker):
         out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
-    if text := compute_tls.warning(member, out["name"] or worker):
-        out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
+    for finding in compute_tls.findings(member, out["name"] or worker):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), finding["text"])))
     if found := [*compute_machine.warnings(out["machine"], out["name"] or worker), *route_warnings(member, now)]:
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):

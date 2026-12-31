@@ -114,6 +114,7 @@ def settle(manager, worker, row):
         return
     step("opening WARP for the tailnet" if wish == "yes" else "closing WARP: the guest is in no tailnet")
     observed = compute_guest.seen(manager, worker, row, "up", DOT_BRIDGE_GUEST_TAILNET=wish)
+    compute_guest.record_network(member, observed)
     member["tailnet_wish"] = wish
     if any(observed.get(key) != member["ssh"].get(key) for key in ("pid", "birth")):
         require(compute_guest.router_only(member["ssh"], observed), "Guest listener changed.")

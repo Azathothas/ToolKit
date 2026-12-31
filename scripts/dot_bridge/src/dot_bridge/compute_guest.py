@@ -96,7 +96,7 @@ def route_settings(home, args):
     from .podssh_login import settings
 
     profile = settings(home)
-    via = getattr(args, "via", None) or next(iter(route_option()[1:]), profile.get("guest_via", "out"))
+    via = getattr(args, "via", None) or environment_route() or profile.get("guest_via", "out")
     fallback = getattr(args, "guest_fallback", profile.get("guest_fallback", True))
     if getattr(args, "no_fallback", False):
         fallback = False
@@ -108,18 +108,19 @@ def route_settings(home, args):
 
 def route_option(cfg=None):
     """A legacy lease with no recorded wish must defer to the disk."""
-    if cfg is not None:
-        options = ["--via", cfg["via"]] if "via" in cfg else []
-        if not cfg.get("fallback", True):
-            options.append("--no-fallback")
-        return options
+    via = environment_route() if cfg is None else cfg.get("via")
+    options = ["--via", via] if via else []
+    if cfg and not cfg.get("fallback", True):
+        options.append("--no-fallback")
+    return options
+
+
+def environment_route():
     from .registry import process as bridge_env
 
     via = (bridge_env.get("DOT_BRIDGE_GUEST_PODNET_VIA") or "").strip().lower()
-    if not via:
-        return []
-    require(via in {"warp", "out"}, "DOT_BRIDGE_GUEST_PODNET_VIA must be warp or out.")
-    return ["--via", via]
+    require(via in {"", "warp", "out"}, "DOT_BRIDGE_GUEST_PODNET_VIA must be warp or out.")
+    return via
 
 
 def payload():
@@ -625,11 +626,7 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
         member = row["compute"]
         compute_tls.record(member, "offline")
         manager._store(worker, row)
-        raise BridgeError(
-            compute_tls.warning(member, worker),
-            code="environment_unverified",
-            details={"reason": "guest_network_offline"},
-        )
+        require(False, compute_tls.warning(member, worker), "guest_network_offline")
     if data.get("error") == "guest_capacity_changed":
         raise BridgeError(
             "Recorded guest CPU, memory or task affinity changed. Check capacity before restarting.",
@@ -656,6 +653,8 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
 def record_network(member, data):
     from . import compute_tls
 
+    if data.get("life") and data["life"] != (member.get("ssh") or {}).get("life"):
+        member.pop("tls", None)
     if way := compute_tls.way_in_use(data):
         cfg = member.get("guest_options", {})
         if data.get("wish") in ("warp", "out") and "via" not in cfg:
@@ -736,6 +735,8 @@ def command(manager, args):
                     )
                 member["uml_identity"] = observed
                 if args.guest_action in ("up", "restart"):
+                    if args.guest_action == "restart" or member.get("guest_stopped"):
+                        member.pop("tls", None)
                     member["guest_stopped"] = False
                 if args.guest_action == "restart" and member.get("admitted_at"):
                     member["restart"] = {"at": time.time(), "reason": "restarted", "requested": True}
@@ -950,8 +951,6 @@ def seen(manager, worker, row, action="ident", *options, **environment):
                 code="environment_replaced",
                 details={"reason": "replaced", "changed": ["tailnet_node"]},
             )
-    if action in ("up", "router"):
-        record_network(row["compute"], data)
     return {**data, "host_fingerprint": fingerprint, "boot_id": observed["machine_id"]}
 
 
@@ -1022,9 +1021,9 @@ def setup(manager, worker, row, platform_key):
         member.pop("checks", None)
         member.pop("routes", None)
     member["uml_identity"] = {k: data[k] for k in ("name", "machine_id", "host_key")}
+    record_network(member, data)
     member["ssh"] = listener
     member["tailnet_wish"] = wish
-    record_network(member, data)
     if end := guest_end(data.get("guest_end")):
         member["guest_end"] = end
     member["guest_ca_sha256"] = cert
@@ -1110,7 +1109,7 @@ else:
     return plan
 
 
-def tool_inventory(manager, worker, row, route, names):
+def tool_inventory(manager, worker, row, route, names, tls_source=""):
     """Which tools the guest has, and which of them are still those of its image. The guest's programs are its
     user's: this only tells what works, it never refuses a guest."""
     from .compute_admission import remote
@@ -1147,6 +1146,10 @@ for name in sys.argv[1:]:
         tools[name]={"ran":False}
 print(json.dumps(tools))
 """
+    if tls_source:
+        probe = probe.replace(
+            "print(json.dumps(tools))", tls_source + "tools['tls']=tls_result\nprint(json.dumps(tools))"
+        )
     argv = ["/usr/bin/python3", "-IB", "-c", probe, *names]
     try:
         actual = json.loads(remote(manager, worker, row, route, argv, timeout=30 * len(names) + 30))
@@ -1159,6 +1162,7 @@ print(json.dumps(tools))
         image = {}
     return {
         "manifest": True,
+        **({"tls": actual.get("tls")} if tls_source else {}),
         "tools": {
             n: dict(
                 attested=n in image and image[n]["sha256"] == actual.get(n, {}).get("sha256"),
