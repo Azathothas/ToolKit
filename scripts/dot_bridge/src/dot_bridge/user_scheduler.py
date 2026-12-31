@@ -35,8 +35,6 @@ def restrict_profile_directory(path, expected):
     parts = path.absolute().parts
     if ".dot_bridge" not in parts or ".." in parts or not stat.S_ISDIR(expected.st_mode):
         return False
-    if stat.S_IMODE(expected.st_mode) == 0o700:
-        return True
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
     fd = os.open(parts[0], flags)
     try:

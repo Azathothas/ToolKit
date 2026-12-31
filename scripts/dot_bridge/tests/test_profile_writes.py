@@ -130,6 +130,9 @@ def test_private_directory_repair_uses_only_the_profile_inode(tmp_path, monkeypa
     assert not restrict_to_owner(state / "linked" / "nested")
     assert stat.S_IMODE(legacy.stat().st_mode) == 0o755
 
+    legacy.chmod(0o700)
+    assert not restrict_to_owner(state / "linked" / "nested")
+
     private = state / "owned"
     private.mkdir()
     private.chmod(0o755)
