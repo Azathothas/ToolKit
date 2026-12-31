@@ -2,15 +2,16 @@
 import json
 import os
 import shutil
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
 from dot_bridge import updater, upgrade_install
 from dot_bridge.release_layout import VERSIONS, selected
 from dot_bridge.updater import base_version as real_base_version
-from dot_bridge.updater import release as actual_release
 
 
 @pytest.fixture
@@ -108,7 +109,19 @@ def update(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "install_root", lambda: root)
     monkeypatch.setattr(updater, "public_launcher", lambda _: launcher)
     monkeypatch.setattr(updater, "base_version", lambda *_: (updater.__version__, None))
-    monkeypatch.setattr(updater, "release", lambda _: tag)
+    # Serve only the two discovery requests for the published test release.
+    row = {"tag_name": tag, "draft": False, "prerelease": False}
+    routes = {
+        f"{updater.API}/tags/{tag}": row,
+        f"{updater.API}?per_page=100&page=1": [row],
+    }
+
+    def metadata(url, timeout):
+        if url not in routes:
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        return BytesIO(json.dumps(routes[url]).encode())
+
+    monkeypatch.setattr(updater.release_archive.release_opener, "open", metadata)
     monkeypatch.setattr(updater.shutil, "which", lambda _: str(launcher))
     monkeypatch.setattr(updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=[]))
     monkeypatch.setattr(updater, "clients", lambda *a, **kw: {})
@@ -121,6 +134,11 @@ def update(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "verify", lambda *_: None)
     monkeypatch.setattr(updater, "replace_first", lambda *_: None)
     return args, root, home, launcher
+
+
+def test_update_fixture_refuses_an_unpublished_tag(update):
+    with pytest.raises(ValueError, match="HTTP 404"):
+        updater.release("dot-bridge-v9.9.9")
 
 
 def test_publish_then_recover_and_clean(update):
@@ -1250,7 +1268,6 @@ def test_release_lookup_reports_retry_without_using_invalid_metadata(update, mon
 
     args, root, _, _ = update
 
-    # The update fixture replaces release discovery. Exercise the real lookup through the update command.
     def answer(url, timeout):
         if response == "rate":
             raise HTTPError(url, 403, "Forbidden", {"X-RateLimit-Remaining": "0", "Retry-After": "30"}, None)
@@ -1258,7 +1275,6 @@ def test_release_lookup_reports_retry_without_using_invalid_metadata(update, mon
             raise IncompleteRead(b"", 40)
         return BytesIO(b"<html>" if response == "html" else b"null")
 
-    monkeypatch.setattr(updater, "release", actual_release)
     monkeypatch.setattr(updater.release_archive.release_opener, "open", answer)
     result = updater.update_release(args)
     assert expected in result["error"].lower()
