@@ -81,6 +81,11 @@ def test_probes_move_real_bytes_on_each_stream(tmp_path):
 
 
 def test_slow_receipts_move_remaining_bytes_to_another_road(tmp_path, monkeypatch):
+    from itertools import count
+    from types import SimpleNamespace
+
+    clock = count(step=0.01)
+    monkeypatch.setattr(routes, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     source = tmp_path / "source"
     source.write_bytes(b"12345678" * 100)
     monkeypatch.setattr(routes, "measure", lambda start, road, count, seconds: 1e15 if road == "direct" else 10)
@@ -254,3 +259,21 @@ def test_receiver_closes_failed_archive_before_cleanup(tmp_path, monkeypatch):
     with pytest.raises(routes.IntegrityError):
         routes.receive(tmp_path, wire, io.BytesIO())
     assert opened and not Path(opened[-1].name).exists()
+
+
+def test_delayed_sampler_still_measures_an_acknowledged_block(monkeypatch):
+    from contextlib import nullcontext
+    from itertools import count
+    from types import SimpleNamespace
+
+    clock = count(step=10)
+    monkeypatch.setattr(routes, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    probes = []
+
+    def request(verb, length, data):
+        assert verb == "probe" and len(data) == length
+        probes.append(length)
+        return length
+
+    assert routes.measure(lambda _: nullcontext(SimpleNamespace(request=request)), "direct", 1, 5) > 0
+    assert len(probes) == 2  # Warmup and at least one timed block.

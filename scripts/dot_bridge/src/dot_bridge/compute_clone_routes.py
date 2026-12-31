@@ -330,7 +330,7 @@ def measure(open_peer, road, count, seconds):
 
         def sample(peer):
             moved = 0
-            while time.monotonic() - began < seconds:
+            while not moved or time.monotonic() - began < seconds:
                 ack(peer)
                 moved += len(payload)
             return moved
