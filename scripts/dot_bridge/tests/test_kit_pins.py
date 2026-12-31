@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -48,20 +50,28 @@ def tree(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("kit_pins", tmp_path / "tools/kit_pins.py")
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
+    disk = {name: "f6" * 32 for name in tool.DISK.values()}
+    disk.update(zip(tool.DISK.values(), (NEXT["linux"], NEXT["passt"], NEXT["disk"]), strict=False))
     files = {
-        tool.ROUTER: "podnet",
-        tool.RELAY: "podportal",
-        "uml-smp-linux": "smp",
-        "uml-linux": "one",
-        **dict(zip(tool.DISK.values(), ("linux", "passt", "disk"), strict=False)),
+        "podnet": {tool.ROUTER: NEXT["podnet"]},
+        "podcrates": {tool.RELAY: NEXT["podportal"]},
+        "podos": {**disk, "uml-smp-linux": NEXT["smp"], "uml-linux": NEXT["one"]},
     }
+    routes = {
+        f"{tool.GITHUB}/{project}/releases/download/NEXT/SHA256SUMS": "".join(
+            f"{digest}  {name}\n" for name, digest in assets.items()
+        )
+        for project, assets in files.items()
+    }
+    owner = urlsplit(tool.GITHUB).path
+    routes[f"https://api.github.com/repos{owner}/podnet/releases/tags/NEXT"] = json.dumps(
+        {"assets": [{"id": 77, "name": tool.ROUTER}]}
+    )
 
     def fetch(url):
-        if url.startswith("https://api.github.com/"):
-            return json.dumps({"assets": [{"id": 77, "name": tool.ROUTER}]})
-        assert url.endswith("/NEXT/SHA256SUMS")
-        rest = {name: "f6" * 32 for name in tool.DISK.values()}
-        return "".join(f"{d}  {n}\n" for n, d in {**rest, **{n: NEXT[k] for n, k in files.items()}}.items())
+        if url not in routes:
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        return routes[url]
 
     monkeypatch.setattr(tool, "fetch", fetch)
     pins = tmp_path / "src/dot_bridge/guest_kit/pins.env"
@@ -72,6 +82,19 @@ def tree(tmp_path, monkeypatch):
 
     tool.pins_now = read
     return tool
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.github.com/unpublished",
+        "https://example.invalid/project/releases/download/NEXT/SHA256SUMS",
+    ],
+)
+def test_release_fixture_refuses_unknown_addresses(tree, url):
+    with pytest.raises(HTTPError) as error:
+        tree.fetch(url)
+    assert error.value.code == 404
 
 
 def test_the_committed_pins_are_those_of_the_committed_files(tree):
