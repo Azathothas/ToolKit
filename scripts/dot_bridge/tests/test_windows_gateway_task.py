@@ -234,6 +234,98 @@ def test_gateway_operations_recognize_both_forms(task, monkeypatch, action, task
     assert state["xml"] is None and not receipt.exists()
 
 
+def _has_active_desktop(account, sessions, local_computer):
+    for row in sessions:
+        if row.session_id and row.state == 0 and row.user:  # WTSActive
+            domain = row.domain if row.domain and row.domain != "." else local_computer
+            if f"{domain}\\{row.user}".casefold() == account.casefold():
+                return True
+    return False
+
+
+@pytest.mark.parametrize(
+    "rows,active",
+    [
+        ([], False),
+        ([(1, 4, "domain", "user")], False),  # WTSDisconnected
+        ([(1, 0, "other", "user"), (2, 0, "domain", "other")], False),
+        ([(0, 0, "domain", "user")], False),  # Session zero is reserved for services.
+        ([(1, 4, "domain", "user"), (2, 0, "DOMAIN", "USER")], True),
+    ],
+)
+def test_active_desktop_matches_the_account_and_session_state(rows, active):
+    sessions = [SimpleNamespace(session_id=i, state=s, domain=d, user=u) for i, s, d, u in rows]
+    assert _has_active_desktop(r"domain\user", sessions, "local") == active
+
+
+@pytest.mark.parametrize("domain", [None, "", "."])
+def test_active_local_desktop_without_a_domain(domain):
+    session = SimpleNamespace(session_id=1, state=0, domain=domain, user="user")
+    assert _has_active_desktop(r"local\user", [session], "LOCAL")
+    assert not _has_active_desktop(r"domain\user", [session], "LOCAL")
+
+
+def _windows_has_active_desktop():
+    """Ask Remote Desktop Services about every session, including a desktop separate from the test process."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SessionInfo(ctypes.Structure):  # WTS_SESSION_INFO_1W
+        _fields_ = [
+            ("exec_env_id", wintypes.DWORD),
+            ("state", ctypes.c_int),
+            ("session_id", wintypes.DWORD),
+            ("name", wintypes.LPWSTR),
+            ("host", wintypes.LPWSTR),
+            ("user", wintypes.LPWSTR),
+            ("domain", wintypes.LPWSTR),
+            ("farm", wintypes.LPWSTR),
+        ]
+
+    get_name = ctypes.WinDLL("secur32", use_last_error=True).GetUserNameExW
+    get_name.argtypes = [ctypes.c_int, wintypes.LPWSTR, ctypes.POINTER(wintypes.ULONG)]
+    get_name.restype = ctypes.c_ubyte
+    size = wintypes.ULONG()
+    get_name(2, None, ctypes.byref(size))  # NameSamCompatible: DOMAIN\user.
+    if not size.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    account = ctypes.create_unicode_buffer(size.value)
+    if not get_name(2, account, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    # Local logons can have an empty domain. GetComputerNameW supplies the local SAM domain.
+    computer = ctypes.create_unicode_buffer(16)  # MAX_COMPUTERNAME_LENGTH + 1 for the NetBIOS name.
+    computer_size = wintypes.DWORD(len(computer))
+    get_computer = ctypes.WinDLL("kernel32", use_last_error=True).GetComputerNameW
+    get_computer.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    get_computer.restype = wintypes.BOOL
+    if not get_computer(computer, ctypes.byref(computer_size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    wts = ctypes.WinDLL("wtsapi32", use_last_error=True)
+    sessions = ctypes.POINTER(SessionInfo)()
+    count, level = wintypes.DWORD(), wintypes.DWORD(1)
+    enumerate_sessions = wts.WTSEnumerateSessionsExW
+    enumerate_sessions.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.DWORD,
+        ctypes.POINTER(type(sessions)),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    enumerate_sessions.restype = wintypes.BOOL
+    free = wts.WTSFreeMemoryExW
+    free.argtypes = [ctypes.c_int, wintypes.LPVOID, wintypes.ULONG]
+    free.restype = wintypes.BOOL
+    if not enumerate_sessions(None, ctypes.byref(level), 0, ctypes.byref(sessions), ctypes.byref(count)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return _has_active_desktop(account.value, (sessions[i] for i in range(count.value)), computer.value)
+    finally:
+        if sessions and not free(2, sessions, count):  # WTSTypeSessionInfoLevel1
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
 @pytest.mark.skipif(scheduler.os.name != "nt", reason="requires Windows Task Scheduler")
 @pytest.mark.parametrize("exit_code", [0, 29])
 def test_real_task_upgrade_run_result_and_cleanup(tmp_path, monkeypatch, exit_code):
@@ -241,7 +333,6 @@ def test_real_task_upgrade_run_result_and_cleanup(tmp_path, monkeypatch, exit_co
     import uuid
 
     home = tmp_path / uuid.uuid4().hex
-    home.mkdir()
     launcher = home / "dot_bridge.exe"
     monkeypatch.setattr(scheduler, "state_dir", lambda name: tmp_path / "tasks" / name)
     spec = scheduler.settings(home, launcher)
@@ -250,17 +341,21 @@ def test_real_task_upgrade_run_result_and_cleanup(tmp_path, monkeypatch, exit_co
     old = dict(spec, python=str(Path(spec["python"]).with_name("python.exe")))
     helper = Path(spec["helper"])
     marker = home / "ran"
-    scheduler.atomic(
-        helper,
-        (
-            "from pathlib import Path\nimport sys\n"
-            "assert sys.stdout is None and sys.stderr is None\n"
-            "Path(sys.argv[1], 'ran').write_text(Path(sys.executable).name)\n"
-            f"raise SystemExit({exit_code})\n"
-        ).encode(),
-    )
-    scheduler.atomic(helper.with_name("receipt.json"), json.dumps(old).encode())
+    assert not helper.parent.exists() and not home.exists()
+    if not _windows_has_active_desktop():
+        pytest.skip("Windows starts it only when this user is logged on at a desktop.")
+    home.mkdir()
     try:
+        scheduler.atomic(
+            helper,
+            (
+                "from pathlib import Path\nimport sys\n"
+                "assert sys.stdout is None and sys.stderr is None\n"
+                "Path(sys.argv[1], 'ran').write_text(Path(sys.executable).name)\n"
+                f"raise SystemExit({exit_code})\n"
+            ).encode(),
+        )
+        scheduler.atomic(helper.with_name("receipt.json"), json.dumps(old).encode())
         scheduler.enable(old, False)
         assert scheduler.upgrade_gateway_task(home, launcher)
         scheduler.run(["schtasks.exe", "/Run", "/TN", name])
@@ -279,8 +374,14 @@ def test_real_task_upgrade_run_result_and_cleanup(tmp_path, monkeypatch, exit_co
             pytest.fail(f"The scheduled check did not finish with {exit_code} within 60 seconds")
         assert marker.read_text().lower() == "pythonw.exe"
     finally:
-        scheduler.disable(spec)
+        try:
+            scheduler.disable(spec)
+        finally:
+            marker.unlink(missing_ok=True)
+            home.rmdir()
         assert scheduler.read_task(name) is None
+        assert not helper.parent.exists()
+        assert not home.exists()
 
 
 def test_update_from_another_base_python(task):
