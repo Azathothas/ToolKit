@@ -3603,6 +3603,9 @@ needed, and reports the observed expiry and any shortfall.
 
 To renew a lease without further commands, use `compute up --keep 48h` or `compute keep LEASE --for 48h`,
 `--until TIME` or `--off`. The lease timer renews the service grant about 3 hours before its end, without a terminal.
+
+Nothing is renewed while the PC is off, so a kept lease can have 3 hours or less left then.
+Before you switch the PC off, run `dot_bridge compute extend LEASE --to-most`.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
 

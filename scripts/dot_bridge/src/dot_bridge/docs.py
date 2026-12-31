@@ -739,7 +739,8 @@ def cli_text(spec, owner=None):
                 "For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.\n"
                 "4. To go back, uninstall with the same home and scope. For Codex run "
                 "`dot_bridge install-mcp --uninstall`. For Claude Code run "
-                "`dot_bridge install-mcp --target claude-code --uninstall`."
+                "`dot_bridge install-mcp --target claude-code --uninstall`. "
+                "These leave the installed skill and `AGENTS.md` text. `dot_bridge post-install --uninstall` removes those."
                 "\n\n   "
                 "Then restore or re-enable the saved entries. Include any original entry named `dot_bridge`. "
                 "Reconnect the client. Restore individual entries to preserve intervening unrelated settings."
@@ -1191,9 +1192,12 @@ def mcp_text(spec, owner=None):
         else "",
         "On the client, call only tools that tools/list advertises. The gateway operator sets server flags. "
         "Each example shows a tool and its JSON arguments. Check the result for errors before using its data.",
-        "HTTP legacy omits named workers. Full stdio adds supervision "
-        "with a verified workspace root. Podman controls test execution.",
-        "Credits enable Codex routes. A root bounds workspace reads. Files denote a server result root on HTTP.",
+        "Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. "
+        "Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. "
+        "`DOT_BRIDGE_PODMAN=1` lets supervision run tests.",
+        "In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. "
+        "`root` means `--allowed-file-root`, which bounds workspace reads. "
+        "`files` means `serve --mcp-result-root` on HTTP.",
         "Without a result root, HTTP uses inline files. Destructive operations "
         "can require separate permission even when listed.",
         "Personal fields require an explicit request where offered. Keep the default redaction for shared output.",
@@ -1333,7 +1337,9 @@ def state_text(spec, *, skill=False):
             ),
             table(["JSON-RPC", "Meaning"], sorted(registry.RPC_ERRORS.items())),
             "CLI success returns 0. A refused operation normally returns "
-            "1. Argument errors return 2. Child processes can return their own status.",
+            "1. An error that the command line parser finds returns 2. "
+            "A command can refuse a value later, such as a bad `--since` or two options that do not go together. "
+            "It then returns 1. Child processes can return their own status.",
             "After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. "
             "Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. "
             "Run `dot_bridge env gc` for pending cleanup.\n\n"
@@ -1684,13 +1690,16 @@ For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an
 
    If a direct uv installation leaves `dot_bridge` outside your PATH, run `uv tool update-shell` and open a new window.
 
+   Without a network, this install fails and uv names a Git command. Connect and run the same command again.
+
 2. Add the tools to Codex (setup installs a private CLI if needed).
 
    ```sh
    dot_bridge post-install
    ```
 
-3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command.
+3. Sign in. If local setup succeeds and nobody is signed in, step 2 ends with exit code 10.
+   It then prints the exact command.
    Run it on this computer, then repeat `dot_bridge post-install`.
 4. Check it. Look for a successful catalog check. A default model marked `unverified` does not confirm sign-in.
 

@@ -31,9 +31,10 @@ def test_release_sections_and_replacement():
         NOTES.split("## New\n")[1]
         .strip()
         .splitlines()[0]
-        .startswith("- Replace a slow or unreliable machine with `dot_bridge compute replace NAME --yes`")
+        .startswith("- Replace a slow or unreliable machine. First preview the move")
     )
-    assert "`compute clone` is in the program but closed" in NOTES
+    assert NOTES.index("compute replace NAME --dry-run") < NOTES.index("With `--yes` it buys four machines")
+    assert "This version has no `compute clone` command." in NOTES
 
 
 def test_each_note_uses_short_sentences():

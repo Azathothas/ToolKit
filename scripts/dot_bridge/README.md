@@ -370,7 +370,7 @@ The default tool timeout is <!--fact:codex.host_timeout_s-->300<!--/fact--> seco
 Profile setup adds `--tool-set workers` to unpinned entries and preserves an explicit `full` selection.
 
 The installer backs up an existing configuration before a change. If the settings file is a symbolic link to a file you own, the installer updates its target and keeps the link.
-Use `install-mcp --uninstall` with the same target and scope to remove the entry.
+Use `install-mcp --uninstall` with the same target and scope to remove the entry. It leaves the installed skill and `AGENTS.md` text. `dot_bridge post-install --uninstall` removes those too.
 Reconnect the server in the host after a change. Check the [skill stamp](#mcp-agents) if a host still shows old tools.
 
 Use `required = true` under `[mcp_servers.dot_bridge]` for `codex exec` and remote clients. Otherwise a short turn can begin before MCP starts and report "startup still pending; omitted from this turn". Run `dot_bridge install-mcp --required` for a local launcher. For HTTP, set the key alongside `url` as in the remote setup below.
@@ -700,6 +700,8 @@ On `gateway_busy`, retry the readiness check. On `invalid_registry`, preserve th
 Check progress with `dot_bridge machine status HOST` and read the result with `dot_bridge machine answer HOST NAME`. Put the next prompt in next.md and run `dot_bridge machine send HOST NAME next.md`. Use `dot_bridge machine kill HOST NAME` to stop the current turn. Enable `dot_bridge gateway autostart enable` to restore the connections after sign-in.
 
 ### Remote MCP over SSH
+
+Each plan writes a new `remote-plan-*` folder under `.dot_bridge` in the profile. Delete old folders after the remote setup works. Keep the folder whose `serve` and `connect` scripts you still run.
 
 A prepared remote MCP plan keeps a copy of its skill for later transfers. If a plan saved by an older release fails skill verification after an update, rerun its `remote-mcp --prepare` command and use the new transfer and setup steps.
 
@@ -1253,7 +1255,7 @@ If `/workspace` becomes read-only, the preamble directs the worker to stop with 
 
 **Network.** The online configuration can still reach the egress proxy through `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` when `network_access` is off. The gateway flag `--environment-network` controls the turn policy and preamble only.
 
-For network isolation use `worker_spawn environment=managed network=false`. The built-in offline configuration has `network_policy: disabled`, no install script and no start skill. It creates the default offline configuration on first use. You can prepare it with `dot_bridge configuration offline create` or select one through `DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE`. If verification fails, the spawn fails.
+For network isolation use `worker_spawn environment=managed network=false`. The built-in offline configuration has `network_policy: disabled`, no install script and no start skill. It creates the default offline configuration on first use. Here `offline` means that the worker has no network. `compute list --offline` means something else: it reads only local records. You can prepare it with `dot_bridge configuration offline create` or select one through `DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE`. If verification fails, the spawn fails.
 
 Overrides must match the selected identity, owner, disabled network and ready state. This check permits other setup scripts and skills.
 
@@ -1604,7 +1606,7 @@ Use `--context-window default` or `DOT_BRIDGE_CONTEXT_WINDOW=default` for the st
 .\dot_bridge.ps1 exec kill THREAD_ID --dry-run
 ```
 
-`dot_bridge exec --help` puts a loopback WebSocket proxy between stock `codex exec-server forward` and `codex exec-server --listen`. It adds no network traffic to OpenAI. It writes redacted events to `exec-events-DATE.jsonl` in `$CODEX_HOME/.dot_bridge` (`--log-dir` wins. Only unpinned readers consult `DOT_BRIDGE_EXEC_LOG_DIR`). `exec-recorder` is an alias for `exec proxy`.
+`dot_bridge exec proxy` puts a loopback WebSocket proxy between stock `codex exec-server forward` and `codex exec-server --listen`. It adds no network traffic to OpenAI. It writes redacted events to `exec-events-DATE.jsonl` in `$CODEX_HOME/.dot_bridge` (`--log-dir` wins. Only unpinned readers consult `DOT_BRIDGE_EXEC_LOG_DIR`). `exec-recorder` is an alias for `exec proxy`.
 
 `dot_executor` wraps `exec wrap --` for ChatGPT Desktop through `CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH`.
 

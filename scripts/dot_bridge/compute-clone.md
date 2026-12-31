@@ -1,6 +1,7 @@
 # Clone a lease
 
-Clone is gated for version 0.2.5 pending Windows checks and paid live drills.
+This version does not have `compute clone`, and the program rejects the word.
+The command waits for Windows checks and paid live drills. This page describes it for those checks.
 
 Preview the source inventory with `dot_bridge compute clone OLD --dry-run`.
 This buys 4 machines when confirmed. The preview costs nothing.

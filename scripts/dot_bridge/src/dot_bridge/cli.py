@@ -585,7 +585,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     )
     p_comp.add_argument("--dot")
     p_comp.add_argument("--include-cloud", action="store_true")
-    p_comp.add_argument("--action", choices=["connect", "connect-and-replace", "disconnect"])
+    p_comp.add_argument(
+        "--action",
+        choices=["connect", "connect-and-replace", "disconnect"],
+        help="Attach the computer of --environment-id, attach it in place of the attached ones, or detach it.",
+    )
     p_comp.add_argument("--environment-id")
 
     computer = _add("local-work", "Serve Local Work from this Linux computer for a Dot, without a desktop app.")
@@ -633,7 +637,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     p_auto = _dot("automations", "List or act on Dot automations.")
     p_auto.add_argument("--dot")
-    p_auto.add_argument("--action", choices=["set_status", "remove"])
+    p_auto.add_argument(
+        "--action",
+        choices=["set_status", "remove"],
+        help="Change the status of one automation, or delete it. --payload-json names the automation.",
+    )
     p_auto.add_argument("--payload-json")
 
     p_act = _dot("activity", "List Dot activity topics or items.")
@@ -995,7 +1003,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "ssh-config",
         parents=[sub_globals],
         help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is "
-        "enough: later leases need no new stanza.",
+        "enough for this form: later leases need no new stanza. A file from --all-profiles must be written again after "
+        "leases change.",
     )
     ssh_config_parser.add_argument("name", nargs="?", metavar="NAME", help="Print only this lease's SSH stanza.")
     ssh_config_parser.add_argument(
@@ -1843,7 +1852,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         type=int,
         metavar="N",
         help="Make N more compute configurations side by side, one for each machine, 6 to 10 minutes each. An addition that was interrupted "
-        "is finished first and counts as one. They stay until you delete them.",
+        "is finished first and counts as one. They stay until you delete them. It does not go with "
+        "--compute-configuration or --no-wait.",
     )
     ce_create.add_argument(
         "--at-once", type=int, metavar="N", help="With --count: how many images are made at a time (default: 8)."

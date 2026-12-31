@@ -1,5 +1,7 @@
 # dot-bridge 0.2.5
 
+`dot_bridge` lets programs on your computer use a Dot, a personal assistant in ChatGPT. You need a ChatGPT account that has a Dot.
+
 Apps connect faster, especially when they reconnect.
 You can pause new gateway conversations on one account while its running answers finish.
 Before a lease ends, you can see how much unsaved work the last scan found.
@@ -20,7 +22,7 @@ These are the middle values from nine alternating pairs of Linux runs.
 
 ## New
 
-- Replace a slow or unreliable machine with `dot_bridge compute replace NAME --yes`. It starts four machines, keeps the best one, copies `/workspace`, compares every file and moves the name. The previous machine stays as `NAME-old` until you end it. The same command goes on after an interruption. Preview it with `--dry-run`.
+- Replace a slow or unreliable machine. First preview the move and its cost with `dot_bridge compute replace NAME --dry-run`. With `--yes` it buys four machines. Five machines then run side by side for about half an hour, and you pay for them. It keeps the best one, copies `/workspace`, compares every file and moves the name. The previous machine stays as `NAME-old` until you end it. If that name is taken, it gets a number. The same command goes on after an interruption.
 - A fleet checks hosts before starting guests and running setup on the selected machines.
 - Run `dot_bridge compute up NAME --setup FILE --setup-timeout 10m` to limit setup to ten minutes. Without a timeout, setup has no deadline.
 - In MCP, `compute_up` accepts `setup` and `setup_timeout` for a script under the server's file root.
@@ -45,7 +47,7 @@ These are the middle values from nine alternating pairs of Linux runs.
 - The bridge backs off after repeated failures to reach a registered machine. If several leases lose contact, their reports can give the same retry time. Run `dot_bridge machine check HOST` to retry a registered machine's connection now.
 - In MCP, `compute_down` refuses `skip_copy` when work is unsaved or unknown, even with `yes`.
 - After interrupted setup, the retry command keeps your selected profile. When scp uses the bridge's SSH proxy, it points you to `dot_bridge compute copy --help`.
-- A disconnected quota check can return local figures. Check `codex_error` before treating them as live usage.
+- With `quota --all-profiles`, a profile that cannot be read can show local figures and a `codex_error` field. For one profile, `quota --json` fails with a `code`, such as `auth_error`.
 - An MCP server using standard input and output reports why it closed on standard error. On Windows, the update changes the scheduled gateway check from 0.2.2 to run without a console window. Disabled or edited tasks stay as configured.
 
 ## What changes on update
@@ -63,5 +65,5 @@ These are the middle values from nine alternating pairs of Linux runs.
 
 ## Known limits
 
-- `compute clone` is in the program but closed. To get a second machine with the same work, start one and copy the files by hand.
+- This version has no `compute clone` command. To get a second machine with the same work, start one and copy the files by hand.
 - `compute replace` takes no running programs, no memory and no open sessions along. Containers, installed packages and the home folder stay on the previous machine, which goes on until you end it.
