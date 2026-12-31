@@ -21,8 +21,10 @@ from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from pathlib import Path
 
 if __package__:
+    from . import copy_space
     from .copy_policy import STATE_DIRS, machine_state, pid_or_port
 else:
+    import copy_space
     from copy_policy import STATE_DIRS, machine_state, pid_or_port
 
 
@@ -350,13 +352,25 @@ class Sums:
         return whole.digest()
 
 
-def file_digests(file, size):
-    """The same ordered piece hashes used in the final copy receipt."""
+def file_description(file, size, unit=0, sparse=False):
+    """Piece hashes and the destination blocks touched by store_checked on a new stage."""
     digests = bytearray()
+    allocated = 0
+    previous = -1
     for offset in range(0, size, PIECE):
-        digest, _ = piece(file, offset, min(PIECE, size - offset))
+        digest, data = piece(file, offset, min(PIECE, size - offset))
         digests.extend(digest)
-    return digests
+        if unit and data:
+            stride = len(ZERO_PAGE) if sparse else len(data)
+            for start in range(0, len(data), stride):
+                if sparse and data[start : start + stride] == ZERO_PAGE:
+                    continue
+                first = max(previous + 1, (offset + start) // unit)
+                last = (offset + min(len(data), start + stride) - 1) // unit
+                if last >= first:
+                    allocated += (last - first + 1) * unit
+                    previous = last
+    return digests, allocated
 
 
 def serve(channel, root, rows, sums=None, squeeze=False):
@@ -387,12 +401,15 @@ def serve(channel, root, rows, sums=None, squeeze=False):
                     if size is None or not stat.S_ISREG(observed.st_mode) or redirects(observed):
                         raise ValueError("Invalid file comparison")
                     with path.open("rb", buffering=0) as inspected:
-                        digests = file_digests(inspected, size)
+                        unit, sparse = struct.unpack_from("!I?", previous)
+                        digests, allocated = file_description(inspected, size, unit, sparse)
                         if stamp(os.fstat(inspected.fileno())) != expected:
                             raise OSError("Source changed during comparison")
                     with sums.lock:
                         sums.files[index] = digests
                     packed.extend(hashlib.sha256(digests).digest())
+                    if unit:
+                        packed.extend(struct.pack("!Q", allocated))
                     continue
                 whole = offset == WHOLE
                 if whole:
@@ -754,7 +771,27 @@ def apply_metadata(fd, path, metadata):
         os.utime(fd, ns=tuple(metadata["times"]))
 
 
-def install_matching_metadata(parent, leaf, before, detail, link_count):
+def metadata_allowed(fd, info):
+    if os.name == "nt":
+        return copy_windows.owned_by_user(fd)
+    if info.st_uid != os.geteuid() and os.geteuid() != 0:
+        return False
+    # A freshly staged file would have no explicit ACL or file capabilities.
+    if hasattr(os, "listxattr"):
+        try:
+            return not any(a in ("system.posix_acl_access", "security.capability") for a in os.listxattr(fd))
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSYS, errno.ENOTSUP):
+                return False
+    return True
+
+
+def change_token(fd, info):
+    # On Windows st_ctime is the birth time. Query the change time of the actual handle.
+    return copy_windows.change_time(fd) if os.name == "nt" else info.st_ctime_ns
+
+
+def install_matching_metadata(parent, leaf, before, token, detail, link_count):
     """Change the verified inode only while the name still identifies it."""
     if before.st_nlink != link_count or parent.existing(staging_name(leaf)) is not None:
         return None
@@ -771,28 +808,21 @@ def install_matching_metadata(parent, leaf, before, detail, link_count):
             or stamp(named) != stamp(before)
             or stamp(info) != stamp(before)
             or info.st_nlink != link_count
+            or token is None
+            or change_token(fd, info) != token
         ):
             return None
-        if os.name == "nt":
-            if not copy_windows.owned_by_user(fd):
-                return None
-        else:
-            # Replacing a file normally drops its private ACLs and capabilities.
-            # Do not widen an existing ACL by applying ordinary permission bits.
-            if hasattr(os, "listxattr"):
-                try:
-                    if os.listxattr(fd):
-                        return None
-                except OSError as exc:
-                    if exc.errno not in (errno.ENOSYS, errno.ENOTSUP):
-                        raise
-            if info.st_uid != os.geteuid():
-                if os.geteuid() != 0:
-                    return None
-                os.fchown(fd, os.geteuid(), -1)
+        if not metadata_allowed(fd, info):
+            return None
+        owner_changed = False
+        if os.name != "nt" and info.st_uid != os.geteuid():
+            directory = os.fstat(parent.fd)
+            gid = directory.st_gid if directory.st_mode & stat.S_ISGID else os.getegid()
+            os.fchown(fd, os.geteuid(), gid)
+            owner_changed = True
         mode = detail.get("mode", 0o600) & 0o777
         times = detail.get("times")
-        changed = False
+        changed = owner_changed
         if times and list(times) != [info.st_atime_ns, info.st_mtime_ns]:
             os.utime(parent.path / leaf if os.name == "nt" else fd, ns=tuple(times))
             changed = True
@@ -825,13 +855,13 @@ def receive(channels, target, manifest, event, *, replacement=None):
         raise ValueError("Invalid source manifest root")
     with contextlib.ExitStack() as stack:
         parent, name = stack.enter_context(parent_of(target))
-        existing_tree = tree and not parent.mkdir(name)
         info = parent.existing(name)
+        existing_tree = tree and info is not None
         if info and redirects(info):
             # A link to a directory used to be rejected before appending the source name.
             if tree or stat.S_ISDIR(info.st_mode) or parent.links_to_directory(name):
                 raise OSError("Symlink or junction in destination tree")
-        if tree or (info and stat.S_ISDIR(info.st_mode)):
+        if existing_tree or (info and stat.S_ISDIR(info.st_mode)):
             parent = stack.enter_context(parent.subdir(name))
             name = "." if tree else child(Path(), [manifest["name"]]).name
         receive_at(
@@ -844,6 +874,7 @@ def receive(channels, target, manifest, event, *, replacement=None):
             metadata=manifest.get("metadata"),
             archive=target if archive else None,
             describe=manifest.get("piece_inventory") is True,
+            new_tree=stack if tree and not existing_tree else None,
         )
 
 
@@ -870,15 +901,30 @@ def destination_files(directory, progress):
     return total
 
 
-def receive_at(channels, root, name, rows, event, *, existing_tree=False, metadata=None, archive=None, describe=False):
+def receive_at(
+    channels,
+    root,
+    name,
+    rows,
+    event,
+    *,
+    existing_tree=False,
+    metadata=None,
+    archive=None,
+    describe=False,
+    new_tree=None,
+):
     """Fetch all files over all channels. Each channel takes the next piece of work as soon as it is free, so many files
     of a middle size are as fast as one large file."""
     metadata = metadata or {}
     entries = {}
+    paths = []
     links = {}
+    destination_root = root.path / name if new_tree is not None else root.path
     for index, (parts, size) in enumerate(rows):
         relative = child(Path(), parts)
-        destination = root.path / (relative if parts else name)
+        paths.append(relative.parts)
+        destination = destination_root / relative if parts else root.path / name
         if (destination != archive and machine_state(destination)) or (
             size is not None and pid_or_port(destination.name)
         ):
@@ -909,7 +955,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
     done = moved = 0
     started = last = time.monotonic()
     mutex = threading.Lock()  # The counters, `published` and the reports.
-    turn = threading.Lock()  # The work that is left.
+    turn = threading.Condition()  # Work and notification of a released stage.
     # Two names of one file can only meet on Windows. There one publication sees the one before.
     gate = threading.Lock() if os.name == "nt" else contextlib.nullcontext()
     sums = Sums([size for _, size in rows])
@@ -983,20 +1029,29 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
 
     @contextlib.contextmanager
     def entry(parts):
-        relative = child(Path(), parts)
-        with contextlib.ExitStack() as parents:
-            parent = root
-            for component in relative.parts[:-1]:
-                parent = parents.enter_context(parent.subdir(component))
-            yield parent, relative.name or name
+        names = paths[entries[tuple(parts)]]
+        if len(names) <= 1:
+            yield root, names[0] if names else name
+        else:
+            with contextlib.ExitStack() as parents:
+                parent = root
+                for component in names[:-1]:
+                    parent = parents.enter_context(parent.subdir(component))
+                yield parent, names[-1]
 
     @contextlib.contextmanager
     def open_basis(parent, leaf, current, size):
         if current and not redirects(current) and stat.S_ISREG(current.st_mode) and current.st_size == size:
-            with os.fdopen(parent.open(leaf, os.O_RDONLY), "rb", buffering=0) as basis:
-                if stamp(os.fstat(basis.fileno())) != stamp(current):
-                    raise OSError("Destination changed during copy")
-                yield basis
+            flags = os.O_RDONLY
+            if hasattr(os, "O_NOATIME") and (current.st_uid == os.geteuid() or os.geteuid() == 0):
+                flags |= os.O_NOATIME
+            try:
+                fd = parent.open(leaf, flags)
+            except (FileNotFoundError, PermissionError):
+                yield None
+                return
+            with os.fdopen(fd, "rb", buffering=0) as basis:
+                yield basis if stamp(os.fstat(fd)) == stamp(current) else None
         else:
             yield None
 
@@ -1053,18 +1108,22 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                 parts, size = rows[index]
                 with entry(parts) as (parent, leaf):
                     current = parent.existing(leaf)
+                    token = None
                     prior, saved = zero_hash(size), b""
                     with open_basis(parent, leaf, current, size) as basis:
                         if basis is not None:
+                            fd = basis.fileno()
+                            token = change_token(fd, current)
                             prior, saved = piece(basis, 0, size)
-                            if stamp(os.fstat(basis.fileno())) != stamp(current):
-                                raise OSError("Destination changed during copy")
+                            after = os.fstat(fd)
+                            if stamp(after) != stamp(current) or change_token(fd, after) != token:
+                                prior, saved, token = zero_hash(size), b"", None
                     self.request.extend(REQUEST.pack(index, WHOLE, prior))
-                    self.pending.append((index, current, prior, saved))
+                    self.pending.append((index, current, prior, saved, token))
 
         def finish(self, channel):
             replies = memoryview(channel.recv())
-            for index, before, prior, saved in self.pending:
+            for index, before, prior, saved, token in self.pending:
                 parts, size = rows[index]
                 if len(replies) < LENGTH.size:
                     raise OSError("Missing small file reply")
@@ -1087,7 +1146,12 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                         and digest == prior
                     ):
                         reused = install_matching_metadata(
-                            parent, leaf, current, metadata.get(str(index), {}), verified_link_count(index, current)
+                            parent,
+                            leaf,
+                            current,
+                            token,
+                            metadata.get(str(index), {}),
+                            verified_link_count(index, current),
                         )
                     if reused is not None:
                         publish(index, reused)
@@ -1164,6 +1228,8 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                 self.file.stack.close()
                 with turn:
                     unpublished.remove(self.file)
+                    if order_needed:
+                        turn.notify_all()
 
     folders, small, large = [], [], deque()
     for index, (_, size) in enumerate(rows):
@@ -1183,40 +1249,67 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
     def verified_link_count(index, current):
         if current.st_nlink == 1:
             return 1
-        names = aliases.get(index, ())
-        if len(names) + 1 != current.st_nlink:
-            return 0
-        try:
-            for alias in names:
+        count = 1
+        for alias in aliases.get(index, ()):
+            try:
                 with entry(rows[alias][0]) as (parent, leaf):
                     other = parent.existing(leaf)
-                    if other is None or not os.path.samestat(current, other):
-                        return 0
-        except FileNotFoundError:
-            return 0
-        return current.st_nlink
+                    if other is not None and os.path.samestat(current, other):
+                        count += 1
+            except FileNotFoundError:
+                continue
+        return count
 
-    def compare(index):
-        parts, size = rows[index]
-        with entry(parts) as (parent, leaf):
-            current = parent.existing(leaf)
-            if current is None or not verified_link_count(index, current):
-                return None
-            with open_basis(parent, leaf, current, size) as basis:
-                if basis is None:
-                    return None
-                channel = channels[0]
-                channel.send(REQUEST.pack(index, DESCRIBE, bytes(32)))
-                digests = file_digests(basis, size)
-                remote = channel.recv()
-                if len(remote) != 32:
-                    raise OSError("Invalid source comparison")
-                if remote == hashlib.sha256(digests).digest() and stamp(os.fstat(basis.fileno())) == stamp(current):
-                    return current, digests
-        return None
+    compared = set()
+
+    def inspect_files(regular, unit):
+        """Send one bounded batch, then hash local candidates while the source reads its files."""
+        compared.update(regular)
+        indexes = iter(regular)
+        while batch := list(itertools.islice(indexes, MAX_REQUESTS)):
+            request = bytearray()
+            for index in batch:
+                sparse = bool(metadata.get(str(index), {}).get("sparse"))
+                request.extend(REQUEST.pack(index, DESCRIBE, struct.pack("!I?", unit, sparse)))
+            channel = channels[0]
+            channel.send(request)
+            local = {}
+            for index in batch:
+                current = regular[index]
+                if current is not None and verified_link_count(index, current):
+                    parts, size = rows[index]
+                    with entry(parts) as (parent, leaf), open_basis(parent, leaf, current, size) as basis:
+                        if basis is not None and metadata_allowed(basis.fileno(), current):
+                            fd = basis.fileno()
+                            token = change_token(fd, current)
+                            digests, _ = file_description(basis, size)
+                            after = os.fstat(fd)
+                            if (
+                                token is not None
+                                and stamp(after) == stamp(current)
+                                and change_token(fd, after) == token
+                            ):
+                                local[index] = current, token, digests
+            response = channel.recv()
+            width = 40 if unit else 32
+            if len(response) != width * len(batch):
+                raise OSError("Invalid source comparison")
+            for at, index in enumerate(batch):
+                pos = at * width
+                match = local.get(index)
+                if match is not None and hashlib.sha256(match[2]).digest() != response[pos : pos + 32]:
+                    match = None
+                data = struct.unpack_from("!Q", response, pos + 32)[0] if unit else None
+                if unit and os.name == "nt":
+                    size = rows[index][1]
+                    if metadata.get(str(index), {}).get("sparse"):
+                        data = None  # A volume may refuse FSCTL_SET_SPARSE.
+                    else:
+                        data = (size + unit - 1) // unit * unit
+                yield index, match, data
 
     def use_match(index, match):
-        before, digests = match
+        before, token, digests = match
         if index == 0:
             sums.files[index] = digests
             channels[0].send(REQUEST.pack(0, VERIFY, sums.total()))
@@ -1225,7 +1318,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
         with entry(rows[index][0]) as (parent, leaf):
             distinct(before)
             installed = install_matching_metadata(
-                parent, leaf, before, metadata.get(str(index), {}), verified_link_count(index, before)
+                parent, leaf, before, token, metadata.get(str(index), {}), verified_link_count(index, before)
             )
             if installed is None:
                 return False
@@ -1233,6 +1326,17 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
             publish(index, installed)
             count(rows[index][1], 0)
             return True
+
+    matches, order_needed = {}, []
+    if describe:
+        matches, order_needed = copy_space.plan(
+            root, rows, folders, links, entry, new_tree is not None, total, inspect_files, staging_name
+        )
+    if new_tree is not None:
+        if not root.mkdir(name):
+            raise OSError("Destination appeared during copy. Check the destination and repeat the copy.")
+        root = new_tree.enter_context(root.subdir(name))
+        name = "."
 
     existing_folders = set()
     for index in folders:
@@ -1257,12 +1361,27 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
         large.appendleft(batches.pop()[0])
 
     if describe and (existing_tree or rows[0][1] is not None):
-        remaining = deque()
+        candidates = {}
         for index in large:
-            match = compare(index)
-            if match is None or not use_match(index, match):
-                remaining.append(index)
-        large = remaining
+            if index not in compared:
+                parts, size = rows[index]
+                with entry(parts) as (parent, leaf):
+                    current = parent.existing(leaf)
+                    if current and stat.S_ISREG(current.st_mode) and not redirects(current) and current.st_size == size:
+                        candidates[index] = current
+        matches.update((i, match) for i, match, _ in inspect_files(candidates, 0) if match is not None)
+    if matches:
+        reused = {i for i, match in matches.items() if use_match(i, match)}
+        large = deque(i for i in large if i not in reused)
+        batches = deque(remaining for batch in batches if (remaining := [i for i in batch if i not in reused]))
+
+    if order_needed:
+        # Keep all streams available for the pieces of one file, but wait for its
+        # verified publication to release the old allocation before starting the next.
+        rest = set(large).union(i for batch in batches for i in batch)
+        ordered = [i for i in order_needed if i in rest]
+        large = deque(ordered + sorted(rest.difference(ordered)))
+        batches.clear()
 
     unpublished = []
     current = None
@@ -1280,20 +1399,23 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
         left -= len(offsets)
         return offsets
 
-    def take():
+    def take(idle):
         nonlocal current
         with turn:
             if batches:
                 indexes = batches.popleft()
             else:
-                offsets = order(current) if current else []
-                if not offsets:
-                    if not large:
+                while not (offsets := order(current) if current else []):
+                    if not large or failed.is_set():
                         return None
+                    if order_needed and unpublished:
+                        if not idle:
+                            return None
+                        turn.wait()
+                        continue
                     current = File(large.popleft())
                     unpublished.append(current)
-                    offsets = order(current)
-                    if not offsets:
+                    if current.size == 0:
                         return Verification(current)
                 file, indexes = current, None
         return SmallFiles(indexes) if indexes else Pieces(file, offsets)
@@ -1302,7 +1424,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
         under_way = deque()
         try:
             while not failed.is_set():
-                while len(under_way) < depth and (work := take()):
+                while len(under_way) < depth and (work := take(not under_way)):
                     channel.send(work.request)
                     under_way.append(work)
                 if not under_way:
@@ -1312,6 +1434,8 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                     under_way.append(after)
         except BaseException:
             failed.set()
+            with turn:
+                turn.notify_all()
             raise
 
     pool = ThreadPoolExecutor(max_workers=len(channels))

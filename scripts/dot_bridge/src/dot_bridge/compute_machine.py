@@ -8,6 +8,7 @@ import re
 import sys
 import time
 
+from .copy_space import HOST_ROOM_BYTES
 from .compute_exchange import host_command
 from .compute_draft import grant_ended, reply_lost
 from .compute_errors import printable
@@ -24,7 +25,6 @@ DISK_WARN_PERCENT = 85
 MEMORY_WARN_PERCENT = 85
 BUSY_ANSWER_S = 8  # One look takes about a second. A machine that needs longer lets logins wait too.
 BUSY_LOAD = 4  # Programs that wait for each processor, over five minutes.
-HOST_ROOM_BYTES = 2 * 10**9
 MISSED_LOOKS = 2
 # One program for a plain machine and for a guest. The process limit of a guest is that of its own kernel. `portal`
 # says whether anything accepts connections on the port of the owner portal. `busy_us` and the bytes of the network

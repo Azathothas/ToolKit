@@ -155,3 +155,18 @@ def owned_by_user(fd):
             kernel.LocalFree(descriptor)
     finally:
         close(token)
+
+
+def change_time(fd):
+    """NT change time, including writes that subsequently restore LastWriteTime."""
+
+    class BasicInfo(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_longlong) for name in ("created", "accessed", "written", "changed")] + [
+            ("attributes", wintypes.DWORD)
+        ]
+
+    info = BasicInfo()
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    if kernel.GetFileInformationByHandleEx(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
+        return info.changed or None
+    return None

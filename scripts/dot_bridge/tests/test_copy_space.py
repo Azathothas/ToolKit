@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Drive both ordinary copy peers using an in-process channel."""
 
+import errno
 import os
 import queue
 import stat
@@ -23,27 +24,34 @@ class Channel:
         return message
 
 
-def transfer(source, target, *, manifest_update=None):
-    requests, replies = queue.Queue(), queue.Queue()
+def transfer(source, target, *, manifest_update=None, streams=1):
     rows, manifest = copy_peer.listed(source)
     if manifest_update:
         manifest_update(manifest)
+    sums = files.Sums([size for _, size, _ in rows])
+    channels, senders = [], []
 
-    def serve():
+    def serve(requests, replies):
         try:
-            files.serve(Channel(replies, requests), source, rows)
+            files.serve(Channel(replies, requests), source, rows, sums)
         except Exception as exc:
             replies.put(exc)
 
-    sender = threading.Thread(target=serve)
-    sender.start()
+    for _ in range(streams):
+        requests, replies = queue.Queue(), queue.Queue()
+        channels.append(Channel(requests, replies))
+        sender = threading.Thread(target=serve, args=(requests, replies))
+        sender.start()
+        senders.append(sender)
     events = []
     try:
-        files.receive([Channel(requests, replies)], target, manifest, events.append)
+        files.receive(channels, target, manifest, events.append)
     finally:
-        requests.put(b"")
-        sender.join(30)
-    assert not sender.is_alive()
+        for channel in channels:
+            channel.send(b"")
+        for sender in senders:
+            sender.join(30)
+            assert not sender.is_alive()
     return events[-1]
 
 
@@ -122,3 +130,179 @@ def test_existing_source_link_group_is_updated_together(tmp_path):
     transfer(src, dst)
     assert os.path.samestat(original, (dst / "a").stat())
     assert (dst / "b").samefile(dst / "a")
+
+
+def exercise_capacity(source, volume):
+    import shutil
+
+    source.mkdir()
+    target = volume / "tree"
+    data = b"abcdefgh" * (6 * 131072)
+    original = source / "file"
+    original.write_bytes(data)
+    # Only eight MiB are available above the reserve.
+    assert transfer(source, target)["sent"] == len(data)
+    dest = target / "file"
+    original_info = dest.stat()
+    os.utime(dest, ns=(1_700_000_000_000_000_000,) * 2)
+    assert transfer(source, target)["sent"] == 0
+    assert os.path.samestat(dest.stat(), original_info)
+    assert dest.stat().st_mtime_ns == original.stat().st_mtime_ns
+    # One changed piece requires a whole replacement stage. Nor may a directory
+    # that precedes it in the manifest appear before the decision.
+    (source / "before").mkdir()
+    with original.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        stream.write(b"!")
+    with pytest.raises(OSError, match="bytes") as refused:
+        transfer(source, target)
+    assert refused.value.errno == errno.ENOSPC
+    assert list(target.iterdir()) == [dest] and dest.read_bytes() == data
+    assert (source / "before").is_dir()
+    # A new root on the same volume cannot fit either.
+    other = volume / "new"
+    with pytest.raises(OSError, match="bytes"):
+        transfer(source, other)
+    assert not other.exists()
+    shutil.rmtree(target)
+    original.unlink()
+    (source / "before").rmdir()
+    target.mkdir()
+    for name in ("one", "two"):
+        for folder in (source, target):
+            path = folder / name
+            path.write_bytes(b"x" * (32 << 10))
+            path.chmod(0o640 if folder == source else 0o600)
+    before = [(target / n).stat() for n in ("one", "two")]
+    (volume / "occupied").write_bytes(bytes((8 << 20) - (64 << 10) - 4096))
+    assert transfer(source, target)["sent"] == 0
+    assert all(os.path.samestat((target / n).stat(), info) for n, info in zip(("one", "two"), before))
+
+
+def test_tmpfs_copy_admission(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    volume = tmp_path / "volume"
+    volume.mkdir()
+    reserve = 2_000_000_000
+    size = reserve + (8 << 20)
+    if sys.platform.startswith("linux") and shutil.which("bwrap"):
+        argv = [
+            "bwrap",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev-bind",
+            "/dev",
+            "/dev",
+            "--bind",
+            str(tmp_path),
+            str(tmp_path),
+            "--size",
+            str(size),
+            "--tmpfs",
+            str(volume),
+        ]
+        if subprocess.run([*argv, "true"], capture_output=True).returncode == 0:
+            subprocess.run([*argv, sys.executable, "-B", str(Path(__file__)), str(tmp_path)], check=True)
+            return
+    # Mountless hosts model only the capacity signal. The system says whether
+    # there is space for the actual fixture and reports the allocated file sizes.
+    if shutil.disk_usage(tmp_path).free < (32 << 20):
+        pytest.skip("The fixture requires 32 MiB of real scratch space")
+    from dot_bridge import copy_space
+
+    def available(path):
+        used = sum(p.stat().st_size for p in volume.rglob("*") if p.is_file())
+        return copy_space.Room(max(0, size - used - reserve), None, 4096)
+
+    monkeypatch.setattr(copy_space, "available", available)
+    exercise_capacity(tmp_path / "source", volume)
+
+
+def test_inode_refusal_precedes_mkdir(tmp_path, monkeypatch):
+    from dot_bridge import copy_space
+
+    source, target = tmp_path / "from", tmp_path / "to"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "one").touch()
+    (source / "sub" / "two").touch()
+    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(1 << 30, 2, 4096))
+    monkeypatch.setattr(files.Directory, "mkdir", lambda *args: pytest.fail("mkdir before refusal"))
+    with pytest.raises(OSError, match="inodes") as exc:
+        transfer(source, target)
+    assert exc.value.errno == errno.ENOSPC and "2 free inodes" in str(exc.value)
+    assert not target.exists()
+
+
+def test_sparse_data_and_link_are_charged_once(tmp_path, monkeypatch):
+    from dot_bridge import copy_space
+
+    source, target = tmp_path / "from", tmp_path / "to"
+    source.mkdir()
+    path = source / "data"
+    with path.open("wb") as f:
+        f.write(b"x")
+        f.seek(32 * files.PIECE)
+        f.write(b"y")
+    if not hasattr(path.stat(), "st_blocks") or path.stat().st_blocks * 512 >= path.stat().st_size:
+        pytest.skip("This scratch filesystem does not report sparse allocation")
+    os.link(path, source / "alias")
+    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(8192, 5, 4096))
+    transfer(source, target)
+    assert (target / "alias").samefile(target / "data")
+    assert (target / "data").stat().st_blocks * 512 <= 8192
+
+
+def test_only_one_replacement_stage_needs_to_fit(tmp_path, monkeypatch):
+    import contextlib
+    from dot_bridge import copy_space
+
+    source, target = tmp_path / "from", tmp_path / "to"
+    source.mkdir()
+    target.mkdir()
+    for name in ("a", "b", "c"):
+        (source / name).write_bytes(name.encode() * (2 * files.PIECE))
+        (target / name).write_bytes(b"!" * (2 * files.PIECE))
+    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(2 * files.PIECE, 3, 4096))
+    stage = files.stage_at
+    active = set()
+
+    @contextlib.contextmanager
+    def counted(parent, name, *args, **kwargs):
+        assert not active
+        active.add(name)
+        try:
+            with stage(parent, name, *args, **kwargs) as f:
+                yield f
+        finally:
+            active.remove(name)
+
+    monkeypatch.setattr(files, "stage_at", counted)
+    report = transfer(source, target, streams=4)
+    assert report["sent"] == 6 * files.PIECE
+    for path in source.iterdir():
+        assert path.read_bytes() == (target / path.name).read_bytes()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unknown_destination_capacity_preserves_transfer(tmp_path, monkeypatch, legacy):
+    from dot_bridge import copy_space
+
+    source, target = tmp_path / "from", tmp_path / "to"
+    source.mkdir()
+    (source / "one").write_bytes(b"ok")
+    monkeypatch.setattr(copy_space, "available", lambda _: None if not legacy else pytest.fail("legacy peer probed"))
+    transfer(source, target, manifest_update=lambda m: m.pop("piece_inventory") if legacy else None)
+    assert (target / "one").read_bytes() == b"ok"
+
+
+if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+
+    root = Path(sys.argv[1])
+    exercise_capacity(root / "source", root / "volume")

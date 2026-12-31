@@ -142,6 +142,7 @@ def bundle(way):
             "copy_peer.py",
             "copy_files.py",
             "copy_policy.py",
+            "copy_space.py",
             "copy_windows.py",
             "relay_copy.py",
             "ssh_family.py",
