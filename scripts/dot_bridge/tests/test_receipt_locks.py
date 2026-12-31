@@ -25,13 +25,17 @@ WORKER = """
 import os, sys, time
 from pathlib import Path
 from dot_bridge import replay
-home, key, mode, seconds = Path(sys.argv[1]), sys.argv[2], sys.argv[3], float(sys.argv[4])
+home, key, mode = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+seconds = float(sys.argv[4]) if len(sys.argv) > 4 else None
 inside = home / "inside"
 if mode == "hold":
     with replay.claim(home, key) as receipt:
         receipt.save(state="submitting", created_at=time.time())
         print("held", flush=True)
-        time.sleep(seconds)
+        if seconds is None:
+            sys.stdin.readline()
+        else:
+            time.sleep(seconds)
         receipt.rejected()
 else:
     print("ready", flush=True)
@@ -73,9 +77,12 @@ def sweep(home):
         pass
 
 
-def spawn(home, key, mode, seconds):
+def spawn(home, key, mode, seconds=None):
+    argv = [sys.executable, "-c", WORKER, str(home), key, mode]
+    if seconds is not None:
+        argv.append(str(seconds))
     process = subprocess.Popen(
-        [sys.executable, "-c", WORKER, str(home), key, mode, str(seconds)],
+        argv,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -151,14 +158,29 @@ def test_processes_never_overlap(tmp_path, mode):
     assert (folder(tmp_path) / (A + ".json")).exists() == (mode == "keep")
 
 
-def test_killed_owner_frees_the_conversation(tmp_path):
-    process = spawn(tmp_path, A, "hold", 60)
-    threading.Timer(0.3, process.kill).start()
-    started = time.monotonic()
-    with replay.claim(tmp_path, A) as receipt:
-        assert time.monotonic() - started < 4
-        assert receipt.data["state"] == "submitting"
-    process.wait()
+def test_killed_owner_frees_the_conversation(tmp_path, monkeypatch):
+    process = spawn(tmp_path, A, "hold")
+    owner = folder(tmp_path) / (A + ".owner.lock")
+
+    class KillOnContention(replay.FileLock):
+        def acquire(self, *args, **kwargs):
+            try:
+                return super().acquire(*args, **kwargs)
+            except replay.Timeout:
+                if Path(self.lock_file) == owner and process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=30)
+                raise
+
+    monkeypatch.setattr(replay, "FileLock", KillOnContention)
+    monkeypatch.setattr(replay, "OWNER_WAIT_S", 4)
+    try:
+        with replay.claim(tmp_path, A) as receipt:
+            assert process.poll() is not None
+            assert receipt.data["state"] == "submitting"
+    finally:
+        process.kill()
+        process.communicate(timeout=30)
     assert owner_files(tmp_path) == []
 
 

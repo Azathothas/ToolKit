@@ -1735,22 +1735,21 @@ test_reader_stop.py	420	test_a_repeat_at_another_gateway_of_the_home	time.sleep	
 test_reader_stop.py	455	test_failed_repeat_keeps_unread_turn_deadline	READER_TIMEOUT_S	0.0
 test_receipt_locks.py	24	<module>	embedded time.sleep	computed
 test_receipt_locks.py	24	<module>	embedded time.sleep	0.002
-test_receipt_locks.py	68	repeat	time.sleep	0.05
-test_receipt_locks.py	110	h	Harness(confirm_wait_seconds)	0.0
-test_receipt_locks.py	118	test_unrelated_conversations_never_wait	OWNER_WAIT_S	0.0
-test_receipt_locks.py	128	test_second_writer_of_one_conversation_is_refused	OWNER_WAIT_S	0.3
-test_receipt_locks.py	143	test_processes_never_overlap	spawn(seconds)	2.0
-test_receipt_locks.py	159	test_killed_owner_frees_the_conversation	time.monotonic() - started	4.0
-test_receipt_locks.py	180	test_receipt_removed_while_others_wait	spawn(seconds)	0.5
-test_receipt_locks.py	191	test_receipt_removed_while_others_wait.wait	time.sleep	0.02
-test_receipt_locks.py	224	test_many_conversations_on_few_guards.work	time.sleep	0.05
-test_receipt_locks.py	272	test_threads_queue_for_a_guard	time.sleep	0.1
-test_receipt_locks.py	313	test_gateway_names_a_busy_store_and_waits_for_a_second_writer	OWNER_WAIT_S	0.2
-test_receipt_locks.py	314	test_gateway_names_a_busy_store_and_waits_for_a_second_writer	GUARD_WAIT_S	0.2
-test_receipt_locks.py	331	test_gateway_names_a_busy_store_and_waits_for_a_second_writer	time.sleep	0.6
-test_receipt_locks.py	365	test_pooled_conversations_never_wait_for_unrelated_work	second	2.0
-test_receipt_locks.py	372	test_pooled_conversations_never_wait_for_unrelated_work	lock(wait)	1.0
-test_receipt_locks.py	374	test_pooled_conversations_never_wait_for_unrelated_work	lock(wait)	0.3
+test_receipt_locks.py	72	repeat	time.sleep	0.05
+test_receipt_locks.py	117	h	Harness(confirm_wait_seconds)	0.0
+test_receipt_locks.py	125	test_unrelated_conversations_never_wait	OWNER_WAIT_S	0.0
+test_receipt_locks.py	135	test_second_writer_of_one_conversation_is_refused	OWNER_WAIT_S	0.3
+test_receipt_locks.py	150	test_processes_never_overlap	spawn(seconds)	2.0
+test_receipt_locks.py	202	test_receipt_removed_while_others_wait	spawn(seconds)	0.5
+test_receipt_locks.py	213	test_receipt_removed_while_others_wait.wait	time.sleep	0.02
+test_receipt_locks.py	246	test_many_conversations_on_few_guards.work	time.sleep	0.05
+test_receipt_locks.py	294	test_threads_queue_for_a_guard	time.sleep	0.1
+test_receipt_locks.py	335	test_gateway_names_a_busy_store_and_waits_for_a_second_writer	OWNER_WAIT_S	0.2
+test_receipt_locks.py	336	test_gateway_names_a_busy_store_and_waits_for_a_second_writer	GUARD_WAIT_S	0.2
+test_receipt_locks.py	353	test_gateway_names_a_busy_store_and_waits_for_a_second_writer	time.sleep	0.6
+test_receipt_locks.py	387	test_pooled_conversations_never_wait_for_unrelated_work	second	2.0
+test_receipt_locks.py	394	test_pooled_conversations_never_wait_for_unrelated_work	lock(wait)	1.0
+test_receipt_locks.py	396	test_pooled_conversations_never_wait_for_unrelated_work	lock(wait)	0.3
 test_refusal_clock.py	74	test_fenced_reader_uses_elapsed_refusal_time	Mock(tool_deadline_s)	1.0
 test_refusal_clock.py	86	test_fenced_reader_uses_elapsed_refusal_time	elapsed	1.0
 test_relay_copy.py	76	hub.clean	time.sleep	0.05
