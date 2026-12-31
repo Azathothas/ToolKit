@@ -69,6 +69,9 @@ def checked_changes(delta, worker):
             f"The previous workspace check was incomplete. Inspect it with dot_bridge compute status {worker}.",
             code="replacement_unverified",
         )
+    from .compute_replace_work import require_encodable_names
+
+    require_encodable_names(delta["changed"], worker, accessible=True)
     return delta["changed"], delta["copied"], delta["sources"]
 
 

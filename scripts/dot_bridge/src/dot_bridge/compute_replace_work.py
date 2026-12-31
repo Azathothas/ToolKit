@@ -387,6 +387,21 @@ def inventory(manager, item, worker, names=()):
     return checked_inventory(item, worker, found, names)
 
 
+def require_encodable_names(names, worker, *, accessible):
+    if invalid := [name for name in names if re.search(r"[\ud800-\udfff]", name)]:
+        paths = named_entries(sorted(invalid))
+        next_step = (
+            f"Inspect them with dot_bridge compute ssh {worker} -- ls -lab /workspace."
+            if accessible
+            else f"Inspect the reserved candidate with dot_bridge compute status {worker}."
+        )
+        raise BridgeError(
+            f"These names on {worker} are not valid UTF-8: {paths}. {next_step}",
+            code="replacement_unverified",
+            details={"unencodable_paths": paths, "handle": worker},
+        )
+
+
 def checked_inventory(item, worker, found, names=()):
     if not isinstance(found, dict) or not all(
         isinstance(name, str)
@@ -401,18 +416,7 @@ def checked_inventory(item, worker, found, names=()):
             f"The inventory of /workspace could not be read. {on_source(item)}. {go_on(item)}",
             code="replacement_unverified",
         )
-    if invalid := [name for name in found if re.search(r"[\ud800-\udfff]", name)]:
-        paths = named_entries(sorted(invalid))
-        next_step = (
-            f"Inspect them with dot_bridge compute ssh {worker} -- ls -lab /workspace."
-            if worker == item["handle"] or item.get("new") == worker
-            else f"Inspect the reserved candidate with dot_bridge compute status {worker}."
-        )
-        raise BridgeError(
-            f"These names on {worker} are not valid UTF-8: {paths}. {next_step}",
-            code="replacement_unverified",
-            details={"unencodable_paths": paths, "handle": worker},
-        )
+    require_encodable_names(found, worker, accessible=worker == item["handle"] or item.get("new") == worker)
     marker = replace_files.MOVE_NOTICE
     if worker == item["handle"] and marker in found:
         if found[marker] == item.get("notice_digest"):

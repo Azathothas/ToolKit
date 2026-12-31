@@ -985,3 +985,14 @@ def test_retirement_reports_a_top_level_deletion_from_a_legacy_handover(swapped,
     assert code == 1 and OLD in swapped.rows
     assert result["machines"][0]["left_behind"]["changed_paths"] == ["project"]
     assert not result["machines"][0]["copy_commands"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux byte filenames")
+def test_retirement_refuses_an_unencodable_nested_copy_operand(swapped, disks):
+    path = disks[0][OLD] / "project" / os.fsdecode(b"late-\xff")
+    path.write_bytes(b"late work")
+    with pytest.raises(BridgeError) as caught:
+        swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    assert caught.value.code == "replacement_unverified"
+    assert r"late-\udcff" in str(caught.value)
+    assert OLD in swapped.rows and path.read_bytes() == b"late work"
