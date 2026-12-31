@@ -93,8 +93,8 @@ def test_plain_scope_distinguishes_another_account_from_unreadable_user_work():
     from dot_bridge.compute_clone_proof import scoped_blockers
 
     observed = dict(
-        files=[dict(path="/home/extra", reason="present on source", plain_limit="requires another owner")],
-        unknown=["/root", "/home/extra", "/workspace/unreadable", "open files of process 2"],
+        files=[dict(path="/home/user", reason="present on source", plain_limit="requires another owner")],
+        unknown=["/root", "/home/user", "/workspace/unreadable", "open files of process 2"],
     )
     assert scoped_blockers(observed, privileged=False) == ["/workspace/unreadable", "open files of process 2"]
     assert "open files of process 2" in scoped_blockers(observed, privileged=True)

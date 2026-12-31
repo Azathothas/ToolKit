@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: 0BSD
+import hashlib
 import json
 
 from dot_bridge import compute_clone_guest as guest
@@ -23,7 +24,7 @@ def test_inventory_names_files_and_uses_package_evidence(tmp_path):
     put(
         tmp_path,
         "/var/lib/dpkg/info/sample.md5sums",
-        "00000000000000000000000000000000  etc/sample\n51037a4a37730f52c8732586d3aaa316  etc/unchanged\n",
+        "0" * 32 + f"  etc/sample\n{hashlib.md5(b'same', usedforsecurity=False).hexdigest()}  etc/unchanged\n",
     )
     result = guest.inventory(tmp_path, run=lambda *args: None, privileged=False)
     rows = {r["path"]: r for r in result["files"]}
