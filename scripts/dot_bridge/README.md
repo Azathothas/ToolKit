@@ -799,7 +799,7 @@ dot_bridge events --until machine.back=NAME
 | Work or an incomplete check on the previous machine | `machine.replaced_has_changes` |
 | Service, one event for many machines | `service.outage`, `service.outage_ended` |
 | Quiet measurement window | `lease.quiet`, `lease.quiet_ended` |
-| Lease | `lease.renewed`, `lease.renewal_failed`, `lease.ended`, `lease.ending`, `lease.closing` |
+| Lease | `lease.renewed`, `lease.renewal_failed`, `lease.journal_failed`, `lease.ended`, `lease.ending`, `lease.closing` |
 | Disk | `disk.high` |
 | Memory | `memory.high` |
 | Job of `compute job` | `job.finished`, `job.lost`. The subject is `LEASE/JOB`. They come with the next look at the machine, within about 4 minutes |
