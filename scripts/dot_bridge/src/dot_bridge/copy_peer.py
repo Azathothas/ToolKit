@@ -197,10 +197,10 @@ def place(cfg):
     return Path(path)
 
 
-def listed(root, replacement=None):
+def listed(root, replacement=None, state_directory=None):
     metadata, omitted, state = {}, [], []
     warnings = {}
-    rows = files.inventory(root, metadata, omitted, state, warnings, replacement=replacement)
+    rows = files.inventory(root, metadata, omitted, state, warnings, state_directory, replacement=replacement)
     return rows, {
         "name": root.resolve().name,
         "source_path": str(root.resolve()),
@@ -328,7 +328,7 @@ def endpoint(cfg):
     root = place(cfg)
     rows, ready = None, {}
     if cfg["source"]:
-        rows, ready["manifest"] = listed(root, cfg.get("replacement"))
+        rows, ready["manifest"] = listed(root, cfg.get("replacement"), cfg.get("state_directory"))
     with contextlib.ExitStack() as resources:
         ctx = None
         if cfg["server"]:

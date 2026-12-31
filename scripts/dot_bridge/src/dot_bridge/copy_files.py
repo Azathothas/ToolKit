@@ -72,11 +72,13 @@ def replacement_archive(path, operation, *, source=False):
     return True
 
 
-def state_identities(root, skipped):
+def state_identities(root, skipped, state_directory):
     """Index known machine files by identity without opening their contents."""
     home = Path.home()
     locations = {root.parent, home, home / ".ssh", home / "relay", Path(tempfile.gettempdir())}
     protected = set(skipped)
+    if state_directory:
+        protected.add(Path(state_directory))
     for setting, default in (("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude")):
         protected.add(home / default / ".dot_bridge")
         if profile := os.environ.get(setting):
@@ -131,7 +133,9 @@ def state_identities(root, skipped):
     return identities, unreadable
 
 
-def inventory(root, metadata=None, omitted=None, omitted_state=None, warnings=None, *, replacement=None):
+def inventory(
+    root, metadata=None, omitted=None, omitted_state=None, warnings=None, state_directory=None, *, replacement=None
+):
     rows = []
     metadata = {} if metadata is None else metadata
     omitted = [] if omitted is None else omitted
@@ -200,7 +204,7 @@ def inventory(root, metadata=None, omitted=None, omitted_state=None, warnings=No
     visit(root, [])
     excluded = set()
     if inodes:
-        protected, unreadable = state_identities(resolved_root, skipped)
+        protected, unreadable = state_identities(resolved_root, skipped, state_directory)
         for key, aliases in inodes.items():
             if key in protected or (unreadable and len(aliases) != aliases[0][1]):
                 excluded.update(index for index, _ in aliases)

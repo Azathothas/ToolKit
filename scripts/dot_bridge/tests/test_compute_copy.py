@@ -1858,3 +1858,67 @@ def test_last_copy_line_counts_omissions(many, monkeypatch, multiple):
     final = err.splitlines()[-1]
     assert "3 entries omitted" in final
     assert all(repr(name) in final for name in ("listener.pid", "broken", "denied"))
+
+
+def test_local_source_uses_selected_profile(folders, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    src, _ = folders
+    profile = src.parent / "profiles" / "selected"
+    state = profile / ".dot_bridge" / "state"
+    state.parent.mkdir(parents=True)
+    state.touch()
+    os.link(state, src / "work")
+    args = _build_parser().parse_args(["compute", "copy", str(src / "work"), "ssh://remote/dst", "--json"])
+    manager = SimpleNamespace(home=profile)
+
+    def launch(end):
+        if end.kind == "local":
+            return [sys.executable, "-I", "-m", "dot_bridge.copy_peer"]
+        reject = 'import sys; b=sys.stdin.buffer; b.read(int(b.readline())); b.readline(); print(\'{"error":"receiver stopped","exit":1}\')'
+        return [sys.executable, "-c", reject]
+
+    monkeypatch.setattr(copy.ssh_family, "open_ssh", subprocess.Popen)
+    monkeypatch.setattr(copy, "routes", lambda *a, **kw: contextlib.nullcontext((launch, [])))
+    _, code = copy.command(manager, args)
+    assert code == 1
+    assert "hard link to machine state" in capsys.readouterr().err
+
+
+def test_known_state_outside_source(tmp_path, monkeypatch):
+    from dot_bridge import copy_peer
+
+    work = tmp_path / "work"
+    work.mkdir()
+    for index, name in enumerate(
+        (
+            ".dot-bridge-lease",
+            ".dtn/state",
+            ".ssh/authorized_keys2",
+            ".local/state/dot-bridge-group/lease/host",
+            ".config/dot_bridge/state",
+            ".cache/dot-bridge/state",
+            ".local/share/dot-bridge-cloud-worker/receipt",
+            ".dot-bridge-install-fixture/receipt",
+            "relay/pair-one.json",
+            ".local/state/ssh/listener.pid",
+        )
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        os.link(path, work / str(index))
+    system = tmp_path / "system"
+    ssh = system / "ssh"
+    ssh.mkdir(parents=True)
+    key = ssh / "ssh_host_fixture_key"
+    key.touch()
+    os.link(key, work / "system-key")
+    if os.name == "nt":
+        monkeypatch.setenv("PROGRAMDATA", str(system))
+    else:
+        original = Path.iterdir
+        monkeypatch.setattr(Path, "iterdir", lambda path: original(ssh if path == Path("/etc/ssh") else path))
+    _, manifest = copy_peer.listed(work)
+    assert manifest["entries"] == [([], None)]
+    assert set(manifest["omitted_links"]) == {p.name for p in work.iterdir()}

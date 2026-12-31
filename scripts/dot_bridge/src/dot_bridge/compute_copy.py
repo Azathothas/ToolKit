@@ -63,6 +63,7 @@ class Endpoint:
     missing: bool = field(default=False, compare=False, init=False)
     replacement: str = field(default="", compare=False)
     copy: str = field(default="", compare=False)  # The same in all tries of one copy.
+    state_directory: str | None = field(default=None, compare=False)
 
 
 def windows_drive_present(letter):
@@ -394,6 +395,8 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             elif way == RELAY:
                 cfg.update(podnet=grant["podnet"])
             elif end.kind == "local":
+                if i == 0 and end.state_directory:
+                    cfg["state_directory"] = end.state_directory
                 cfg.update(forward=reach(ends[server], forward), host=ends[server].host)
             with contextlib.suppress(OSError):  # An end that is gone already has its reason, and it is read below.
                 if end.kind != "local":
@@ -977,6 +980,8 @@ def command(manager, args):
         if len(set(places)) != len(places):
             raise ValidationError("Name each destination once.")
         source = endpoint(args.source, manager)
+        if manager is not None and source.kind == "local":
+            source.state_directory = str(manager.home / ".dot_bridge")
         pairs = [(place, [source, endpoint(place, manager)]) for place in places]
         for _, ends in pairs:
             if any(not e.path or "\x00" in e.path for e in ends):
