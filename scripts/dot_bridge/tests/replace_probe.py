@@ -17,6 +17,7 @@ from replace_repos import git_receipt
 archive = root / "received.tar"
 target = root.with_name(root.name + "-work")
 repos = root / "repos"
+ORIGINAL_TIME = (1700000000000000000, 1700000000000000000)
 
 
 def seed():
@@ -52,6 +53,7 @@ def interrupt(digest, victim):
     state.mkdir(mode=0o700, parents=True)
     with target.open("x") as stream:
         stream.write("old")
+    os.utime(target, ns=ORIGINAL_TIME)
     result = subprocess.run(
         [sys.executable, "-IB", __file__, "child", digest, victim.split("-")[0]], capture_output=True, timeout=60
     )
@@ -110,6 +112,7 @@ def verify(digest):
     if helper.read_text() != Path(files.__file__).read_text():
         raise RuntimeError("helper changed")
     target.write_text("old")
+    os.utime(target, ns=ORIGINAL_TIME)
     files.clear_incoming(target, archive)
     target.unlink()
     helper.unlink()

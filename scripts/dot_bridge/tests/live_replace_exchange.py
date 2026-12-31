@@ -4,13 +4,15 @@
 import sys
 
 from dot_bridge.compute_exchange import probe_argv
-from replace_drill import MissingRecovery, run
+from replace_drill import ExchangeFailure, run
 
 
 def drill(left, right):
     for guest in (left, right):
         if guest.ssh(*probe_argv()) != "ready":
-            raise MissingRecovery
+            raise ExchangeFailure(
+                "Both guests need login-time exchange recovery, so use two guests started with the current kit."
+            )
     for source, winner in ((left, right), (right, left)):
         source.run("seed-save")
         digest = source.send(winner, "input")
@@ -18,7 +20,9 @@ def drill(left, right):
             winner.run("interrupt", digest, victim)
             # A new SSH session must see the saved bytes before it does anything.
             if winner.ssh("cat", winner.root + "-work") != "saved":
-                raise ValueError("save displaced")
+                raise ExchangeFailure(
+                    "The next guest login did not restore the saved file, so inspect the pending exchange on the winner."
+                )
             winner.run("verify", digest)
 
 

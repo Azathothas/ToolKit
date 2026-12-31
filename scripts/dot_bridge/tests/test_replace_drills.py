@@ -76,3 +76,23 @@ def test_old_guest_drill_names_missing_login_recovery(monkeypatch, capsys):
     output = capsys.readouterr()
     assert "exchange recovery" in output.err
     assert output.out.strip() == "FAIL"
+
+
+def test_unrecovered_save_names_the_failed_login_check(monkeypatch, capsys):
+    from dot_bridge.compute_exchange import probe_argv
+
+    def compute(action, *args):
+        if action == "ssh":
+            if list(args[2:]) == probe_argv():
+                return "ready"
+            if "pack" in args:
+                return "a" * 64
+            if "cat" in args:
+                return "incoming"
+        return ""
+
+    monkeypatch.setattr(replace_drill, "compute", compute)
+    assert replace_drill.run(live_replace_exchange.drill, ["left", "right"]) == 1
+    output = capsys.readouterr()
+    assert "did not restore the saved file" in output.err
+    assert "ValueError" not in output.err and output.out.strip() == "FAIL"
