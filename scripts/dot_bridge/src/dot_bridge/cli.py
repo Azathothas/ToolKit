@@ -3156,10 +3156,18 @@ def _doctor_report(args, pctx, cli_info, binary):
     issues.extend(desktop_issues)
     advisories.extend(desktop_advice)
 
-    from .doctor import approval_advisories, profile_permissions, source_discovery, unconfigured_gateway
+    from .doctor import (
+        approval_advisories,
+        profile_permissions,
+        source_discovery,
+        ssh_path_advisory,
+        unconfigured_gateway,
+    )
 
     advisories.extend(approval_advisories(args.claude_config_dir, args.all_claude_profiles))
     advisories.extend(profile_permissions(pctx.codex_home))
+    if advice := ssh_path_advisory(pctx.codex_home):
+        advisories.append(advice)
 
     try:
         stale = unconfigured_gateway(pctx)

@@ -888,11 +888,16 @@ def resolve_handle(manager, host, *, records=None):
     return handle_of(host)
 
 
+def ssh_path(path):
+    """The two Windows SSH clients both accept forward slashes, including the leading pair of a UNC path."""
+    return str(path).replace("\\", "/") if os.name == "nt" else str(path)
+
+
 def dot_bridge_argv(home):
     """This interpreter and package, the same profile. For a process that this one starts now."""
     import sys
 
-    return [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home.resolve())]
+    return [ssh_path(sys.executable), "-I", "-m", "dot_bridge", "--codex-home", ssh_path(home.resolve())]
 
 
 def installed_argv(home):
@@ -906,7 +911,7 @@ def installed_argv(home):
         raise ValidationError(
             f"A saved file needs the installed command {launcher}, which is missing. Install it again."
         )
-    return [launcher, "--codex-home", str(home.resolve())]
+    return [ssh_path(launcher), "--codex-home", ssh_path(home.resolve())]
 
 
 def command_text(argv):
@@ -921,6 +926,19 @@ def proxy_argv(home, worker):
 
 def proxy_command(argv):
     return command_text(argv).replace("%", "%%")
+
+
+def known_hosts_command(argv):
+    # OpenSSH splits this into argv itself. It stats argv[0] literally and expands tokens in the remaining words.
+    program, *args = argv
+    words = [program, *(arg.replace("%", "%%") for arg in args)]
+    if os.name != "nt":
+        return command_text(words)
+    # The bridge prefix consists solely of Windows paths and fixed options. Double quotes protect
+    # spaces and apostrophes from OpenSSH's argument splitter. Dollar signs stay literal here.
+    text = " ".join(word if re.fullmatch(r"[\w./:@%+=,-]+", word) else f'"{word}"' for word in words)
+    require(not any(ord(c) < 32 for c in text), "Invalid command path.")
+    return text
 
 
 def portal_token(directory):
@@ -1413,7 +1431,8 @@ def include_line(path):
     """The Include of one absolute file. Git's own ssh on Windows takes C:/x for a relative path, but knows /c/x.
 
     OpenSSH 10.0 replaces %h there, 9.5 does not. The wildcard ? means a % in both."""
-    names = [path.as_posix().replace("%", "?")]
+    # Include takes a glob. Match a literal opening bracket even when a neighboring profile fits the class.
+    names = [path.as_posix().replace("[", "[[]").replace("%", "?")]
     if drive := re.fullmatch(r"([A-Za-z]):(/.*)", names[0]):
         names.append(f"/{drive[1].lower()}{drive[2]}")
     return "Include " + " ".join(f'"{name}"' for name in names)
@@ -1489,8 +1508,8 @@ def ssh_config(home, route="auto", *, host=None, worker=None, replacement_copy=N
             "    UserKnownHostsFile none",
             "    GlobalKnownHostsFile none",
             "    CheckHostIP no",
-            "    KnownHostsCommand " + command_text([*base, "compute", "known-host"]).replace("%", "%%") + " " + target,
-            "    ProxyCommand " + command_text(proxy).replace("%", "%%") + " " + target,
+            "    KnownHostsCommand " + known_hosts_command([*base, "compute", "known-host"]) + " " + target,
+            "    ProxyCommand " + proxy_command(proxy) + " " + target,
             # Forwardings are the user's choice, on the command line or in the user's own Host blocks.
             "    # Forward ports as usual: ssh -L 8080:127.0.0.1:80 NAME" + SUFFIX + ", also -R, -D and -W.",
             "    ControlMaster no",

@@ -266,16 +266,18 @@ def test_no_update_removes_the_release_during_a_login(switched, monkeypatch):
 
 @pytest.mark.parametrize("installed", [True, False])
 def test_the_blocks_name_the_command_of_an_installation(tmp_path, monkeypatch, installed):
-    launcher = tmp_path / ("dot_bridge" + EXE)
+    launcher = tmp_path / "tools with spaces" / ("dot_bridge" + EXE)
+    launcher.parent.mkdir()
     if installed:
         launcher.touch()
         monkeypatch.setattr(install_mcp, "CHECKOUT", {})
         monkeypatch.setattr(install_mcp, "launcher_command", lambda: str(launcher))
     text = session.ssh_config(tmp_path)
-    program = str(launcher) if installed else sys.executable
-    split = (lambda text: text.split()) if os.name == "nt" else shlex.split
-    found = [split(line)[1] for line in text.splitlines() if "compute proxy" in line or "compute known-host" in line]
-    assert [name.strip('"') for name in found] == [program, program], json.dumps(found)
+    program = (launcher if installed else Path(sys.executable)).as_posix()
+    found = [
+        shlex.split(line)[1] for line in text.splitlines() if "compute proxy" in line or "compute known-host" in line
+    ]
+    assert found == [program, program], json.dumps(found)
     if installed:  # The Python of one release would work only until the next update.
         launcher.unlink()
         with pytest.raises(ValidationError, match="which is missing. Install it again"):
@@ -303,3 +305,18 @@ def test_openssh_finds_the_key_in_every_home(tmp_path, monkeypatch, name):
         said = log.read_text(encoding="utf-8", errors="replace")
         used = [line.partition("identity file ")[2] for line in said.splitlines() if "identity file " in line]
         assert any("client type " in line and not line.endswith(" type -1") for line in used), (host, said[-1500:])
+
+
+def test_openssh_includes_only_the_named_bracketed_profile(tmp_path):
+    home = tmp_path / "profile[ab]"
+    for profile, port in ((home, 2101), (tmp_path / "profilea", 2102)):
+        names = session.names_file(profile)
+        names.parent.mkdir(parents=True)
+        names.write_text(f"Host box.dbr\n    Port {port}\n", encoding="utf-8")
+    saved = tmp_path / "saved.conf"
+    saved.write_text(session.ssh_config(home, "portal"), encoding="utf-8")
+    ssh = os.environ.get("DOT_BRIDGE_TEST_SSH") or binary("ssh")
+    settings = subprocess.check_output(
+        [ssh, "-G", "-F", saved.as_posix(), "box.dbr"], stdin=subprocess.DEVNULL, text=True, timeout=15
+    )
+    assert "port 2101" in settings.splitlines()

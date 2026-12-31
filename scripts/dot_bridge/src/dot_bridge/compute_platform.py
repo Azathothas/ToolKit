@@ -160,12 +160,22 @@ def program_argv(home):
 
 
 def server_argv(program, row):
-    from .compute_session import proxy_command
+    from .compute_session import proxy_command, ssh_path
 
     name = row["environment_id"]
     plain = isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][\w.:-]{0,199}", name, re.ASCII)
     require(plain, "Invalid environment id.")  # It becomes part of a command that a shell reads.
-    tunnel = [*program, "tcp-tunnel", "--environment-id", name, "--port", "22", "--transport", TRANSPORT]
+    tunnel = [
+        ssh_path(program[0]),
+        *program[1:],
+        "tcp-tunnel",
+        "--environment-id",
+        name,
+        "--port",
+        "22",
+        "--transport",
+        TRANSPORT,
+    ]
     argv = [compute_keys.binary("ssh"), "-F", "none", "-T"]
     for option in (
         "ProxyCommand=" + proxy_command(tunnel),

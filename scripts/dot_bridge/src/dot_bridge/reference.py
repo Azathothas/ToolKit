@@ -2464,6 +2464,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
+     On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git’s SSH can misread it.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.

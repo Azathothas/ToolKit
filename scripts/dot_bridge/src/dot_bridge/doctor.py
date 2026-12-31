@@ -2,6 +2,7 @@
 """Profile diagnostics shared by the offline and live doctor paths."""
 
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -139,6 +140,12 @@ def readiness(home: Path, *, catalog_age: int | None, dot_limited: bool, codex_c
         "dot_limited": dot_limited,
         "codex_credits": "enabled" if codex_credits else "disabled",
     }
+
+
+def ssh_path_advisory(home):
+    if sys.platform == "win32" and any(char in str(home) for char in "$&"):
+        return "On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git’s SSH can misread it."
+    return None
 
 
 def profile_permissions(home):
