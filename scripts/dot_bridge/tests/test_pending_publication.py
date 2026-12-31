@@ -247,6 +247,7 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
         report = updater.update_release(args)
         assert "error" not in report, report.get("error")
         assert report["path_version"] == expected
+        assert report["status"] == "publication_deferred" and report["finished"] is False
         assert report["gateways"][str(home)] == running
         assert json.loads((stage / "plan.json").read_bytes())["new"] == name
         assert (bins / launcher.name).read_text() == "original"

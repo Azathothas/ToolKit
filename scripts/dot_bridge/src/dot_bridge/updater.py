@@ -1303,7 +1303,7 @@ def pending_launchers(root):
         return []  # The helper may have just finished.
 
 
-def publication_preview(blocked, bins, tag, *, install):
+def publication_preview(blocked, bins, tag, *, install=None):
     from .upgrade_install import holders, owner_counts
 
     launchers = {}
@@ -1313,18 +1313,30 @@ def publication_preview(blocked, bins, tag, *, install):
         launchers[name] = counts
         programs = ", ".join(f"{app} ({count})" for app, count in counts.items())
         details.append(f"{name}: {programs or 'no holder identified'}")
-    action = "install and select" if install else "select"
-    return {
-        "status": "publication_deferred",
-        "launchers": launchers,
-        "message": (
-            f"The update would {action} {tag}. Launcher replacement will finish automatically. "
-            f"Waiting for {'; '.join(details)}."
-        ),
-    }
+    waiting = "; ".join(details)
+    if install is None:
+        message = (
+            f"{TAG.fullmatch(tag)[1]} is selected. Launcher replacement is waiting for {waiting}. "
+            "Close those programs when ready. Replacement finishes automatically. "
+            "New commands use the selected release now. Open programs keep running."
+        )
+    else:
+        action = "install and select" if install else "select"
+        message = (
+            f"The update would {action} {tag}. Launcher replacement will finish automatically. Waiting for {waiting}."
+        )
+    return {"status": "publication_deferred", "launchers": launchers, "message": message}
 
 
 def update_release(args, *, ask=None):
+    report = _update_release(args, ask=ask)
+    report["finished"] = (
+        "path_version" in report and "error" not in report and report.get("status") != "publication_deferred"
+    )
+    return report
+
+
+def _update_release(args, *, ask=None):
     report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
     keep_gateways = getattr(args, "keep_gateways", False)
     if keep_gateways:
@@ -1452,7 +1464,8 @@ def update_release(args, *, ask=None):
             mode="dry_run" if args.dry_run else "apply",
         )
         preserve_gateways = keep_gateways
-        if os.name == "nt" and (blocked := pending_launchers(root)):
+        blocked = pending_launchers(root) if os.name == "nt" else []
+        if blocked:
             preserve_gateways = True
             report["gateway_policy"] = (
                 "Running gateways keep their current versions while launcher replacement is pending."
@@ -1729,6 +1742,7 @@ def update_release(args, *, ask=None):
                     replace_first(root, launcher, uv, tag, command[-1])
                 except PublicationDeferred as exc:
                     report.pop("old_base", None)
+                    report["publication"] = publication_preview(exc.blocked, launcher.parent, tag)
                     report["status"] = "publication_deferred"
                     report["first_installation"].update(
                         status="publication_deferred",
@@ -1745,6 +1759,9 @@ def update_release(args, *, ask=None):
                     report["first_installation"].update(
                         status="replaced", message="The public launchers now start the replacement installation."
                     )
+        if blocked and "publication" not in report and (blocked := pending_launchers(root)):
+            report["publication"] = publication_preview(blocked, launcher.parent, tag)
+            report["status"] = "publication_deferred"
         summarize()
         return report
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, BridgeError) as exc:

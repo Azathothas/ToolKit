@@ -1373,3 +1373,42 @@ def test_update_preserves_install_folder_advice_when_windows_target_is_too_long(
     report = updater.update_release(args)
     assert "limit 251" in report["error"]
     assert "install.ps1" in report["install_folder"]
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_deferred_update_finishes_with_what_to_close(update, monkeypatch, capsys, as_json):
+    from dot_bridge.cli import main
+
+    args, _, home, _ = update
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.2", None))
+
+    def defer(*_):
+        raise upgrade_install.PublicationDeferred({"dot_bridge.exe": [88]}, automatic=True)
+
+    monkeypatch.setattr(updater, "replace_first", defer)
+    monkeypatch.setattr(upgrade_install, "owner_names", lambda _: ["editor.exe"])
+    monkeypatch.setattr(upgrade_install, "holders", lambda _: [88])
+    monkeypatch.setattr(upgrade_install, "owner_counts", lambda _: {"editor.exe": 1})
+    code = main(["--codex-home", str(home), "update", "--to", args.to, *(["--json"] if as_json else [])])
+    out = capsys.readouterr().out
+    assert code == 13
+    if as_json:
+        report = json.loads(out)
+        assert report["finished"] is False and report["profile_errors"] == 0
+        last = report["publication"]["message"]
+    else:
+        last = out.splitlines()[-1]
+    for word in ("2.0.0", "selected", "launcher", "editor.exe", "automatically", "close", "commands"):
+        assert word in last.lower()
+
+
+def test_update_already_selected(update, monkeypatch, capsys):
+    from dot_bridge.cli import main
+
+    args, _, home, _ = update
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("2.0.0", None))
+    cmd = ["--codex-home", str(home), "update", "--to", args.to]
+    assert main(cmd) == 0
+    assert capsys.readouterr().out.lower().startswith("already at 2.0.0")
+    assert main([*cmd, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["finished"] is True

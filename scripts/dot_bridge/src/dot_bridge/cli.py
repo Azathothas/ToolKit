@@ -3684,9 +3684,20 @@ def main(argv: list[str] | None = None) -> int:
             if not args.as_json and result.get("status") == "unsupported_installation":
                 print(result["error"], file=sys.stderr)
                 return 1
+            if (
+                not args.as_json
+                and result.get("finished")
+                and not result["install_required"]
+                and result["previous_version"] == result["tag"]
+                and "first_installation" not in result
+            ):
+                print(f"Already at {result['path_version']}.")
             _emit(result, as_json=args.as_json)
-            # A path_version means that the release is in place. The installers use 13 for the same case.
-            return 0 if "error" not in result else 13 if "path_version" in result else 1
+            if not args.as_json and "publication" in result:
+                print(result["publication"]["message"])
+            if "path_version" in result and not result["finished"]:
+                return 13
+            return int("error" in result)
 
         if args.command == "post-install":
             from .post_install import post_install

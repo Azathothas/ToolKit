@@ -109,8 +109,9 @@ def test_open_clients_across_install_preview_and_pin(pc, windows_installer):
         for args in (["--to", old], []):
             preview = json.loads(pc.run(pc.launcher, "update", *args, "--dry-run", "--json").stdout)
             assert preview["publication"]["launchers"]["dot_bridge.exe"]["editor.exe"] == 16
-            result = json.loads(pc.run(pc.launcher, "update", *args, "--json").stdout)
+            result = json.loads(pc.run(pc.launcher, "update", *args, "--json", expected=13).stdout)
             version = json.loads(pc.run(pc.launcher, "version", "--json").stdout)
+            assert not result["finished"] and "editor.exe" in result["publication"]["message"]
             assert version["version"] == result["path_version"]
             assert result["tag"] == (old if args else preview["tag"])
             assert version["publication_state"] == "publication_deferred"

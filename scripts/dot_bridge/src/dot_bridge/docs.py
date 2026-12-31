@@ -361,7 +361,7 @@ def exit_codes_text():
         10: "Local setup succeeded. Run the sign-in command it printed.",
         post_install.NEEDS_CONFIRMATION: "A decision is pending. Review the plan interactively.",
         12: "The installer found a process using the installation. Close the listed programs and retry.",
-        13: "The release is installed and doctor or a client profile has something left. Read the last lines and follow them.",
+        13: "The release is installed. Launcher replacement, doctor checks or client repairs remain. Follow the last lines.",
         14: "The POSIX installer timed out waiting for another writer. Wait for the named operation to finish and retry.",
         post_install.CODEX_DOWNLOAD_FAILED: "The optional Codex CLI download failed. When the release site is reachable, run `dot_bridge post-install`.",
         compute_job.LOST: "The job was lost. Check its last recorded output.",
@@ -1461,6 +1461,8 @@ def release_install(known, *, skill=False, profile=False):
         "\n\nRoutine cleanup waits at least 24 hours. Explicit uninstall removes idle versions immediately. "
         "Close the listed programs. Then run the installer again to retry cleanup.\n\n"
         "When install.ps1 reports `publication_deferred`, a launcher is in use. "
+        "An update waiting for launcher replacement exits with 13. "
+        "`dot_bridge update --json` reports `finished: true` after a successful update. Previews report `false`.\n\n"
         "Preview waiting launchers and their holders with `dot_bridge update --dry-run`. "
         "Use `dot_bridge update` while clients and gateways stay running. "
         "To roll back, use `dot_bridge update --to TAG`. "
