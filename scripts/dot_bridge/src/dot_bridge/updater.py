@@ -727,8 +727,8 @@ def number(tag):
 
 def needs_first_publication(base_tag, tag):
     base, target = number(base_tag), number(tag)
-    # 0.2.0 fixed configuration forwarding. 0.2.2 keeps the new updater reachable across a rollback.
-    return any(base < boundary <= target for boundary in (FORWARDS_SINCE, (0, 2, 2)))
+    # Configuration forwarding, updater reachability across pins, then windowless gateway tasks.
+    return any(base < boundary <= target for boundary in (FORWARDS_SINCE, (0, 2, 2), (0, 2, 4)))
 
 
 def replacement_command(tag):
@@ -935,10 +935,15 @@ def released_update_probe(root):
         record = read_shared(journal)
     except FileNotFoundError:
         return problem
-    if not record.startswith("{") or json.loads(record).get("publishes_first"):
+    if not record.startswith("{"):
         return problem
     base = installed_base_tag(root)
     if not base or not needs_first_publication(base, tag):
+        return None
+    # 0.2.2 and 0.2.3 set True even when they skipped their own base.
+    # New writers identify the target they handle. Older bases already cross the 0.2.2 boundary.
+    publisher = json.loads(record).get("publishes_first")
+    if publisher and (publisher == tag or number(base) < (0, 2, 2)):
         return None
     if not released_writer_active(root):
         return None  # An abandoned journal belongs to rollback.
@@ -1657,7 +1662,7 @@ def update_release(args, *, ask=None):
                 else {"selection": active, "stops": {}, "version": TAG.fullmatch(active or base_tag)[1]}
             )
 
-            record["publishes_first"] = True
+            record["publishes_first"] = tag
 
             def stopped(home, instance):
                 record["stops"][str(home)] = instance

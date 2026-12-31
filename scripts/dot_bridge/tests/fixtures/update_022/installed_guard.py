@@ -49,6 +49,8 @@ def install():
         from release_transport import mirror
 
         mirror(protect)
+        if os.environ.get("UPGRADE_TEST_TASKS"):
+            windows_tasks(Path(os.environ["UPGRADE_TEST_TASKS"]))
         fault = os.environ.get("DOT_BRIDGE_TEST_FAILURE")
         if "update" in sys.argv and fault and fault != "network":
             from faults import arm
@@ -95,3 +97,26 @@ def install():
                     print(os.getpid(), file=receipt)
 
             compute_lifecycle.renew = renew
+
+
+def windows_tasks(folder):
+    """Persist Task Scheduler XML across launches without touching the host scheduler."""
+    import xml.etree.ElementTree as ET
+    from types import SimpleNamespace
+    from dot_bridge import user_scheduler as scheduler
+
+    scheduler.sys = SimpleNamespace(platform="win32", base_prefix=sys.base_prefix)
+    scheduler.os = SimpleNamespace(name="nt", path=os.path, fsencode=os.fsencode, replace=os.replace)
+
+    def run(argv, **kwargs):
+        if argv[0] == "whoami":
+            return SimpleNamespace(stdout='"user","SID"')
+        assert argv[:3] == ["schtasks.exe", "/Create", "/TN"]
+        (folder / argv[3]).write_bytes(Path(argv[5]).read_bytes())
+
+    def read_task(name):
+        path = folder / name
+        return (ET.fromstring(path.read_bytes()), True) if path.exists() else None
+
+    scheduler.run = run
+    scheduler.read_task = read_task

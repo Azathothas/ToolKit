@@ -113,11 +113,17 @@ def test_update_leaves_task_alone(task, case):
     assert not state["calls"] and receipt.read_bytes() == before
 
 
-def test_update_refreshes_the_shipped_check(task):
+@pytest.mark.parametrize("patch", [2, 3, 4])
+def test_update_refreshes_the_shipped_check(task, patch):
+    import history
+
+    history.need(f"dot-bridge-v0.2.{patch}")
     import subprocess
 
     args, spec, old, helper, receipt, state = task
-    previous = subprocess.check_output(["git", "show", "3dd89c019:scripts/dot_bridge/src/dot_bridge/user_scheduler.py"])
+    previous = subprocess.check_output(
+        ["git", "show", f"dot-bridge-v0.2.{patch}:scripts/dot_bridge/src/dot_bridge/user_scheduler.py"]
+    )
     helper.write_bytes(previous.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     assert scheduler.upgrade_gateway_task(*args)
     assert helper.read_bytes() == Path(scheduler.__file__).read_bytes()
@@ -403,3 +409,40 @@ def test_release_notes_describe_the_scheduled_check_upgrade():
     notes = (Path(__file__).resolve().parents[1] / "NOTES-new.md").read_text(encoding="utf-8")
     assert "the update changes the scheduled gateway check" in notes.lower()
     assert "background programs open no console window" not in notes
+
+
+def test_every_published_check_can_migrate():
+    import subprocess
+    import history
+
+    history.need("dot-bridge-v0.2.2")
+    tags = subprocess.check_output(["git", "tag", "-l", "dot-bridge-v*"], text=True)
+    for tag in tags.splitlines():
+        if tuple(map(int, tag.removeprefix("dot-bridge-v").split("."))) < (0, 2, 2):
+            continue
+        source = subprocess.check_output(["git", "show", f"{tag}:scripts/dot_bridge/src/dot_bridge/user_scheduler.py"])
+        assert source == Path(scheduler.__file__).read_bytes().replace(b"\r\n", b"\n") or scheduler.shipped_check(
+            source
+        ), tag
+
+
+def test_retained_024_dispatcher_accepts_the_migrated_gateway(task, monkeypatch, tmp_path):
+    import history
+    from dot_bridge import release_layout, updater
+
+    args, spec, _, helper, receipt, state = task
+    root = tmp_path / "tools/dot-bridge"
+    site = root / ("Lib/site-packages" if updater.os.name == "nt" else "lib/python3.13/site-packages")
+    (site / "dot_bridge-0.2.4.dist-info").mkdir(parents=True)
+    path = "src/dot_bridge/user_scheduler.py"
+    history.unpack(tmp_path, "dot-bridge-v0.2.4", path)
+    released = tmp_path / path
+    (site / "dot_bridge").mkdir()
+    (site / "dot_bridge/user_scheduler.py").write_bytes(released.read_bytes())
+    helper.write_bytes(released.read_bytes())
+    monkeypatch.setattr(release_layout, "install_root", lambda: root)
+    assert scheduler.upgrade_gateway_task(*args)
+    assert json.loads(receipt.read_bytes()) == spec
+    assert Path(scheduler.fields(state["xml"])[1]).name == "pythonw.exe"
+    assert helper.read_bytes() == released.read_bytes()
+    assert not scheduler.upgrade_gateway_task(*args, preview=True)

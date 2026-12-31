@@ -268,3 +268,65 @@ def test_installation_started_at_0115(pc):
     assert json.loads(pc.run(cli, "version", "--json").stdout)["version"] == "0.2.5"
     settings = json.loads((Path(pc.env["CODEX_HOME"]) / ".dot_bridge/gateway-settings.json").read_bytes())
     assert settings["port"] == 18124 and settings["mode"] == "worker"
+
+
+@pytest.mark.parametrize("open_app", [False, True])
+def test_first_copy_and_both_tasks(pc, open_app):
+    from contextlib import nullcontext
+    from test_open_clients_022 import connected
+    import xml.etree.ElementTree as ET
+    from dot_bridge import user_scheduler
+
+    pc.env["UPGRADE_TEST_TASKS"] = str(pc.tmp)
+    cli = pc.launcher
+    home = Path(pc.env["CODEX_HOME"])
+    pc.run(cli, "gateway", "configure", "--mode", "worker", "--port", "18124")
+    settings = home / ".dot_bridge/gateway-settings.json"
+    before = settings.read_bytes()
+    pc.run(
+        pc.root / pc.python,
+        "-IB",
+        "-c",
+        """
+from pathlib import Path
+from dot_bridge import user_scheduler as s
+import json, sys
+for kind in (s.GATEWAY, s.LEASES):
+    spec = s.settings(Path(sys.argv[1]), Path(sys.argv[2]), kind)
+    helper = Path(spec['helper'])
+    s.atomic(helper, Path(s.__file__).read_bytes())
+    s.atomic(helper.with_name('receipt.json'), json.dumps(spec).encode())
+    s.enable(spec, False)
+""",
+        home,
+        cli,
+    )
+    with connected(pc, "upgrade", "0.2.2") if open_app else nullcontext() as app:
+        report = json.loads(pc.run(cli, "update", "--to", TAG, "--json").stdout)
+        assert report["path_version"] == "0.2.5"
+        deadline = time.monotonic() + 60
+        while True:
+            info = json.loads(pc.run(cli, "version", "--json").stdout)
+            assert info["version"] == "0.2.5"
+            state = info.get("first_installation")
+            if not state:
+                break
+            assert state["status"] == "pending" and time.monotonic() < deadline, state
+        if app:
+            app.request("ping")
+            if os.name == "nt":
+                assert info["publication_state"] == "publication_deferred"
+        for command in ("gateway", "compute"):
+            row = json.loads(pc.run(cli, command, "autostart", "status", "--json").stdout)
+            assert row["registered"] and not row["drift"]
+            xml = ET.fromstring((pc.tmp / row["name"]).read_bytes())
+            assert Path(user_scheduler.fields(xml)[1]).name == "pythonw.exe"
+            assert Path(row["helper"]).read_bytes() == Path(user_scheduler.__file__).read_bytes()
+    assert settings.read_bytes() == before
+    if os.name == "nt":
+        deadline = time.monotonic() + 90
+        while json.loads(pc.run(cli, "version", "--json").stdout).get("publication_state") == "publication_deferred":
+            assert time.monotonic() < deadline
+    previous = "dot-bridge-v0.2.2"
+    assert json.loads(pc.run(cli, "update", "--to", previous, "--json").stdout)["path_version"] == "0.2.2"
+    assert json.loads(pc.run(cli, "version", "--json").stdout)["version"] == "0.2.2"

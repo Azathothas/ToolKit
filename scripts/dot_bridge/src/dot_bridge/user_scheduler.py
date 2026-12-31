@@ -436,8 +436,27 @@ def _register_xml(name, xml, existing):
 
 
 def shipped_check(content):
-    shipped = "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf"  # PinnedSha256
-    return hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest() == shipped
+    return hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest() in {
+        "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf",  # PinnedSha256 0.2.2
+        "0ea1529433e237d5c242c614b594d4c434b814674fd6f708f267a52b504fa482",  # PinnedSha256 0.2.3 and 0.2.4
+    }
+
+
+def _check_source(kind):
+    # A retained 0.2.4 installation answers gateway registration commands itself.
+    # It accepts its own helper but cannot recognize a later digest list.
+    if kind == GATEWAY:
+        from .release_layout import install_root
+        from .updater import installed_base_tag
+
+        root = install_root()
+        if installed_base_tag(root) == "dot-bridge-v0.2.4":
+            pattern = "Lib/site-packages" if (root / "Lib/site-packages").is_dir() else "lib/python*/site-packages"
+            for source in root.glob(f"{pattern}/dot_bridge/user_scheduler.py"):
+                content = read(source)
+                if shipped_check(content):
+                    return content
+    return Path(__file__).read_bytes()
 
 
 def upgrade_gateway_task(home, launcher, *, preview=False):
@@ -456,10 +475,16 @@ def upgrade_scheduled_check(home, launcher, kind, *, preview=False):
     except FileNotFoundError:
         return False
     if not windows_gateway(spec):
-        if saved != spec or not helper.is_file() or not shipped_check(read(helper)) or inspect(spec) != (True, False):
+        if saved != spec or not helper.is_file():
+            return False
+        existing = read(helper)
+        if not shipped_check(existing) or inspect(spec) != (True, False):
+            return False
+        source = _check_source(kind)
+        if existing == source:
             return False
         if not preview:
-            atomic(helper, Path(__file__).read_bytes())
+            atomic(helper, source)
         return True
 
     import xml.etree.ElementTree as ET
@@ -485,14 +510,16 @@ def upgrade_scheduled_check(home, launcher, kind, *, preview=False):
         if actual != _task_definition(expected, name):
             return False
 
-    refresh = not helper.exists() or shipped_check(read(helper))
+    existing = read(helper) if helper.exists() else None
+    source = _check_source(kind) if existing is None or shipped_check(existing) else existing
+    refresh = existing != source
     if not preview:
         if change_action:
             _register_xml(name, xml, True)
             if windows_registration(spec) != (True, False, spec["python"]):
                 raise OSError("The gateway task differs after registration.")
         if refresh:
-            atomic(helper, Path(__file__).read_bytes())
+            atomic(helper, source)
         if saved != spec:
             atomic(receipt, json.dumps(spec).encode())
     return change_action or refresh or saved != spec

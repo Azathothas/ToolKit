@@ -404,3 +404,10 @@ def test_only_a_running_replacement_is_waited_for(replaced_in_the_background):
     assert updater.replacement_runs(root)  # Queued just now. The helper starts.
     intent.write_text(json.dumps({"status": "manual"}))
     assert not updater.replacement_runs(root)
+
+
+@pytest.mark.parametrize("patch", [2, 3, 4])
+def test_first_gateway_autostart_boundary(patch):
+    base = f"dot-bridge-v0.2.{patch}"
+    assert updater.needs_first_publication(base, "dot-bridge-v0.2.5") == (patch < 4)
+    assert not updater.needs_first_publication(base, "dot-bridge-v0.2.2")

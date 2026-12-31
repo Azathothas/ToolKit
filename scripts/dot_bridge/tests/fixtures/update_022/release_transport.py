@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import socket
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -15,6 +16,14 @@ def mirror(protect):
         "dot-bridge-v0.2.2": os.environ["UPGRADE_TEST_PREVIOUS"],
         "dot-bridge-v0.2.5": os.environ["UPGRADE_TEST_CANDIDATE"],
     }
+
+    # The selected updater also installs the first copy in a detached interpreter.
+    if "finish_first_update" in " ".join(sys.orig_argv) or "update" in sys.argv:
+        from dot_bridge import updater
+
+        if hasattr(updater, "pinned_archive"):
+            updater.pinned_archive = lambda tag: (wheels[tag], None)
+            updater.release = lambda tag: tag or "dot-bridge-v0.2.5"
 
     urlopen = urllib.request.urlopen
     start = subprocess.Popen.__init__
