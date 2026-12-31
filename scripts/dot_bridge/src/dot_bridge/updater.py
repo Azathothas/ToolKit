@@ -1132,7 +1132,7 @@ def left_behind(tag, homes, launcher):
     return found, guests
 
 
-def guests_after_downgrade(tag, homes, launcher, *, previous, development):
+def guests_after_downgrade(tag, homes, launcher, *, previous, development, initial=None):
     """Read local receipts. The two releases before beta.31 accept the same whole guest kits."""
     from .compute_guest import known_kits
     from .compute_session import alias_of, valid_alias
@@ -1152,7 +1152,10 @@ def guests_after_downgrade(tag, homes, launcher, *, previous, development):
         errors = {}
         look = command_line([launcher, "--codex-home", home, "compute", "list"])
         try:
-            rows = Environments(home, None, None).records(errors=errors)
+            if initial is not None and home in initial:
+                rows, errors = initial[home]
+            else:
+                rows = Environments(home, None, None).records(errors=errors)
             for handle, row in rows.items():
                 member = row.get("compute")
                 if not isinstance(member, dict) or "guest_options" not in member:
@@ -1173,7 +1176,7 @@ def guests_after_downgrade(tag, homes, launcher, *, previous, development):
     return found
 
 
-def renewed_for_ever(tag, homes, launcher):
+def renewed_for_ever(tag, homes, launcher, initial):
     """The machines from before a replacement that the timer of `tag` would never let end, with both ways out."""
     from .compute_lifecycle import utc
     from .env_access import Environments
@@ -1184,7 +1187,9 @@ def renewed_for_ever(tag, homes, launcher):
     found = []
     for home in homes:
         try:  # Nobody renews a record that cannot be read, so it holds nothing back here.
-            rows = Environments(home, None, None).records(errors={})
+            errors = {}
+            rows = Environments(home, None, None).records(errors=errors)
+            initial[home] = rows, errors
         except BridgeError:
             continue
         for handle, row in rows.items():
@@ -1420,7 +1425,9 @@ def update_release(args, *, ask=None):
             if not args.dry_run and not (ask and ask(f"{text} Go back all the same?")):
                 raise ValueError(f"{text} Nothing was changed. End them first: {'; '.join(m['end'] for m in machines)}")
         confirmations = []
-        if kept := renewed_for_ever(tag, checked_homes, launcher):
+        # Both warnings describe one snapshot. The check before publication must read fresh records.
+        initial = {}
+        if kept := renewed_for_ever(tag, checked_homes, launcher, initial):
             report["kept_machines"] = kept
             names = ", ".join(row["name"] + (f" (ends {row['ends_at']})" if row["ends_at"] else "") for row in kept)
             text = (
@@ -1437,9 +1444,14 @@ def update_release(args, *, ask=None):
             )
         other_warning = report.get("warning")
 
-        def scan_guests():
+        def scan_guests(snapshot=None):
             return guests_after_downgrade(
-                tag, checked_homes, launcher, previous=active or base_tag, development=not active and base_commit
+                tag,
+                checked_homes,
+                launcher,
+                previous=active or base_tag,
+                development=not active and base_commit,
+                initial=snapshot,
             )
 
         def guest_confirmation(guests):
@@ -1458,7 +1470,8 @@ def update_release(args, *, ask=None):
                 f"{text} The version was not switched. To accept this warning, repeat with --yes.",
             )
 
-        guests = scan_guests()
+        guests = scan_guests(initial)
+        initial.clear()
         if guests:
             confirmation = guest_confirmation(guests)
             if not getattr(args, "yes", False):
