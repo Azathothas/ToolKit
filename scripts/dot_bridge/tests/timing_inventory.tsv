@@ -248,27 +248,25 @@ test_compute_clone_routes.py	94	test_slow_receipts_move_remaining_bytes_to_anoth
 test_compute_clone_routes.py	143	test_sixteen_streams_keep_working_past_a_slow_range.Sink.put	advanced.wait	2.0
 test_compute_clone_routes.py	167	test_repeated_breaks_resume_only_missing_bytes	routes.time.sleep	replacement
 test_compute_clone_routes.py	216	test_reconnect_repairs_an_earlier_gap_without_resending_other_ranges	routes.time.sleep	0.0
-test_compute_copy.py	27	relay	delay	0.0
-test_compute_copy.py	100	test_an_untouched_file_looks_the_same_by_path_and_when_open	time.sleep	0.05
-test_compute_copy.py	139	test_interrupted_or_changed	relay(delay)	0.015
-test_compute_copy.py	148	test_interrupted_or_changed	time.sleep	0.01
-test_compute_copy.py	190	ssh_config	time.sleep	0.05
-test_compute_copy.py	264	test_cli_reconnects_after_a_relay_cut.minted	relay(delay)	0.02
-test_compute_copy.py	272	test_cli_reconnects_after_a_relay_cut.minted.cut	time.sleep	0.01
-test_compute_copy.py	372	test_silent_helper_times_out	IDLE_TIMEOUT	0.4
-test_compute_copy.py	374	test_silent_helper_times_out	embedded time.sleep	4.0
-test_compute_copy.py	723	many.transfer	time.sleep	0.05
-test_compute_copy.py	813	test_ctrl_c_ends_all_copies_and_starts_none_again.transfer	time.sleep	1.0
-test_compute_copy.py	816	test_ctrl_c_ends_all_copies_and_starts_none_again.transfer	time.sleep	0.05
-test_compute_copy.py	881	test_both_logins_run_side_by_side	embedded time.sleep	2.0
-test_compute_copy.py	882	test_both_logins_run_side_by_side	embedded time.sleep	20.0
-test_compute_copy.py	912	test_interrupt_reaps_helpers_waiting_for_setup	embedded time.sleep	5.0
-test_compute_copy.py	913	test_interrupt_reaps_helpers_waiting_for_setup	time.monotonic() - start	3.0
-test_compute_copy.py	1283	test_tree_receipt_counts_only_extra_files	seconds	1.0
-test_compute_copy.py	1321	test_tree_receipt_reports_unreadable_destination_subtree	seconds	1.0
-test_compute_copy.py	1463	test_copy_accounts_for_relative_links_written_with_forward_slashes	dict(seconds)	1.0
-test_compute_copy.py	1473	test_copy_reports_excluded_machine_entries	dict(seconds)	1.0
-test_compute_copy.py	1668	test_receiver_link_privilege_preserves_files_and_reports_omissions	dict(seconds)	1.0
+test_compute_copy.py	28	relay	delay	0.0
+test_compute_copy.py	102	test_an_untouched_file_looks_the_same_by_path_and_when_open	time.sleep	0.05
+test_compute_copy.py	141	test_interrupted_or_changed	relay(delay)	0.015
+test_compute_copy.py	150	test_interrupted_or_changed	time.sleep	0.01
+test_compute_copy.py	192	ssh_config	time.sleep	0.05
+test_compute_copy.py	266	test_cli_reconnects_after_a_relay_cut.minted	relay(delay)	0.02
+test_compute_copy.py	274	test_cli_reconnects_after_a_relay_cut.minted.cut	time.sleep	0.01
+test_compute_copy.py	374	test_silent_helper_times_out	IDLE_TIMEOUT	0.4
+test_compute_copy.py	376	test_silent_helper_times_out	embedded time.sleep	4.0
+test_compute_copy.py	725	many.transfer	time.sleep	0.05
+test_compute_copy.py	815	test_ctrl_c_ends_all_copies_and_starts_none_again.transfer	time.sleep	1.0
+test_compute_copy.py	818	test_ctrl_c_ends_all_copies_and_starts_none_again.transfer	time.sleep	0.05
+test_compute_copy.py	932	test_interrupt_reaps_helpers_waiting_for_setup	embedded time.sleep	5.0
+test_compute_copy.py	933	test_interrupt_reaps_helpers_waiting_for_setup	time.monotonic() - start	3.0
+test_compute_copy.py	1303	test_tree_receipt_counts_only_extra_files	seconds	1.0
+test_compute_copy.py	1341	test_tree_receipt_reports_unreadable_destination_subtree	seconds	1.0
+test_compute_copy.py	1482	test_copy_accounts_for_relative_links_written_with_forward_slashes	dict(seconds)	1.0
+test_compute_copy.py	1523	test_copy_reports_excluded_machine_entries	dict(seconds)	1.0
+test_compute_copy.py	1687	test_receiver_link_privilege_preserves_files_and_reports_omissions	dict(seconds)	1.0
 test_compute_dial.py	73	dialed	session.time.sleep	0.0
 test_compute_dial.py	448	test_first_blocked_handshake_reports_progress_before_any_retry.open_socket	noticed.wait	1.0
 test_compute_dial.py	453	test_first_blocked_handshake_reports_progress_before_any_retry	SETUP_NOTICE_SECONDS	0.02
