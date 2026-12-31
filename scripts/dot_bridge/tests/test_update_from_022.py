@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import subprocess
-import sys
+import sysconfig
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 from conftest import write_auth_json
 from ports import free_port
+from dot_bridge.errors import redact_text
 import home_021
 import pytest
 
@@ -28,14 +29,37 @@ TAG = "dot-bridge-v0.2.3"
 
 
 @pytest.fixture
-def pc(tmp_path, request):
+def pc(tmp_path_factory, request):
+    # Keep the nested Windows wheel libraries within the native launcher's path limit.
+    tmp_path = tmp_path_factory.mktemp("pc")
     home = tmp_path / "home/user"
     home.mkdir(parents=True)
     bins, tools = tmp_path / "bin", tmp_path / "tools"
     exe = ".exe" if os.name == "nt" else ""
     launcher = bins / ("dot_bridge" + exe)
     root = tools / "dot-bridge"
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("DOT_BRIDGE", "CG_", "CLAUDE", "CODEX"))}
+    # A release test needs the OS runtime and its package mirror. Give the child only those inputs.
+    inputs = {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "PYTHONUTF8",
+        "PYTHONDONTWRITEBYTECODE",
+        "UV_CACHE_DIR",
+        "UV_PYTHON_INSTALL_DIR",
+        "UV_PYTHON_PREFERENCE",
+        "UV_CONFIG_FILE",
+        "UV_FIND_LINKS",
+    }
+    env = {k: v for k, v in os.environ.items() if k.upper() in inputs}
     env.update(
         HOME=str(home),
         USERPROFILE=str(home),
@@ -58,8 +82,6 @@ def pc(tmp_path, request):
         DOT_BRIDGE_ASB_URL="http://127.0.0.1:1",
     )
     Path(env["CODEX_HOME"]).mkdir()
-    for var in ("VIRTUAL_ENV", "PYTHONHOME"):
-        env.pop(var, None)
 
     def run(*args, expected=0, stdin="", extra=None):
         done = subprocess.run(
@@ -73,7 +95,7 @@ def pc(tmp_path, request):
                 reason = None
             pytest.fail(
                 f"{Path(args[0]).name} returned {done.returncode} (expected {expected}): "
-                f"{reason or done.stderr[-1200:]}",
+                f"{redact_text(str(reason or done.stderr))[-1200:]}",
                 pytrace=False,
             )
         return done
@@ -105,7 +127,7 @@ def pc(tmp_path, request):
 
 
 def make_home(pc, *, seed="seed.py", name="made"):
-    # Run the release's own fleet fixture with its matching source and stand-in service.
+    # The installed wheel writes the profile. Borrow pytest from the test environment.
     release = Path(SOURCE).resolve()
     tests = pc.tmp / (name + "-tests")
     tests.mkdir()
@@ -113,11 +135,12 @@ def make_home(pc, *, seed="seed.py", name="made"):
     (tests / "seed_fleet.py").write_text(home_021.MAKER, encoding="utf-8")
     shutil.copyfile(FIXTURES / seed, tests / "test_seed.py")
     base = pc.tmp / name
-    paths = (release / "src", release / "tests", release / "tests/offline")
+    paths = (release / "tests", release / "tests/offline")
     result = pc.run(
-        sys.executable,
-        "-m",
-        "pytest",
+        pc.root / pc.python,
+        "-c",
+        "import sys; sys.path.append(sys.argv.pop(1)); import pytest; raise SystemExit(pytest.main(sys.argv[1:]))",
+        sysconfig.get_path("purelib"),
         "-p",
         "no:cacheprovider",
         "-o",
@@ -149,6 +172,7 @@ def services(pc, home):
     config = {"profiles": {n: {"codexHomeDir": str(h)} for n, h in members.items()}}
     Path(pc.env["CG_PROFILES_CONFIG"]).write_text(json.dumps(config), encoding="utf-8")
     pc.run(cli, "pool", "create", "team", "--members", "left,right", "--same-workspace", "--share-history")
+    pc.run(pc.root / pc.python, "-IB", FIXTURES / "managed_conversation.py", "start", home)
     pc.run(
         cli, "gateway", "configure", "--mode", "worker", "--port", str(port), "--dot-pool", "team", "--no-idle-refresh"
     )
@@ -220,6 +244,7 @@ def test_installed_upgrade_preserves_released_home(pc):
     ).keys()
     python = pc.root / ".bridge-versions" / TAG / "tools/dot-bridge" / pc.python
     pc.run(python, "-IB", FIXTURES / "read_home.py", home)
+    pc.run(python, "-IB", FIXTURES / "managed_conversation.py", "resume", home)
 
 
 @pytest.mark.parametrize("pc", ["legacy"], indirect=True)

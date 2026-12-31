@@ -11,6 +11,7 @@ from dot_bridge.analytics import AnalyticsLedger
 from dot_bridge.auth import AuthManager
 from dot_bridge.env_access import Environments
 from dot_bridge.compute_configurations import published
+from dot_bridge.compute_session import pinned_line
 from dot_bridge.gateway_share import CODEX, ShareLimit, Shares
 
 home = Path(sys.argv[1])
@@ -26,14 +27,17 @@ assert rows[third]["compute"]["assigned_to"] == "reader"
 assert list(rows[first]["compute"]["machine"]["jobs"].values()) == [["build", 0]]
 assert compute_share.views(rows[third]["compute"])[0]["state"] == "open"
 with compute_keys.directory(home, first) as folder:
-    assert set(compute_keys.read_pins(folder)) == {first}
+    pins = compute_keys.read_pins(folder)
+    assert set(pins) == {first}
+assert pinned_line(manager, first, first, rows[first]) == f"{first} {pins[first]}"
 assert AuthManager(home).read(refresh_if_expired=False).account_id
 assert cloud_worker_env.readiness_history(manager.asb, home)["managed"]["state"] == "ready"
 assert set(published(manager).values()) == {r["environment_config_id"] for r in rows.values()}
 for handle, row in rows.items():
     assert compute_draft.local(manager, handle, row) == row["compute"]
 ledger = AnalyticsLedger(home)
-assert ledger._segments() and len(ledger.read_records()) == 30
+assert ledger._segments()
+assert sorted(row["total_tokens"] for row in ledger.read_records()) == list(range(1050, 1080))
 store = affinity.Affinity(home / ".dot_bridge/pools/fixture")
 for n in range(3):
     with store.lock(

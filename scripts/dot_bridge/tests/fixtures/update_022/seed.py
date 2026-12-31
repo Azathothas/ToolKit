@@ -50,7 +50,11 @@ def test_seed(cloud, monkeypatch):
     worker = info["handles"][first]
     with compute_keys.directory(home, worker, create=True):
         pass
-    compute_keys.pin(home, worker, worker, host_key("stand-in"))
+    public = host_key("stand-in")
+    compute_keys.pin(home, worker, worker, public)
+    row = cloud.manager.record(worker)
+    row["compute"]["ssh"] = {"host_key": public}
+    cloud.manager._store(worker, row)
     monkeypatch.setattr(compute_admission, "prove", lambda *args: None)
     monkeypatch.setattr(compute_share, "on_machine", Machine())
     # The fleet fixture bypasses admission. Check the persisted principal and reservation for the share.

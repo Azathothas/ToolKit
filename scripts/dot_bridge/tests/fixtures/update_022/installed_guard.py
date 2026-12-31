@@ -32,6 +32,8 @@ def install():
 
     def local_start(self, argv, *args, **kwargs):
         name = Path(str(argv[0])).stem.lower() if isinstance(argv, (tuple, list)) else ""
+        if name in {"codex", "claude"}:
+            raise FileNotFoundError("The upgrade test has no external client")
         if name in {"schtasks", "systemctl", "launchctl"}:
             raise OSError("The upgrade test has no user scheduler")
         return start(self, argv, *args, **kwargs)
