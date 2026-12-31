@@ -143,7 +143,7 @@ NEEDS_SOMEBODY = {
         Invalid host alias.
         Invalid compute handle.
         Only the current layout is created.
-        Cannot secure the lease identity directory.
+        Cannot protect the lease identity directory {} in the selected profile. Give this folder owner-only permissions and retry.
         Invalid guest operation.
         No container route.
         Unknown proxy transport.

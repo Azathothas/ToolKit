@@ -594,3 +594,32 @@ def test_staged_inputs_are_bound_to_the_proven_container(lease, monkeypatch, cha
     with compute_guest.staged_inputs(staged), pytest.raises(InputsReady):
         compute_guest.setup(lease.m, HANDLE, row, "second" if changed else "first")
     assert normal.called == changed and live_ca.called != changed
+
+
+@pytest.mark.parametrize("operation", ["checkpoint", "retirement", "identity"])
+def test_private_directory_failure_names_folder_and_recovery(lease, monkeypatch, operation):  # noqa: F811
+    from dot_bridge import compute_keys
+
+    row = lease.m.record(HANDLE)
+    owner = compute_keys if operation == "identity" else checkpoint
+    attempted = []
+
+    def refuse(path):
+        attempted.append(path)
+        return False
+
+    monkeypatch.setattr(owner, "restrict_to_owner", refuse)
+    collection(lease, zip_bytes())
+    with pytest.raises(BridgeError) as failure:
+        if operation == "identity":
+            with compute_keys.directory(lease.m.home, HANDLE, create=True):
+                pytest.fail("identity directory accepted")
+        elif operation == "retirement":
+            checkpoint.incomplete_final_copy(lease.m, HANDLE, row)
+        else:
+            checkpoint.copy_outputs(lease.m, HANDLE, row)
+    assert len(attempted) == 1
+    assert str(attempted[0].relative_to(lease.m.home)) in str(failure.value)
+    assert str(lease.m.home) not in str(failure.value)
+    assert "selected profile" in str(failure.value)
+    assert "owner-only permissions" in str(failure.value)

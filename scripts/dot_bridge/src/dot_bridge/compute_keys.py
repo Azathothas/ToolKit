@@ -42,7 +42,11 @@ def directory(home, worker, *, create=False, suffix=".dbr"):
     # Named HANDLE.dbr so an ssh_config stanza can address the key as %n/client (see compute ssh-config).
     with pinned_parent(root, [".dot_bridge", "compute-ssh", worker + suffix], root.lstat(), create=create) as parent:
         if create:
-            require(restrict_to_owner(parent.path), "Cannot secure the lease identity directory.")
+            require(
+                restrict_to_owner(parent.path),
+                f"Cannot protect the lease identity directory {parent.path.relative_to(root)} in the selected profile. "
+                "Give this folder owner-only permissions and retry.",
+            )
         yield parent
 
 

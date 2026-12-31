@@ -68,7 +68,11 @@ def incomplete_final_copy(manager, worker, row, *, reason="guest_deleted", detai
     with pinned_parent(
         home, [".dot_bridge", "compute-output", worker, compute["generation"]], home.lstat(), create=True
     ) as directory:
-        require(restrict_to_owner(directory.path), "Cannot protect checkpoint directory.")
+        require(
+            restrict_to_owner(directory.path),
+            f"Cannot protect the checkpoint directory {directory.path.relative_to(home)} in the selected profile. "
+            "Give this folder owner-only permissions and retry.",
+        )
         with directory.stage("retirement.json", json.dumps(receipt, sort_keys=True).encode(), overwrite=True) as (
             publish,
             _,
@@ -363,7 +367,11 @@ def _copy_outputs(manager, worker, row, salvage):
     dirs = [".dot_bridge", "compute-output", worker, compute["generation"]]
     with pinned_parent(home, dirs, home.lstat(), create=True) as dest:
         dest.verify()
-        require(restrict_to_owner(dest.path), "Cannot protect checkpoint directory.")
+        require(
+            restrict_to_owner(dest.path),
+            f"Cannot protect the checkpoint directory {dest.path.relative_to(home)} in the selected profile. "
+            "Give this folder owner-only permissions and retry.",
+        )
         require_no_platform_state(script, token, worker)
         with authority_check(manager, worker, row):
             reply = run_in_target(
