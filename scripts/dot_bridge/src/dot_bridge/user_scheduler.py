@@ -48,9 +48,7 @@ def state_dir(name):
 def settings(home, launcher, kind=GATEWAY):
     name = user_id(home, kind)
     path = state_dir(name)
-    python = Path(sys.base_prefix) / ("python.exe" if os.name == "nt" else "bin/python3")
-    if os.name == "nt" and kind != GATEWAY:
-        python = python.with_name("pythonw.exe")  # python.exe opens a window at every check
+    python = Path(sys.base_prefix) / ("pythonw.exe" if os.name == "nt" else "bin/python3")
     from .registry import process as bridge_env
 
     return {
