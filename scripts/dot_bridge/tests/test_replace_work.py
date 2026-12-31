@@ -176,8 +176,10 @@ def test_guest_receives_repository_code_only_for_repository_checks(tmp_path, mon
         program = argv[3]
         assert ("def git_receipt(" in program) == (verb == "repos")
         program = program.replace('root = Path("/workspace")', "root = Path(" + repr(str(tmp_path)) + ")")
+        script = tmp_path / "guest.py"
+        script.write_text(program, encoding="utf-8")
         result = subprocess.run(
-            [sys.executable, *argv[1:3], program, *argv[4:]], cwd=tmp_path, capture_output=True, check=True, text=True
+            [sys.executable, argv[1], script, *argv[4:]], cwd=tmp_path, capture_output=True, check=True, text=True
         )
         assert json.loads(result.stdout) == expected
         return {"exit_code": 0, "stdout": result.stdout}
