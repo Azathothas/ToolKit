@@ -349,3 +349,40 @@ def test_damaged_holder_snapshot_is_rebuilt_from_the_verified_launchers(pending,
     bootstrap.recover(root, bins)
     assert not stage.exists()
     assert (bins / "dot_bridge.exe").read_text() == "0.2.2"
+
+
+def test_installer_verifies_a_held_022_candidate_with_the_bootstrap(pending, tmp_path, monkeypatch):
+    import sys
+    from dot_bridge import distribution
+    from hashlib import sha256
+
+    shell = shutil.which("powershell.exe") or shutil.which("pwsh")
+    if not shell:
+        pytest.skip("requires PowerShell")
+    root, bins, _, stage, _, _ = pending
+    selected = bootstrap.publishing_build(root)
+    installer = (Path(__file__).resolve().parents[1] / "install.ps1").read_text(encoding="utf-8")
+    # Execute the installer's choice of verifier with the published two-argument interface.
+    fragment = installer.split("    $check = 'import sys; from dot_bridge.distribution", 1)[1]
+    fragment = (
+        "    $check = 'import sys; from dot_bridge.distribution" + fragment.split("    $current = & $python", 1)[0]
+    )
+    script = tmp_path / "verifier.ps1"
+    script.write_text(
+        "param($store)\n$script:AllowPending=$true\nfunction Get-BridgeStore { $store }\n" + fragment + "\n$check"
+    )
+    code = subprocess.check_output([shell, "-NoProfile", "-File", script, stage.parent], text=True).strip()
+
+    def old_verifier(prefix, bin_dir):
+        pytest.fail("the released verifier cannot validate mixed aliases")
+
+    monkeypatch.setattr(distribution, "verify_tool", old_verifier)
+    monkeypatch.setitem(sys.modules, "_dot_bridge_publication", bootstrap)
+    monkeypatch.setattr(sys, "prefix", str(selected))
+    monkeypatch.setattr(sys, "argv", ["-c", str(selected), str(bins)])
+    answers = []
+    exec(code, {"print": answers.append})
+    assert answers == [sha256((selected / "uv-receipt.toml").read_bytes()).hexdigest()]
+    (bins / "cg_profile.exe").write_text("unrelated")
+    with pytest.raises(ValueError, match="launcher"):
+        exec(code, {"print": answers.append})

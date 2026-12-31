@@ -746,7 +746,7 @@ function Assert-BridgeTool {
     $python = Join-Path $root 'Scripts/python.exe'
     $check = 'import sys; from dot_bridge.distribution import verify_tool; print(verify_tool(*sys.argv[1:]))'
     if ($script:AllowPending -and (Test-Path -LiteralPath (Join-Path (Get-BridgeStore) '.dot-bridge-rollback/publishing'))) {
-        $check = $check.Replace('verify_tool(*sys.argv[1:])', 'verify_tool(*sys.argv[1:], allow_pending=True)')
+        $check = 'import sys; from _dot_bridge_publication import verified_receipt; print(verified_receipt(*sys.argv[1:]))'
     }
     $current = & $python -IB -c $check $root $bin
     if ($LASTEXITCODE -ne 0 -or !$current -or ($script:Receipt -and $script:Receipt -cne $current)) {
@@ -1782,6 +1782,27 @@ def verify_pending_install(root, bins, stage):
         ):
             raise ValueError(f"Public launcher {target} changed. Inspect it before retrying the update.")
     return prefix
+
+
+def verified_receipt(prefix, bin_dir):
+    """Check a held release using the bootstrap that installed its publication guard."""
+    import hashlib
+    from dot_bridge.distribution import verify_tool
+
+    prefix, bins = Path(prefix), Path(bin_dir)
+    if prefix != Path(sys.prefix):
+        raise ValueError("The selected Python and tool directory differ. Check the installation and retry.")
+    stage = replacement_stage(prefix)
+    try:
+        if (stage / "publishing").is_file():
+            root = Path(json.loads((stage / "owner.json").read_bytes())[0])
+            if verify_pending_install(root, bins, stage) != prefix:
+                raise ValueError("The selected installation changed. Retry the installer.")
+            return hashlib.sha256((prefix / "uv-receipt.toml").read_bytes()).hexdigest()
+    except FileNotFoundError:
+        if stage.exists():
+            raise
+    return verify_tool(str(prefix), str(bins))
 
 
 def pending_holders(stage, read=Path.read_bytes):

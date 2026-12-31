@@ -990,6 +990,27 @@ def verify_pending_install(root, bins, stage):
     return prefix
 
 
+def verified_receipt(prefix, bin_dir):
+    """Check a held release using the bootstrap that installed its publication guard."""
+    import hashlib
+    from dot_bridge.distribution import verify_tool
+
+    prefix, bins = Path(prefix), Path(bin_dir)
+    if prefix != Path(sys.prefix):
+        raise ValueError("The selected Python and tool directory differ. Check the installation and retry.")
+    stage = replacement_stage(prefix)
+    try:
+        if (stage / "publishing").is_file():
+            root = Path(json.loads((stage / "owner.json").read_bytes())[0])
+            if verify_pending_install(root, bins, stage) != prefix:
+                raise ValueError("The selected installation changed. Retry the installer.")
+            return hashlib.sha256((prefix / "uv-receipt.toml").read_bytes()).hexdigest()
+    except FileNotFoundError:
+        if stage.exists():
+            raise
+    return verify_tool(str(prefix), str(bins))
+
+
 def pending_holders(stage, read=Path.read_bytes):
     """The holder snapshot is advisory. Publication verifies the files again on each attempt."""
     try:
