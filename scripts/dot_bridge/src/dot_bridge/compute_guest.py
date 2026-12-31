@@ -501,15 +501,27 @@ if asked.get("inputs") and older() and (sys.argv[3]=="restart" or not runs()):
 import runpy
 sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
 main=runpy.run_path(str(root/"guest_up.py"))["main"]
-if asked.get("read_wish") and whole!=asked["kits"][0]:
+if asked.get("route_report"):
     import contextlib,io
     output=io.StringIO()
     with contextlib.redirect_stdout(output):
         main(receipt=True)
     data=json.loads(output.getvalue())
-    if "host_key" in data and "wish" not in data:
+    if asked.get("read_wish") and "host_key" in data and "wish" not in data:
         with contextlib.suppress(OSError,ValueError):
             data["wish"]=json.loads((root.parent/"settings.json").read_bytes()).get("via","out")
+    if data.get("podnet_sha256"):
+        # podnet replaces this file when its networks change. Match the verified router's executable and birth.
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError):
+            path=root.parent/"vm/run/podnet-ready.json"
+            with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as stream:
+                if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    ready=json.loads(stream.read(65537))
+                    if ready.get("exe_sha256")==data["podnet_sha256"] and str(ready.get("start_ticks"))==data.get("birth"):
+                        data["route_status"]={"networks":[
+                            {k:n[k] for k in ("name","fallback","fallback_in_use") if k in n}
+                            for n in ready.get("networks",[]) if n.get("name") in ("warp","out")
+                        ]}
     print(json.dumps(data))
 else:
     main(receipt=True)
@@ -609,7 +621,7 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
         from .direct_tailnet import heal
 
         heal(manager, worker, row)  # Every start of a guest comes through here, also the user's own command.
-    kits = {"files": FILES, "kits": known_kits(row["compute"])}
+    kits = {"files": FILES, "kits": known_kits(row["compute"]), "route_report": True}
     if action in {"up", "restart"} and not staged:
         kits["inputs"] = input_digests(payload())
     if "via" not in row["compute"].get("guest_options", {}):

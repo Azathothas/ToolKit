@@ -20,6 +20,13 @@ def way_in_use(data):
     status = data.get("route_status") or {}
     route = status.get("via") or data.get("route") or {"warp": "warp", "podnet": "out"}.get(network)
     fallback = status.get("fallback_in_use", data.get("fallback_in_use"))
+    for item in status.get("networks", []):
+        if (
+            item.get("name") == route
+            and item.get("fallback_in_use") is True
+            and item.get("fallback") in ("out", "passt")
+        ):
+            return item["fallback"]
     if fallback in ("out", "passt"):
         return fallback
     if route == "warp" and fallback is True:

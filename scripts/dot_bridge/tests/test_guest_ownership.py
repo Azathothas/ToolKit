@@ -886,3 +886,49 @@ def test_legacy_route_receipt_reads_disk_policy_without_restart(tmp_path, saved,
     assert member["guest_options"]["via"] == expected
     assert guest_options(member)["via"] == expected
     assert bool(compute_tls.warning(member, "test")) == (expected != way)
+
+
+@posix
+@pytest.mark.parametrize("active,expected", [("warp", "out"), ("out", "out")])
+def test_verified_receipt_reads_only_the_active_network(tmp_path, active, expected, monkeypatch):
+    from dot_bridge import compute_tls
+
+    root = tmp_path / HANDLE
+    kit = root / "kit"
+    kit.mkdir(parents=True)
+    receipt = {"network": "podnet", "route": active, "host_key": "key", "birth": "42", "podnet_sha256": "b" * 64}
+    program = "import json\ndef main(receipt): print(json.dumps(" + repr(receipt) + "))\n"
+    (kit / "guest_up.py").write_text(program)
+    (kit / "guest_up.py").chmod(0o600)
+    ready = root / "vm/run/podnet-ready.json"
+    ready.parent.mkdir(parents=True)
+    ready.write_text(
+        json.dumps(
+            {
+                "exe_sha256": receipt["podnet_sha256"],
+                "start_ticks": 42,
+                "networks": [{"name": "out"}, {"name": "warp", "fallback": "out", "fallback_in_use": True}],
+            }
+        )
+    )
+    digest = guest.kit_digest({"guest_up.py": hashlib.sha256(program.encode()).hexdigest()})
+    monkeypatch.setattr(guest, "FILES", ["guest_up.py"])
+    monkeypatch.setattr(guest, "known_kits", lambda member: [digest])
+    monkeypatch.setattr(guest, "local", lambda *args: None)
+
+    def execute(manager, row, argv, timeout):
+        argv[3] = argv[3].replace('Path("/workspace")', f"Path({str(tmp_path)!r})")
+        return subprocess.check_output([sys.executable, *argv[1:]], text=True)
+
+    monkeypatch.setattr(guest, "execute", execute)
+    member = {"guest_options": {"via": active}}
+
+    def observe():
+        return compute_tls.way_in_use(guest.control(None, HANDLE, {"compute": member}, "up"))
+
+    assert observe() == expected
+    ready.write_text(ready.read_text().replace('"start_ticks": 42', '"start_ticks": 41'))
+    assert observe() == active
+    ready.unlink()
+    os.mkfifo(ready)
+    assert observe() == active
