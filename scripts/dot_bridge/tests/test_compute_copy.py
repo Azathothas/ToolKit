@@ -1978,3 +1978,43 @@ def test_new_small_files_need_only_one_open_each(tmp_path, monkeypatch, fallback
         assert path.read_bytes() == b"x"
     if not fallback:
         assert len(opened) == 2
+
+
+def test_received_bytes_are_verified_with_one_hash_and_a_readback(tmp_path, monkeypatch):
+    from dot_bridge import copy_files as files
+
+    payload = b"content to verify"
+    digest = hashlib.sha256(payload).digest()
+
+    class Source:
+        def send(self, request):
+            self.request = request
+
+        def recv(self):
+            if files.REQUEST.unpack(self.request)[1] == files.VERIFY:
+                return b"verified"
+            return digest + payload
+
+    sha256 = hashlib.sha256
+    hashes = []
+
+    def counted(data=b""):
+        if data == payload:
+            hashes.append(1)
+        return sha256(data)
+
+    monkeypatch.setattr(hashlib, "sha256", counted)
+    manifest = dict(entries=[([], len(payload))])
+    target = tmp_path / "received"
+    files.receive([Source()], target, manifest, lambda event: None)
+    assert target.read_bytes() == payload
+    assert len(hashes) == 1
+
+    def corrupt(file, offset, data):
+        file.seek(offset)
+        return file.write(b"!" * len(data))
+
+    monkeypatch.setattr(files, "write_at", corrupt)
+    with pytest.raises(OSError, match="target gave back other bytes"):
+        files.receive([Source()], tmp_path / "bad", manifest, lambda event: None)
+    assert not (tmp_path / "bad").exists()

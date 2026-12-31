@@ -283,8 +283,8 @@ def piece(file, offset, size):
     return digest, b"" if digest == zero_hash(size) else data
 
 
-def store(file, offset, content, digest, *, sparse=False):
-    """Write and verify a piece. On an empty sparse range, leave whole zero pages unallocated."""
+def store(file, offset, content, *, sparse=False):
+    """Write the checked bytes and compare the readback. On an empty sparse range, leave whole zero pages unallocated."""
 
     def write(start, end):
         if write_at(file, offset + start, content[start:end]) != end - start:
@@ -299,7 +299,7 @@ def store(file, offset, content, digest, *, sparse=False):
                 start = at + len(ZERO_PAGE)
     if start < len(content):
         write(start, len(content))
-    if piece(file, offset, len(content))[0] != digest:
+    if read_at(file, offset, len(content)) != content:
         raise OSError("The target gave back other bytes than were written")
 
 
@@ -905,7 +905,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
 
     anonymous_files = hasattr(os, "O_TMPFILE")
 
-    def publish_new(parent, leaf, index, content, digest):
+    def publish_new(parent, leaf, index, content):
         """An anonymous file needs no crash recovery marker. Linking it never replaces a concurrent edit."""
         nonlocal anonymous_files
         if not anonymous_files or parent.existing(staging_name(leaf)) is not None:
@@ -919,7 +919,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
             detail = metadata.get(str(index), {})
             size_file(file, index)
             if content:
-                store(file, 0, content, digest, sparse=detail.get("sparse"))
+                store(file, 0, content, sparse=detail.get("sparse"))
             if "mode" in detail:
                 apply_metadata(fd, None, detail)
             else:
@@ -988,14 +988,14 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                         and parent.existing(staging_name(leaf)) is None
                     ):
                         publish(index, current)
-                    elif current is not None or not publish_new(parent, leaf, index, content, digest):
+                    elif current is not None or not publish_new(parent, leaf, index, content):
                         with stage_at(
                             parent, leaf, lambda info: publish(index, info), notice, metadata.get(str(index))
                         ) as file:
                             file.truncate(0)
                             size_file(file, index)
                             if content:
-                                store(file, 0, content, digest, sparse=metadata.get(str(index), {}).get("sparse"))
+                                store(file, 0, content, sparse=metadata.get(str(index), {}).get("sparse"))
                     sums.put(index, 0, digest)
                 count(size, sent)
             if replies:
@@ -1041,7 +1041,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                 digest, content, sent = checked_piece(channel.recv(), length, prior, saved)
                 if digest != staged:
                     empty_sparse = metadata.get(str(file.index), {}).get("sparse") and staged == zero_hash(length)
-                    store(file.file, offset, content or bytes(length), digest, sparse=empty_sparse)
+                    store(file.file, offset, content or bytes(length), sparse=empty_sparse)
                 sums.put(file.index, offset, digest)
                 count(length, sent)
             with turn:
