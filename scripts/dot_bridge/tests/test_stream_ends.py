@@ -542,3 +542,32 @@ def test_recovery_does_not_repeat_an_already_logged_reader(tmp_path):
     StreamLog(path)
     rows = list(map(json.loads, path.read_text().splitlines()))
     assert [(r["stream_attempt"], r.get("error_code")) for r in rows] == [("one", None), ("two", "stream_lost")]
+
+
+def test_active_stream_marker_needs_no_replacement(tmp_path, monkeypatch):
+    import os
+    from unittest.mock import Mock
+    from dot_bridge.stream_log import StreamLog, attempt_id
+
+    log = StreamLog(tmp_path / "access.jsonl")
+    replace = Mock(wraps=os.replace)
+    monkeypatch.setattr(os, "replace", replace)
+    with log.track("repeat", "responses"):
+        marker = log.owner / (attempt_id.get() + ".json")
+        assert json.loads(marker.read_bytes()) == ["repeat", "responses"]
+        if os.name == "posix":
+            assert marker.stat().st_mode & 0o777 == 0o600
+    assert not marker.exists()
+    assert replace.call_count == 0
+
+
+def test_recovery_discards_an_unfinished_marker(tmp_path):
+    from dot_bridge.stream_log import StreamLog
+
+    path = tmp_path / "access.jsonl"
+    owner = tmp_path / "access.jsonl.active" / "1-0"
+    owner.mkdir(parents=True)
+    (owner / "unfinished.json").write_bytes(b'["incomplete"')
+    StreamLog(path)
+    assert not path.exists()
+    assert not owner.exists()

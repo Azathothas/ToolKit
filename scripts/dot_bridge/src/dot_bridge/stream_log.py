@@ -15,7 +15,7 @@ from filelock import Timeout
 
 from .profile_locks import FileLock
 from .errors import redact_text
-from .fileio import _ensure_private_dir, access_lines, append_access, atomic_write_text
+from .fileio import _chmod_private, _ensure_private_dir, access_lines, append_access
 
 ROUTES = {"responses": "/v1/responses", "chat": "/v1/chat/completions", "messages": "/v1/messages"}
 
@@ -37,9 +37,16 @@ class StreamLog:
             # A retiring generation can die after its replacement has already opened the log.
             self.recover()
         marker = self.owner / (secrets.token_hex(16) + ".json")
+        created = False
         try:
             _ensure_private_dir(self.owner)
-            atomic_write_text(marker, json.dumps([redact_text(request_id), wire]), private=True)
+            # Recovery reads only dead owners. A unique marker can be written in place before admission.
+            with open(marker, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+                created = True
+                _chmod_private(marker)
+                stream.write(json.dumps([redact_text(request_id), wire]).encode())
+                stream.flush()
+                os.fsync(stream.fileno())
         except OSError:
             # Access logging is best effort, including on a read-only volume.
             pass
@@ -48,8 +55,9 @@ class StreamLog:
             yield
         finally:
             attempt_id.reset(token)
-            with suppress(OSError):
-                marker.unlink(missing_ok=True)
+            if created:
+                with suppress(OSError):
+                    marker.unlink(missing_ok=True)
 
     def recover(self):
         self.next_scan = time.monotonic() + 60
@@ -88,7 +96,12 @@ class StreamLog:
         for marker in markers:
             with suppress(OSError, KeyError, ValueError, TypeError):
                 if marker.stem in missing:
-                    request_id, wire = json.loads(marker.read_text(encoding="utf-8"))
+                    try:
+                        request_id, wire = json.loads(marker.read_text(encoding="utf-8"))
+                    except json.JSONDecodeError:
+                        # This owner died before completing the marker and entering the request.
+                        marker.unlink()
+                        continue
                     row = dict(
                         ts=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
                         req_id=redact_text(request_id),
