@@ -1082,7 +1082,10 @@ def test_log_rejects_an_invalid_remote_cursor_before_saving(lease):
 def test_keeper_escalates_after_the_leader_has_exited(machine):
     machine.sh("(trap '' TERM; echo ok > ready; exec sleep 60) & while test ! -f ready; do sleep .01; done; exit 6")
     end = machine.ended("job-1")
-    assert end.get("exit_code") == 6 and not machine.left()
+    assert end.get("exit_code") == 6
+    keeper = json.loads((machine.folder("job-1") / "job.json").read_bytes())["keeper"]
+    assert set(machine.left()) <= {keeper}
+    until(lambda: not machine.left())
 
 
 def test_lost_setup_has_no_invented_process_exit_code(lease, monkeypatch):
