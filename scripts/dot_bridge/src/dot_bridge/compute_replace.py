@@ -1116,8 +1116,9 @@ def left_text(m):
         return ["The scan found no additional files outside /workspace or stopped containers. " + scope]
     until = m.get("old_expires_at") or m.get("source_grant")
     when = "that ends now" if m.get("end_old") else f"that ends at {until}" if until else "that ends with its grant"
+    where = "Work on" if found.get("verified_copies") else "Only on"
     lines = [
-        f"Only on {old}, {when} ({found['count']} files outside /workspace). Files over 256 MB are listed without comparing contents. {scope}"
+        f"{where} {old}, {when} ({found['count']} files outside /workspace). Files over 256 MB are listed without comparing contents. {scope}"
     ]
     lines += ["  " + text for text in found["paths"]]
     if found.get("stopped"):

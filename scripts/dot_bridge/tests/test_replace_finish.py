@@ -693,4 +693,5 @@ def test_retirement_reports_earlier_copies_without_counting_them_as_current(swap
     machine = report["machines"][0]
     assert code == 1 and machine["reason"] == "unsaved_work" and OLD in swapped.rows
     assert "Earlier copies were not rechecked" in machine["detail"]
+    assert "has what no other machine has" not in machine["detail"]
     assert ("/private/location" in json.dumps(report)) == (not scoped)

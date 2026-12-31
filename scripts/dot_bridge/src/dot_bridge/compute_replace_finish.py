@@ -77,6 +77,10 @@ def last_look(manager, worker, *, limit=60, ending=True, locations=False):
         changed=[*changed, *lost],
         raw=dict(seen, verified_winner=new if verified else None),
     )
+    from . import compute_unsaved
+
+    paths = [*seen["paths"], *("/workspace/" + entry for entry in found["changed"])]
+    found.update(compute_unsaved.prior_copies(member, paths, locations=locations))
     name = compute_session.alias_of(member) or worker
     until = utc(member["grant"]) if member.get("grant") else None
     lines = replace.left_text(dict(left_behind=found, source_name=name, end_old=ending, source_grant=until))
@@ -86,12 +90,9 @@ def last_look(manager, worker, *, limit=60, ending=True, locations=False):
     for entries, words in ((changed, why), (lost, "In /workspace, and no longer identical on the new machine,")):
         if entries:
             more = f" and {len(entries) - 8} more" if len(entries) > 8 else ""
-            lines.append(f"{words} only on {name}: {', '.join(map(printable, entries[:8]))}{more}")
+            location = "on" if found.get("verified_copies") else "only on"
+            lines.append(f"{words} {location} {name}: {', '.join(map(printable, entries[:8]))}{more}")
     changed += lost
-    from . import compute_unsaved
-
-    paths = [*seen["paths"], *("/workspace/" + name for name in changed)]
-    found.update(compute_unsaved.prior_copies(member, paths, locations=locations))
     lines += compute_unsaved.copy_history(found)
     lines += finished_jobs(manager, worker, name)
     only = bool(found["count"] or found["stopped"] or changed or not found["complete"])
@@ -303,6 +304,8 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
             if only:
                 copies, down = ways(manager, old, new, seen)
                 first = f"This buys 0 machines, and nothing was ended. {kept} has what no other machine has:"
+                if seen.get("verified_copies"):
+                    first = f"This buys 0 machines, and nothing was ended. Review the work on {kept} and its earlier copies."
                 if copies:
                     lines += [f"To bring it to {name} (choose an unused destination):", *copies]
                 # The copies lie under other names, so this option would refuse again.
