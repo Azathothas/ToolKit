@@ -8842,6 +8842,18 @@ Issues: #199, #200, #201, #202, #203, #204, #205, #206, #207, #208 and the colle
 
 Two faults came in later. #210: on Windows the lease timer restarts without end while an app holds the launcher. A machine started in that time is never renewed and ends with its first grant. A line of #209: `doctor` reports a healthy gateway in use as a fault.
 
+A team that moved over from another lease tool reported more on 2026-12-31. They are lines of #209 too:
+
+- `compute up` ends degraded while an update is pending. Its message advises `--resume`, which cannot help then.
+- `update` ends with exit zero while its publication is deferred.
+- A gateway started with `serve` stays on the old version after an update, and nothing names it.
+- `compute up` without a tailnet key refuses. The plain command of the help does not work for that user.
+- `compute up` calls a configuration stale while `configuration create` still publishes it.
+- The help of `configuration create --count` does not name the option that it excludes.
+- `compute keep` does not say how much time is left at least when the PC goes off.
+
+`tools/speed_compare.py` always runs the old version first. The second one is up to 5 percent slower for that alone. Change the order from pair to pair.
+
 ## Premise
 
 Each fault was read in the source or seen by a tester. Some were not reproduced again, and their issues say so. 0.2.3 is withdrawn. The public installs of 0.2.4 passed on Linux and Windows on 2026-12-31.
@@ -8852,18 +8864,11 @@ Join the unreleased branches and repair what they leave open. They are local bra
 
 - `s-z-limit25c`: fallback through Git at the release rate limit, and checks of the downloaded commit. Not finished.
 - `s-z-defer25`: update, preview and rollback beside a held launcher.
-- `s-z-endold24`: `--end-old` compares with the verified handover.
 - `s-z-small24`: copies onto nearly full disks, and ledger sync failures are reported.
-- `s-z-slash24`: portable ProxyCommand paths for Windows SSH clients.
-- `s-z-relay24`: both sides wait after a relay wake. Needs a new relay deployment.
-- `s-z-relay23`: the relay protocol guide and tests of its wire examples.
 - `s-z-three23`: shared SSH logins end before a profile moves.
-- `s-z-private24`: private profile folders and files from the first write.
 - `s-z-tight24a`: tests that depended on the wall clock.
 - `s-z-tight24b`: gateway start and profile choice under load, and timing tests. It starts at the 0.2.3 base.
-- `s-z-skips23`: test changes, finished and held by `s-j-all24b`.
-- `s-y-empty23`: JSON errors from the gateway and the relay.
-- `s-j-all24b`: a join of several repairs above. Its first tool list was slower, and that needs a cause first.
+- `s-j-all24b`: the join of seven finished branches, which are removed. It holds `--end-old` against the verified handover, the relay wait and its protocol guide, portable ProxyCommand paths, private profile folders, JSON errors and finished tests. Its first tool list was slower, and that needs a cause first. The relay part needs a new relay deployment.
 - `s-z-real24`: a test that checks published download addresses.
 
 ## Consumers
@@ -8886,3 +8891,211 @@ $env:DOT_BRIDGE_REAL_ADDRESSES = '1'
 ```
 
 Run the rules and the new tests before the whole runs. Require success from the workflow and exit zero from every command.
+
+---
+
+## TOOL-117. Reach leased machines through podssh and retire the interim SSH program
+
+**Source** The operator's rulings of 2026-12-29 and 2026-12-31.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+podssh shall be the normal way into leased machines. It is still off by default. Only single commands can use it. Standing tunnels, copies and the machine supervisor call an OpenSSH program.
+
+The operator's machines use an interim SSH program from 2026-12-24. It starts two processes for each tunnel, with about 95 MB of private memory together. 34 idle tunnels had 3.2 GB of private memory. Most of it was paged out, and 0.9 GB was in the working set.
+
+## Premise
+
+MEASURED on 2026-12-31 from a Windows PC with the published podssh `v1.1.0-beta.5` (the version that 0.2.4 pins) and 30 idle leased machines, beside the interim program:
+
+| Figure | podssh | Interim program |
+| --- | --- | --- |
+| Commands on 30 machines at once, three rounds | 90 of 90 right | 90 of 90 right |
+| One command, middle of 15 machines in turn | 328 ms | 312 ms |
+| 40 commands at once on one machine, two rounds | 3.0 and 2.1 s | 3.0 and 2.1 s |
+| Download of 25 MB, one sample | 12.4 s | 11.5 s |
+| Private memory for 30 machines with one tunnel each | 506 MB with its dial programs | about 95 MB for each tunnel |
+| 30 machines connected | 34.6 s | not measured |
+
+All 30 tunnels answered. After the program of one way was ended, the next command waited 3.5 seconds and ran once. The trial took minutes. It says nothing about a night, a sleeping PC or a lost network.
+
+The earlier trial of 2026-12-29 used a candidate of `v1.1.0-beta.4` and ended with HOLD. `v1.1.0-beta.5` came out on 2026-12-30. Nobody repeated the trial with it before 2026-12-31.
+
+## Approach
+
+1. Repeat the comparison over a whole night, with a sleeping PC and with a lost network.
+2. Give the machine supervisor one podssh home for all tunnels in place of two processes for each.
+3. Let `compute ssh`, `compute copy` and saved SSH configurations use the same connection.
+4. Close the gap at `compute down`: a command on its way can still start for a moment. `podssh mux remove` has no option to wait for the answer of each sent command. Ask for it, or prove zero on our side.
+5. Remember a dead address, so that not each command waits two seconds for it.
+6. Then change the default of `ssh_backend`. `ssh_backend = "openssh"` stays the way back.
+7. Move the operator's scripts, and remove the interim program last.
+
+A short command may not become slower. Start-up of the podssh program is part of that figure.
+
+## Consumers
+
+Everybody who uses leased machines. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+From `scripts/dot_bridge`, on Linux and on Windows:
+
+```sh
+.venv/bin/python tools/speed_compare.py HEAD --group copy --group compute --pairs 9
+.venv/bin/python -m pytest -q tests/test_podssh_login.py tests/test_podssh_pool.py
+```
+
+Both exit zero. A process list with 30 tunnels shows one podssh process and no interim program.
+
+---
+
+## TOOL-118. Say early when the service changes an address, a method or a field
+
+**Source** A team that uses leased machines, 2026-12-31.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+The bridge learns of a changed service at the first failed call. For a lease that can be the renewal, and then hours or minutes are left. The error does not say that an address, a method or a field changed.
+
+## Premise
+
+`dot_bridge contract` checks the shapes on request. No regular check runs it. `wire.py` holds the allowed addresses and names in one place.
+
+## Approach
+
+- Run a small read-only check at a regular time from the lease timer.
+- Look at redirects, a new host, 404 or an unknown method, a missing or renamed field, and a certificate that is not public.
+- Name the cause: the old value and the value seen now. Keep it apart from a sign-in that ended, the network and an intercepted connection.
+- Show it in `doctor`, `compute top` and the events while hours are left.
+- Never follow a redirect with a key. Never learn an address from the network.
+
+## Consumers
+
+Everybody who uses leased machines or cloud workers.
+
+## Prove
+
+A stand-in service that renames one field, moves one address and answers 404 gives three different warnings. A real run gives none:
+
+```sh
+.venv/bin/python -m pytest -q tests/test_service_drift.py
+.venv/bin/python -m dot_bridge contract
+```
+
+---
+
+## TOOL-119. Renew leases while the PC is off
+
+**Source** A team that uses leased machines, 2026-12-31.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** blocked
+
+---
+
+## Problem
+
+One grant lasts at most 6 hours, and only the PC renews it. A PC that is off for a night loses its machines and their files.
+
+The team asks for a keeper as a feature. It is a second small guest beside the leased one, which renews listed leases with an access key.
+
+## Premise
+
+The team reports that its own keeper renewed a lease without the PC on 2026-12-31. Nobody here repeated it. A whole night with the PC off is not proven, by the team either.
+
+**Blocked by** a ruling of the operator. The keeper sends account keys around the provider's proxy on purpose. Read the provider's rules before anything is built.
+
+## Approach
+
+Open points before a design:
+
+- Whoever controls the container can read the memory of the keeper, and the key opens the whole account for up to 10 days.
+- The PC cannot prove that it seals the key for the real keeper.
+- A keeper that restarts is empty and does not come back while the PC is off.
+- Does anything act on the old end when another computer renewed a lease? Look at warnings, drain, checkpoint and replacement.
+
+Useful without a keeper: `compute keep` says until when the machines live when the PC goes off, and renews earlier on request. Today `compute extend LEASE --to-most` before the PC goes off gives the most time.
+
+## Consumers
+
+Everybody who keeps leased machines longer than a day.
+
+## Prove
+
+After the ruling: a leased machine lives through 12 hours with the PC off, and its files have the same digests.
+
+---
+
+## TOOL-120. Choose the network way of a guest at `compute up` and show a fallback
+
+**Source** A team that uses leased machines, 2026-12-31.
+**Category** tooling, **Priority** P3, **Effort** S, **Status** open
+
+---
+
+## Problem
+
+The way of a guest's traffic is chosen only by the variable `DOT_BRIDGE_GUEST_PODNET_VIA` before its first start. When a guest falls back to the other way, no screen shows it.
+
+## Premise
+
+`compute_guest.py` reads the variable and accepts `warp` or `out`. `compute top` does not name the way.
+
+## Approach
+
+Add `--via warp|out` to `compute up` with the same meaning as the variable. Show the way in use in `compute top` and `compute status`, with a warning when it is not the chosen one.
+
+## Consumers
+
+People who start guests with a network rule of their own.
+
+## Prove
+
+```sh
+.venv/bin/python -m pytest -q tests/test_compute_guest.py -k via
+```
+
+---
+
+## TOOL-121. Shorten machine start and replacement, and tell others about a lost lease
+
+**Source** A team that moved over from another lease tool, 2026-12-31.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+The team counts 6 to 8 minutes until a machine is ready, against 165 seconds with its old tool. After a replacement it sets up the new machine by hand. Nobody is told when a lease is lost.
+
+## Premise
+
+The figures are the team's own. They are not measured here.
+
+## Approach
+
+- Report a machine as usable when SSH answers, and as ready after all checks.
+- Run a set-up script on the new machine of `compute replace` before the name moves, as `compute up --setup` does.
+- Run a command of the PC after each new lease and each replacement.
+- Call a program when a lease is lost, short or unfit, without a waiting process.
+- Say in the preview of `compute replace` that images are missing and how long they take.
+- Give people without the bridge one fixed name for a shared machine, with plain SSH.
+- Show the Dot credit that is left as a number.
+- Make the time of the renewal of kept leases a setting.
+
+## Consumers
+
+Everybody who replaces machines or shares them.
+
+## Prove
+
+```sh
+.venv/bin/python -m pytest -q tests/test_compute_replace.py tests/test_lease_events.py
+```
+
+A measured start on three new machines names the seconds until usable and until ready.

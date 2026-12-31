@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 362  open 23  blocked 0  done 339
+total 367  open 27  blocked 1  done 339
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 6 | 0 | 134 | 140 |
-| P2 | 10 | 0 | 154 | 164 |
-| P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **339** | **362** |
+| P1 | 7 | 0 | 134 | 141 |
+| P2 | 12 | 1 | 154 | 167 |
+| P3 | 8 | 0 | 39 | 47 |
+| **all** | **27** | **1** | **339** | **367** |
 
 ---
 
@@ -188,6 +188,11 @@ total 362  open 23  blocked 0  done 339
 | TOOL-114 | P1 | XL | done | Stamp 0.2.3: machine replacement, faster connections and a pause for one account | [`tooling.md`](tooling.md) |
 | TOOL-115 | P1 | XL | done | Stamp 0.2.4: an installer that finds its release | [`tooling.md`](tooling.md) |
 | TOOL-116 | P1 | XL | open | Repair what testers of 0.2.4 found | [`tooling.md`](tooling.md) |
+| TOOL-117 | P1 | L | open | Reach leased machines through podssh and retire the interim SSH program | [`tooling.md`](tooling.md) |
+| TOOL-118 | P2 | M | open | Say early when the service changes an address, a method or a field | [`tooling.md`](tooling.md) |
+| TOOL-119 | P2 | L | blocked | Renew leases while the PC is off | [`tooling.md`](tooling.md) |
+| TOOL-120 | P3 | S | open | Choose the network way of a guest at `compute up` and show a fallback | [`tooling.md`](tooling.md) |
+| TOOL-121 | P2 | L | open | Shorten machine start and replacement, and tell others about a lost lease | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
