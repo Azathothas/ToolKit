@@ -1465,10 +1465,18 @@ def write_ssh_names(home, read):
             atomic_write_bytes(path, data, require_private=True)
 
 
+def check_config_route(route, host=None):
+    if route == "tailnet":
+        raise ValidationError(
+            f"SSH configuration uses a proxy. Connect directly with dot_bridge compute ssh {host or 'LEASE'} --route tailnet."
+        )
+
+
 def ssh_config(home, route="auto", *, host=None, worker=None, replacement_copy=None, bind=False):
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr or NAME.dbr with the pinned key."""
     from .compute_rendezvous import selected
 
+    check_config_route(route, host)
     target = handle_of(worker) + SUFFIX if bind else "%n"
     base = installed_argv(home)
     proxy = [*base, "compute", "proxy"]

@@ -176,3 +176,14 @@ def test_explicit_profile_file_controls_the_combined_hosts(tmp_path, monkeypatch
         == 0
     )
     assert json.loads(capsys.readouterr().out)["hosts"] == [{"host": "dev.dbr", "profile": "extra", "handle": A}]
+
+
+@pytest.mark.parametrize("all_profiles", [True, False])
+def test_tailnet_refuses_before_writing(setup, capsys, all_profiles):
+    config, argv, _ = setup
+    if not all_profiles:
+        argv.remove("--all-profiles")
+    config.write_bytes(b"# existing")
+    assert cli.main([*argv, "--route", "tailnet", "--json"]) != 0
+    assert "compute ssh LEASE --route tailnet" in json.loads(capsys.readouterr().out)["detail"]
+    assert config.read_bytes() == b"# existing"

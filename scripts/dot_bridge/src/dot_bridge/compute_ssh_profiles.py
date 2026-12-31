@@ -80,6 +80,9 @@ def update(path, config):
 
 
 def combined(home, args):
+    from .compute_session import check_config_route
+
+    check_config_route(args.route)
     if args.name is not None:
         raise ValidationError("NAME selects one lease. Omit NAME to use --all-profiles.")
     try:
