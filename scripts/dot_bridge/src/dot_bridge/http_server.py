@@ -266,6 +266,10 @@ class _GenerationFailed(BridgeError):
     """The project accepted the turn and returned a terminal failure."""
 
 
+class _PendingReceipt(BridgeError):
+    """A duplicate reached a live writer before publication. All wires share its retry deadline."""
+
+
 class _OwnerReplayed(Exception):
     pass
 
@@ -1976,14 +1980,19 @@ def create_http_server(
                 status = self._wire_status(status, getattr(self, "_pool_error", None))
                 body = anthropic.error_response(status, err_obj["message"])
                 body["error"].update(limit_fields or {})
-                if err_code in (dot_limits.WORKER, "model_unavailable", PolicyRefusal.code, *_SHOWN_LIMITS):
+                if isinstance(self._pool_error, _PendingReceipt) or err_code in (
+                    dot_limits.WORKER,
+                    "model_unavailable",
+                    PolicyRefusal.code,
+                    *_SHOWN_LIMITS,
+                ):
                     body["error"]["code"] = err_code
                 self._send_json(status, body, hdrs)
                 return
             self._send_json(status, {"error": err_obj}, hdrs or None)
 
         def _wire_status(self, status, exc):
-            if self._messages_path():
+            if self._messages_path() and not isinstance(exc, _PendingReceipt):
                 if status in (411, 415, 409):
                     return 400
                 if status in (502, 504):
@@ -4606,31 +4615,34 @@ def create_http_server(
                     "The service could not find the original turn. Check the original writer's result.",
                     code="conversation_conflict",
                 )
-            if result.status in replay.TERMINAL_STATUSES or result.outcome == "not_admitted":
-                error = BridgeError(
-                    "The original writer still owns this request. Its receipt is pending. Retry the same request.",
-                    code="server_busy",
-                )
-                error.reason, error.retry_after = "same_request_running", 2
-                raise error
-            if elapsed >= replay.MAX_OUTAGE_S and result.status != "in_progress":
-                raise BridgeError(
-                    "The writer still owns this request and its turn could not be verified. Check the original result.",
-                    code="conversation_conflict",
-                )
-            if time.monotonic() - started < limit and elapsed < replay.MAX_OUTAGE_S:
-                return
-            message = "The same request still runs."
             details = {}
-            if result.status == "in_progress":
-                stamp = dt.datetime.fromtimestamp(receipt.data.get("created_at", since), dt.UTC).isoformat()
-                details = dict(turn_state="in_progress", running_since=stamp)
-                message = f"The service reports the turn is still running since {stamp}."
-            error = BridgeError(
-                message + " Retry the same request for its answer.", code="server_busy", details=details
-            )
-            error.reason = "same_request_running"
-            error.retry_after = min(60, 2 ** (1 + min(5, int(elapsed // 60))))
+            if result.status in replay.TERMINAL_STATUSES or result.outcome == "not_admitted":
+                if elapsed >= replay.MAX_OUTAGE_S:
+                    raise _PendingReceipt(
+                        "The service ended this turn. Retrieve the original writer's answer with the same request.",
+                        code="conversation_conflict",
+                    )
+                error_type = _PendingReceipt
+                message = "The original writer still owns this request. Its receipt is pending. Retry the same request."
+                delay = 2
+            else:
+                if elapsed >= replay.MAX_OUTAGE_S and result.status != "in_progress":
+                    raise BridgeError(
+                        "The writer still owns this request and its turn could not be verified. Check the original result.",
+                        code="conversation_conflict",
+                    )
+                if time.monotonic() - started < limit and elapsed < replay.MAX_OUTAGE_S:
+                    return
+                error_type = BridgeError
+                message = "The same request still runs."
+                if result.status == "in_progress":
+                    stamp = dt.datetime.fromtimestamp(receipt.data.get("created_at", since), dt.UTC).isoformat()
+                    details = dict(turn_state="in_progress", running_since=stamp)
+                    message = f"The service reports the turn is still running since {stamp}."
+                message += " Retry the same request for its answer."
+                delay = min(60, 2 ** (1 + min(5, int(elapsed // 60))))
+            error = error_type(message, code="server_busy", details=details)
+            error.reason, error.retry_after = "same_request_running", delay
             raise error
 
         def _log_join(self, log, started):

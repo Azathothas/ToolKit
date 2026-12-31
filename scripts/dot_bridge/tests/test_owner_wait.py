@@ -1,11 +1,16 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import Mock
+import json
 import time
 import httpx
 import pytest
 from dot_bridge.errors import ThreadNotFoundError
-from test_pool_recovery import Client, PATH, h as h, http_server, replay
+from provider_harness import CATALOG
+from test_pool_recovery import Client, PATH, h as h, http_server, intents, replay
+
+
+ENDED = "The service ended this turn. Retrieve the original writer's answer with the same request."
 
 
 @pytest.mark.parametrize("pooled", [False, True])
@@ -71,7 +76,8 @@ def test_json_claim_has_one_budget_across_posts(h, monkeypatch, pooled, status):
         assert "still running since" in error["message"]
         assert error["turn_state"] == "in_progress" and error["running_since"]
     elif status == "completed":
-        assert all(code == 503 and kind == "server_busy" and int(delay) > 0 for code, kind, delay in replies)
+        assert replies == [(503, "server_busy", "2"), (503, "server_busy", "2"), (409, "conversation_conflict", None)]
+        assert error["message"] == ENDED
     elif status == "outage":
         assert [r[0] for r in replies] == [503, 503, 409]
     else:
@@ -133,7 +139,9 @@ def test_refusal_clock_disappears_with_the_receipt_owner(tmp_path):
     assert not (root / (key + ".wait")).exists()
 
 
-def test_repeat_before_complete_receipt_is_published(h, monkeypatch):
+@pytest.mark.parametrize("path", [PATH, "/v1/chat/completions", "/v1/messages"])
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_repeat_before_complete_receipt_is_published(h, monkeypatch, path, stream):
     h.service.steps = 0
     publishing, release = Event(), Event()
     save = replay.Receipt.save
@@ -142,25 +150,77 @@ def test_repeat_before_complete_receipt_is_published(h, monkeypatch):
         if data.get("state") == "complete":
             assert receipt.data["state"] == "active"
             publishing.set()
-            assert release.wait(30)
+            assert release.wait(60)
         return save(receipt, **data)
 
     monkeypatch.setattr(replay.Receipt, "save", hold_complete)
-    client = Client(h, stream=False).say()
+    body = dict(model=CATALOG[0]["slug"], stream=stream)
+    if path == PATH:
+        body["input"] = "hello"
+    else:
+        body.update(messages=[dict(role="user", content="hello")], max_tokens=64)
+    headers = {"idempotency-key": "same", "anthropic-version": "2023-06-01"}
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 900)
+    clock = Mock(wraps=time)
+    clock.monotonic.side_effect = lambda: time.monotonic() + offset
+    clock.time.side_effect = lambda: time.time() + offset
+    offset = 0
+    monkeypatch.setattr(replay, "time", clock)
+
+    def member_state():
+        return [
+            (
+                h.server.state.dot_pool._store.health(m.account),
+                h.server.state.shares.paused(m.profile.name),
+                h.dispatcher._get_clients(m.profile).ledger.record_turn.call_count,
+            )
+            for m in h.members
+        ]
+
     with ThreadPoolExecutor(1) as jobs:
-        owner = jobs.submit(client.post)
+        owner = jobs.submit(h.post, path, body, headers)
         try:
-            assert publishing.wait(15)
-            repeat = Client(h, stream=False).say()
-            assert repeat.post() is None
-            status, code, delay = repeat.failures[-1]
-            assert (status, code) == (503, "server_busy")
-            assert int(delay) > 0
+            assert publishing.wait(20)
+            before, route = member_state(), intents(h)
+            assert len(route) == 1
+            # An independent gateway has its own live stream registry but shares the durable owner locks.
+            with monkeypatch.context() as other:
+                other.setattr(replay, "_streams", {})
+                for offset in (0, 600, 1200):
+                    reply = h.post(path, body, headers)
+                    error = reply.json()["error"]
+                    if offset < replay.MAX_OUTAGE_S:
+                        assert (reply.status_code, error.get("code"), reply.headers.get("Retry-After")) == (
+                            503,
+                            "server_busy",
+                            "2",
+                        )
+                        assert reply.headers.get("X-Should-Retry") != "false"
+                        assert (
+                            error["message"]
+                            == "The original writer still owns this request. Its receipt is pending. Retry the same request."
+                        )
+                    else:
+                        assert (reply.status_code, error["code"], error["message"]) == (
+                            409,
+                            "conversation_conflict",
+                            ENDED,
+                        )
+                        assert "Retry-After" not in reply.headers and reply.headers["X-Should-Retry"] == "false"
+            assert member_state() == before and intents(h) == route
+            errors = [json.loads(line) for line in h.log_path.read_text().splitlines()]
+            assert [(e["status"], e["error_code"], e["reason"]) for e in errors if e.get("error_code")] == [
+                (503, "server_busy", "same_request_running"),
+                (503, "server_busy", "same_request_running"),
+                (409, "conversation_conflict", "http_server._await_same_request"),
+            ]
         finally:
             release.set()
         answer = owner.result(20)
-    assert answer["output_text"] == "finished after 0"
-    assert repeat.post() == answer
+    assert answer.status_code == 200 and "finished after 0" in answer.text
+    again = h.post(path, body, headers)
+    assert again.status_code == 200 and again.headers["x-dot-bridge-replayed"] == "true"
+    assert again.content == answer.content
     assert len(h.asb.added) == 1 and not h.asb.interrupts
 
 
@@ -191,6 +251,12 @@ def test_repeat_while_writer_receives_rejected_admission(h, monkeypatch):
             status, code, delay = repeat.failures[-1]
             assert (status, code) == (503, "server_busy")
             assert int(delay) > 0 and len(attempts) == 1 and attempts[0]
+            clock = Mock(wraps=time)
+            clock.monotonic.side_effect = lambda: time.monotonic() + replay.MAX_OUTAGE_S
+            monkeypatch.setattr(replay, "time", clock)
+            assert repeat.post() is None
+            assert repeat.failures[-1] == (409, "conversation_conflict", None) and repeat.message == ENDED
+            assert len(attempts) == 1
         finally:
             release.set()
         assert owner.result(20) is None
