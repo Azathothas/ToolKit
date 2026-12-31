@@ -15,7 +15,7 @@ from pathlib import Path
 
 import psutil
 
-from .windows_console import BACKGROUND
+from .windows_console import terminal_options
 from .profile_locks import FileLock
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text, read_shared
@@ -198,7 +198,7 @@ class Generation:
                     ],
                     stdin=subprocess.PIPE,
                     **options,
-                    **BACKGROUND,
+                    **terminal_options(),
                 )
             self.resources.callback(self._end)
             self.control.send_bytes(

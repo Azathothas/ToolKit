@@ -29,3 +29,20 @@ def test_gateway_generation_allocator(monkeypatch, platform, explicit, expected,
     env = launch.call_args.kwargs.get("env") or os.environ
     assert env.get("MALLOC_ARENA_MAX") == expected
     assert os.environ.get("MALLOC_ARENA_MAX") == explicit
+
+
+@pytest.mark.parametrize("attached", [False, True])
+def test_gateway_worker_keeps_the_console_for_inherited_output(monkeypatch, attached):
+    import ctypes
+    from types import SimpleNamespace
+    from dot_bridge import windows_console
+
+    flags = 0x08000000
+    monkeypatch.setitem(windows_console.BACKGROUND, "creationflags", flags)
+    kernel = SimpleNamespace(GetConsoleCP=lambda: 65001 if attached else 0)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel), raising=False)
+    with patch.object(gateway_restart.subprocess, "Popen", side_effect=OSError("intercepted")) as launch:
+        with pytest.raises(OSError, match="intercepted"):
+            gateway_restart.Generation(["serve"], None)
+    assert launch.call_args.kwargs.get("creationflags", 0) == (0 if attached else flags)
+    assert launch.call_args.kwargs.get("stdout") is None and launch.call_args.kwargs.get("stderr") is None
