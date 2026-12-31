@@ -161,7 +161,8 @@ def _retry_fields(hint, observed, now, source="ListTurns", *, since=None):
         reset_source=source,
         reset_precision="minute",
         reset_basis="worker clock without zone, read in UTC",
-        retry_hint=hint,
+        reset_hint=hint,
+        retry_hint=f"Retry at {_stamp(recheck)}",
         observed_at=_stamp(observed),
         age_s=max(0, int(now - observed)),
         probe_due=recheck <= now,
@@ -196,6 +197,10 @@ def refresh_age(data):
         data["age_s"] = max(0, int(now - observed))
         data["retry_after_ms"] = max(0, math.ceil((deadline - now) * 1000))
         data.update(limit_times(dict(data, retry_at=data["retry_after"]), now))
+        if hint := data.get("retry_hint"):
+            if hint.startswith("Try again at "):
+                data.setdefault("reset_hint", hint)
+            data["retry_hint"] = "Retry at " + data["retry_after"]
     return data
 
 
@@ -229,7 +234,7 @@ def refusal_text(data, *, option="force=true", pooled=False, routed=None):
     message += ". "
     times = limit_times(data, time.time())
     if reset := times.get("reset_at"):
-        clock = (data.get("retry_hint") or "").removeprefix("Try again at ") or reset[11:16]
+        clock = (data.get("reset_hint") or data.get("retry_hint") or "").removeprefix("Try again at ") or reset[11:16]
         # A time that names its day is shown with the day.
         read = reset[:16].replace("T", " ") if clock[:1].isalpha() else reset[11:16]
         remaining = duration(times["reset_in_s"])
@@ -590,6 +595,8 @@ def _state(home, key, code, now, *, row=None):
             retry_after=_stamp(max(until, now + 1)),
             retry_after_source="probe reservation",
         )
+        if result.get("retry_hint"):
+            result["retry_hint"] = "Retry at " + result["retry_after"]
     return result
 
 

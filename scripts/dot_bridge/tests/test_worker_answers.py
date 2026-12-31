@@ -85,3 +85,14 @@ def test_batch_account_limit_uses_member_explanation():
     turn.update(diagnostics=diag, settings=settings)
     assert agents._turn_error(turn, {}) == agents._member_error_text(member)
     assert "error_detail" not in result_diagnostics(turn, verbose=True)
+
+
+def test_saved_refusal_has_one_retry_time():
+    from datetime import datetime
+
+    observed = datetime.fromisoformat("2026-12-31T14:00:00+00:00").timestamp()
+    data = dot_limits._retry_fields("Try again at Jan 1st, 2027 5:58 AM", observed, observed)
+    page = dot_limits.refresh_age(data)
+    assert page["retry_after"] in page["retry_hint"]
+    assert page["reset_at"] == "2027-01-01T05:58:00+00:00"
+    assert page["reset_basis"] == "worker clock without zone, read in UTC"

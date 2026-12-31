@@ -175,7 +175,7 @@ def test_limit_evidence(tmp_path):
     data = dot_limits.snapshot(tmp_path)
     assert row["error_detail"] == "dot_worker_limit"
     assert data["planes"]["room"]["notice"] == note
-    assert data["planes"]["worker"]["retry_hint"] == "Try again at 12:13 PM"
+    assert data["planes"]["worker"]["reset_hint"] == "Try again at 12:13 PM"
     assert not data["verified_block"] and data["limit_type"] == "orbit_daily_limit"
     assert dot_limits.snapshot(tmp_path / "other")["state"] == "unknown"
     assert dot_limits.snapshot(tmp_path, now=time.time() + 90000)["state"] == "unknown"
