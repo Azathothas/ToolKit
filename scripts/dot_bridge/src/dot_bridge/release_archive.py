@@ -17,12 +17,6 @@ from email.parser import BytesParser
 from http.client import HTTPException, IncompleteRead
 from pathlib import Path, PureWindowsPath
 
-# This builder is embedded in both standalone installers.
-if __package__:
-    from .windows_console import BACKGROUND
-else:
-    BACKGROUND = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-
 
 def file_hash(path):
     with path.open("rb") as stream:
@@ -234,10 +228,7 @@ def _prepare(uv, source, expected, cache, revision):
             raise ValueError("Release ZIP SHA-256 mismatch. Check the archive against the published checksum.")
         project = unpack_project(archive_file, scratch / "src", tree)
         subprocess.run(
-            [uv, "build", "--wheel", "--python", "3.13", "--out-dir", output, project],
-            stdout=sys.stderr,
-            check=True,
-            **BACKGROUND,
+            [uv, "build", "--wheel", "--python", "3.13", "--out-dir", output, project], stdout=sys.stderr, check=True
         )
         wheel = wheel_in(output, revision)
         # The build child can outlive a killed installer. Only the parent writes into the cache.

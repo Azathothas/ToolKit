@@ -54,6 +54,12 @@ EMBEDDED = re.compile(
     r"\b(?:subprocess\.(?:Popen|run|call|check_output|check_call)|asyncio\.create_subprocess_(?:exec|shell)|os\.(?:startfile|system|popen))\s*\("
 )
 # Each exception identifies a particular launch, by its module, function and API.
+# These helpers ship verbatim inside the fixed installer. Audit any divergence as PC code.
+INSTALLER_PROGRAMS = {
+    "upgrade_install": "fixed launcher, started by the client",
+    "release_archive": "fixed launcher, started by the client",
+}
+
 EXCEPTIONS = {
     ("install_mcp", "inspect_server", "subprocess.run"): "fixed launcher, started by the client",
     ("hosts", "find_claude_cli", "subprocess.run"): "fixed launcher, started by the client",
@@ -256,6 +262,10 @@ def test_pc_starts_use_console_options():
         if "guest_kit" in path.parts or path.stem in POSIX:
             continue
         source = path.read_text(encoding="utf-8")
+        if path.stem in INSTALLER_PROGRAMS and source.rstrip() in (ROOT.parents[1] / "install.ps1").read_text(
+            encoding="utf-8"
+        ):
+            continue
         if any(
             word in source
             for word in ("subprocess", "os.", "import os", "from os import", "psutil", "anyio", "_winapi")
