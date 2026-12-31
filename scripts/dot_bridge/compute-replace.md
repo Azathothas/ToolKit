@@ -130,10 +130,18 @@ The winner keeps each verified entry under its original workspace name. A checke
 The installer records both names, inodes and digests on disk before the exchange.
 If a save coincides with the exchange and the installer dies, a keeper restores the name, usually within milliseconds.
 
-If both die, recovery waits for the next command on that machine, login or job keeper startup, whichever comes first.
+If both die, the next bridge service command on the reserved winner, guest login or job keeper startup checks for pending recovery.
 After a restart, the same check runs at the first such opportunity once the machine is up again.
-It runs before the requested work. If recovery fails, commands stop and an interactive login warns you.
+Recovery runs before the requested work. If recovery fails, commands stop and an interactive guest login warns you.
 Inspect both disks before continuing.
+
+If you use your own SSH client on a plain machine, run this command first after an interrupted exchange.
+
+```sh
+/usr/bin/python3 -IB "$HOME/.local/state/dot-bridge-cloud-worker/exchange/recover.py" recover
+```
+
+If the command fails, stop and inspect both disks before changing workspace files.
 
 **What stays on NAME-old**
 

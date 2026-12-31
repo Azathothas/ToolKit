@@ -107,7 +107,8 @@ def test_first_login_or_job_after_both_die(tmp_path, startup):
         assert json.loads(result.stdout).get("state") in ("running", "ended")
     else:
         if startup == "plain":
-            hook = (PACKAGE.parents[1] / "cloud_worker/env.sh").read_text()
+            guide = (PACKAGE.parents[1] / "compute-replace.md").read_text(encoding="utf-8")
+            hook = next(line for line in guide.splitlines() if line.endswith('recover.py" recover'))
         else:
             from dot_bridge.guest_kit import trust
 
