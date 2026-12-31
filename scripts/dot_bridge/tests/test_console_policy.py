@@ -12,6 +12,14 @@ SUBPROCESS = {"Popen", "run", "check_call", "check_output", "call", "getoutput",
 ASYNC = {"create_subprocess_exec", "create_subprocess_shell"}
 # These are complete programs installed on the lease, or POSIX implementations selected by the caller.
 POSIX = {
+    # Staged by compute_clone_wire, read over SSH stdin, or sent by replace_work and clone_operation.
+    "compute_clone_activate",
+    "compute_clone_files",
+    "compute_clone_guest",
+    "compute_clone_packages",
+    "compute_clone_group",
+    "compute_clone_link",
+    "replace_repos",
     "env_docker_guest",
     "group_door",
     "job_remote",
