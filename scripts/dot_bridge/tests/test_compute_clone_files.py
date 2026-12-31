@@ -372,3 +372,24 @@ def test_remove_last_work_folder_without_leaving_implicit_roots(source, tmp_path
     files.apply(target, delta, files.pack(source, delta, after, previous=before), previous=before)
     assert not (target / "home").exists()
     assert files.matches(target, after)
+
+
+def test_clone_carries_a_package_with_an_outside_cache_name(source, tmp_path):
+    requires_gnu_tar()
+    path = source / "workspace/hello"
+    alias = path.with_name("alias")
+    os.link(path, tmp_path / "cache")
+    os.link(path, alias)
+    seen = inventory(source)
+    selected = files.snapshot(source, seen)
+    assert "/workspace/hello" in selected
+    assert seen["root_sizes"]["/workspace"]["external_links"] == 1
+    archive = tmp_path / "archive"
+    target = tmp_path / "stage"
+    files.apply(target, archive, files.pack(source, archive, selected))
+    copied = target / "workspace/hello"
+    assert copied.read_bytes() == path.read_bytes()
+    assert copied.samefile(target / "workspace/alias") and not copied.samefile(path)
+    os.link(copied, tmp_path / "unexpected")
+    with pytest.raises(files.Changed):
+        files.manifest(target, selected)

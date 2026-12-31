@@ -743,9 +743,9 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                         continue
                     if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
                         total["files"] += 1
-                        total["logical_bytes"] += info.st_size
                         inode = info.st_dev, info.st_ino
                         if inode not in allocated:
+                            total["logical_bytes"] += info.st_size
                             if hasattr(info, "st_blocks"):
                                 total["allocated_bytes"] += info.st_blocks * 512
                             else:
@@ -816,11 +816,12 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
             reason = TRANSFER_REASON
         elif "destination login preserved" in policies:
             reason = "destination login preserved"
-        elif len(aliases) != aliases[0][2]:
-            reason = "hard link outside inventory excluded"
         elif "secret" in policies:
             reason = "secret"
         else:
+            if len(aliases) < aliases[0][2] and any(name.startswith("/workspace/") for name, _, _ in aliases):
+                workspace = root_sizes["/workspace"]
+                workspace["external_links"] = workspace.get("external_links", 0) + 1
             continue
         overrides.update((name, reason) for name, _, _ in aliases)
     secret_files = 0
@@ -840,7 +841,6 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                 "destination login preserved",
                 "secret excluded",
                 "secret included by request",
-                "hard link outside inventory excluded",
                 "private clone staging excluded",
                 "external mount excluded",
                 "special file",
@@ -873,7 +873,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                     initial.st_uid,
                     initial.st_gid,
                     attrs,
-                    sorted(item[0] for item in aliases),
+                    sorted(item[0] for item in aliases) if len(aliases) > 1 else [],
                 ]
                 now = path.lstat()
                 if not os.path.samestat(initial, now) or now.st_ctime_ns != initial.st_ctime_ns:

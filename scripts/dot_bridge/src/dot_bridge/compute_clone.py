@@ -274,6 +274,8 @@ def display(report):
             lines.append("Unverified: " + printable(observation))
         if report.get("copy"):
             proof = report["copy"]["proof"]
+            if count := report["copy"].get("external_links"):
+                lines.append(f"{count} files had other names outside /workspace; they are copies now.")
             lines.append(f"Staging matched {len(proof['equal'])} entries. Full inventory coverage: {proof['state']}.")
             if "verified_package_files" in report["copy"]:
                 lines.append(f"Verified {report['copy']['verified_package_files']} package entries after restart.")

@@ -108,7 +108,7 @@ def entry(root, name, *, check_credential=None, linked_content=None):
     return info, record
 
 
-def manifest(root, names, *, check_credentials=None):
+def manifest(root, names, *, check_credentials=None, source=False):
     files, hardlinks, observed = {}, {}, {}
     linked_content = {}
     for name in sorted(names):
@@ -124,7 +124,7 @@ def manifest(root, names, *, check_credentials=None):
             hardlinks.setdefault((info.st_dev, info.st_ino), []).append(name)
     for aliases in hardlinks.values():
         for name in aliases:
-            if len(aliases) != observed[name].st_nlink:
+            if not source and len(aliases) != observed[name].st_nlink:
                 raise Changed("A hard link leaves the selected files. Review the inventory.")
             if len(aliases) > 1:
                 files[name]["link_group"] = aliases[0]
@@ -151,7 +151,7 @@ def snapshot(root, inventory):
         selected.append(name)
         if row["reason"] != "secret included by request":
             check_credentials.add(name)
-    return manifest(root, selected, check_credentials=check_credentials)
+    return manifest(root, selected, check_credentials=check_credentials, source=True)
 
 
 def run(argv, *, data=None):
@@ -178,7 +178,7 @@ def changes(current, previous):
 
 def pack(root, archive, current, *, previous=None):
     delta = changes(current, previous)
-    if manifest(root, current) != current:
+    if manifest(root, current, source=True) != current:
         raise Changed("The source changed before packing. Repeat the inventory.")
     with tempfile.TemporaryDirectory(dir=archive.parent) as folder:
         path = Path(folder) / "payload.tar"
@@ -204,7 +204,7 @@ def pack(root, archive, current, *, previous=None):
             ],
             data=names,
         )
-        if manifest(root, current) != current:
+        if manifest(root, current, source=True) != current:
             raise Changed("The source changed during packing. Repeat the inventory.")
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()

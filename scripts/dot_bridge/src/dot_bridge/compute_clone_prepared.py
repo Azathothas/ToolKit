@@ -159,6 +159,7 @@ def stage(root, scratch, inspect, send, remote, *, assess=None):
         state="staged",
         name_moved=False,
         passes=passes,
+        external_links=source.get("root_sizes", {}).get("/workspace", {}).get("external_links", 0),
         proof=checked,
         digest=digest(fresh),
     )
