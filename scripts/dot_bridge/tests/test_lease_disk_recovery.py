@@ -191,3 +191,36 @@ def test_quiet_successor_recovers_an_unjournaled_live_grant_after_cached_expiry(
     lease.m.asb.unary.side_effect = [spec(row, now + 21600)]
     assert life.renew(lease.m, HANDLE, now, ahead=3600)
     assert lease.m.record(HANDLE)["compute"]["grant"] == now + 21600
+
+
+@pytest.mark.parametrize("number", [errno.ENOSPC, errno.EIO])
+def test_timer_sends_before_emergency_window(lease, monkeypatch, number):  # noqa: F811
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+
+    now = 1800000000
+    grant = now + 2700
+    row = admitted_row(lease, clock=now - 3600, grant=grant, ttl_seconds=12 * 3600)
+    lease.m.asb.unary.side_effect = [spec(row, grant), {}, spec(row, grant + 18000)]
+    monkeypatch.setattr(lease.m, "_save", Mock(side_effect=OSError(number, "write failed")))
+    with pytest.raises(OSError):
+        life.renew(lease.m, HANDLE, now, ahead=5400)
+    assert any(c.args[0].endswith("/ResumeManagedEnvironment") for c in lease.m.asb.unary.call_args_list)
+
+
+def test_registry_lock_write_failure_leaves_verified_grant_visible(lease, monkeypatch, capsys):  # noqa: F811
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+    from dot_bridge.events import read
+
+    now = 1800000000
+    manager = lease.m
+    row = admitted_row(lease, clock=now - 3600, grant=now + 2700, ttl_seconds=43200)
+    manager.asb.unary.side_effect = [spec(row, now + 2700), {}, spec(row, now + 21600)]
+    monkeypatch.setattr(manager.lock, "acquire", Mock(side_effect=OSError(errno.EIO, "lock write failed")))
+    with pytest.raises(OSError) as problem:
+        life.renew(manager, HANDLE, now, ahead=5400)
+    assert problem.value.verified_grant == now + 21600
+    assert "I/O errors" in capsys.readouterr().err
+    assert "journal volume" in life.projection(manager.home, HANDLE, manager.record(HANDLE))["warning"]
+    assert any(event["kind"] == "lease.journal_failed" for event in read(manager.home, None))

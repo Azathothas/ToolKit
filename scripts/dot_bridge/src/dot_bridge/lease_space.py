@@ -13,16 +13,24 @@ CAPACITY_ERRORS = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
 MESSAGE = "WARNING: The PC has insufficient space to record lease renewals. Free space on the lease journal volume."
 
 
+WRITE_ERRORS = (*CAPACITY_ERRORS, errno.EIO)
+IO_MESSAGE = "WARNING: The PC could not write the lease journal. Check the lease journal volume for I/O errors."
+
+
 def marker(home, worker):
     return home / ".dot_bridge" / "env" / (worker + ".renewal-warning")
 
 
-def failed(home, worker):
+def failed(home, worker, number=errno.ENOSPC):
+    from .events import publish
+
+    message = MESSAGE if number in CAPACITY_ERRORS else IO_MESSAGE
+    publish(home, "lease.journal_failed", worker, message)
     # Creating an empty file often succeeds even when no data blocks remain.
     with suppress(OSError):
         marker(home, worker).touch(mode=0o600)
     with suppress(OSError):
-        print(MESSAGE, file=sys.stderr, flush=True)
+        print(message, file=sys.stderr, flush=True)
 
 
 def warn(home):
@@ -31,7 +39,10 @@ def warn(home):
         return
     with suppress(OSError):
         if any(folder.glob("*.renewal-warning")):
-            print(MESSAGE, file=sys.stderr)
+            print(
+                "WARNING: The PC could not record a lease renewal. Free space or repair the lease journal volume.",
+                file=sys.stderr,
+            )
             return
         size = (folder / "leases.json").stat().st_size
         stats = os.statvfs(folder) if hasattr(os, "statvfs") else None

@@ -33,6 +33,27 @@ for name in ("owned_compute", "worker_plane"):
 CONFIG_SERVICE = cloud.ConfigService  # `lease` puts a stand-in in its place.
 
 
+class DatedReply(Mock):
+    """A service reply carries an HTTP Date, including a typed RPC refusal."""
+
+    def __call__(self, *args, **kwargs):
+        try:
+            reply = super().__call__(*args, **kwargs)
+        except AsbRpcError:
+            self.response_date()
+            raise
+        self.response_date()
+        return reply
+
+    def service_offset(self):
+        return 0
+
+    def response_date(self):
+        from dot_bridge import runtime_env
+
+        runtime_env.note_clock_offset(self.service_offset(), "date_header")
+
+
 @pytest.fixture
 def lease(tmp_path, monkeypatch):
     account = hashlib.sha256(b"account").hexdigest()
@@ -94,6 +115,8 @@ def lease(tmp_path, monkeypatch):
         },
     )
     m.service = Mock()
+    m.service.status = DatedReply()
+    asb.unary = DatedReply()
     m.service.status.return_value = {"phase": "running", "status": "connected"}
     key = bytes.fromhex("0000000b") + b"ssh-ed25519" + bytes.fromhex("00000020") + bytes(32)
     row["compute"]["portal_host_key"] = "SHA256:" + base64.b64encode(hashlib.sha256(key).digest()).decode().rstrip("=")

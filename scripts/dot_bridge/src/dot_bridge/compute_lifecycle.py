@@ -48,11 +48,9 @@ from .compute_fleet_mark import spare
 from .compute_record import clock_text, describe, holder, quiet_deadline, soon_text, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvExpiredError, redact_text
-from .runtime_env import server_clock_offset
+from .runtime_env import CLOCK_SKEW_TTL_SECONDS, recent_service_time, server_clock_offset
 
-CLOCK_CHECK_SCOPE = (
-    "Checks for clock jumps and known skew. A missing or stale offset sample leaves clock accuracy unverified."
-)
+CLOCK_CHECK_SCOPE = "Renewal uses the service clock. A missing or stale service date requires a fresh service response."
 
 
 # A parallel writer can move the record under a read. The read is repeated this often before it is reported.
@@ -414,7 +412,21 @@ def timer_renewal_due(row, now, ahead):
         from .compute_admission import was_admitted
 
         return "admission" not in member or was_admitted(row)
-    return renewal_due(row, grant, now, ahead)
+    return renewal_due(row, grant, now, ahead) or clock_needed(row)
+
+
+def clock_needed(row):
+    from .compute_admission import was_admitted
+
+    member = row["compute"]
+    grant = member.get("grant")
+    return (
+        grant is not None
+        and was_admitted(row)
+        and not another_machine(member)
+        and recent_service_time(CLOCK_SKEW_TTL_SECONDS) is None
+        and max(renewal_target(row), kept_until(row) or 0, quiet_deadline(member)) > grant
+    )
 
 
 def renew(manager, worker, now=None, ahead=0):
@@ -422,6 +434,9 @@ def renew(manager, worker, now=None, ahead=0):
     from .compute_admission import AdmissionEvidence
 
     row = manager.record(worker)
+    if now is None and row and row.get("state") == "running" and "ttl_seconds" in row["compute"] and clock_needed(row):
+        local(manager, worker, row)
+        renewal_clock(manager, row)
     now = time.time() if now is None else now
     if not timer_renewal_due(row, now, ahead):
         return False
@@ -478,6 +493,32 @@ def ask_to_renew(manager, row, grant):
         ) from exc
 
 
+def renewal_clock(manager, row):
+    """Read the service only when this process has no current response date."""
+    current = recent_service_time(CLOCK_SKEW_TTL_SECONDS)
+    if current is None:
+        manager.service.status(row["environment_id"])
+        current = recent_service_time(CLOCK_SKEW_TTL_SECONDS)
+    if current is None:
+        raise RenewalPrecondition(
+            "The service returned no current date. Retry when the service can confirm its time.",
+            code="service_time_unknown",
+        )
+    return current
+
+
+@contextmanager
+def allow_journal_failure(manager, worker):
+    from . import lease_space
+
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno not in lease_space.WRITE_ERRORS:
+            raise
+        lease_space.failed(manager.home, worker, exc.errno)
+
+
 def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, automatic_ahead=None):
     from . import lease_space
     from .compute_admission import FAILURES, authority_check, unavailable
@@ -490,8 +531,8 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
         try:
             manager._store(worker, row)
         except OSError as exc:
-            if exc.errno in lease_space.CAPACITY_ERRORS:
-                lease_space.failed(manager.home, worker)
+            if exc.errno in lease_space.WRITE_ERRORS:
+                lease_space.failed(manager.home, worker, exc.errno)
             raise
 
     try:
@@ -527,13 +568,13 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
             before_dispatch()
         attempt.update(dispatched=True, attempt_at=now + (time.time() - wall))
         member["renewal"] = attempt
-        try:
-            store_attempt()
-        except OSError as exc:
-            if exc.errno not in lease_space.CAPACITY_ERRORS:
-                raise
-            if automatic_ahead is None or not 0 < grant - service_time(now + time.time() - wall) <= 600:
-                raise
+        with allow_journal_failure(manager, worker):
+            manager._store(worker, row)
+        local(manager, worker, row)
+        if row.get("state") != "running" or manager._stop_request(worker).exists() or another_machine(member):
+            raise RenewalPrecondition(
+                "The lease is retiring or has been replaced. Check its current status.", code="lease_changed"
+            )
         with authority_check(manager, worker, row):
             ask_to_renew(manager, row, grant)
             observed = grant_deadline(manager, row)
@@ -547,7 +588,7 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
         try:
             store_attempt()
         except OSError as save_error:
-            if save_error.errno not in lease_space.CAPACITY_ERRORS:
+            if save_error.errno not in lease_space.WRITE_ERRORS:
                 raise
         raise
     local(manager, worker, row)
@@ -556,7 +597,11 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
     if member.get("grant") == grant:
         member["grant"] = observed
     member["renewal"]["verified_grant"] = observed
-    store_attempt()
+    try:
+        store_attempt()
+    except OSError as exc:
+        exc.verified_grant = observed
+        raise
     with suppress(OSError):
         warning.unlink(missing_ok=True)
     return observed
@@ -609,7 +654,7 @@ def compute_extend(manager, lease, ttl=None):
 
     Runs beside a repair or certification: it needs the service's word about the lease, not the work lock."""
     from .cloud_worker_env import require_compute_config
-    from .compute_admission import CLOCK_SKEW_S, AdmissionEvidence, authority_check, seconds
+    from .compute_admission import AdmissionEvidence, authority_check, seconds
     from .compute_draft import LeaseRowChanged
     from .compute_errors import stderr_detail
     from .compute_session import Replaced, resolve_handle
@@ -636,33 +681,14 @@ def compute_extend(manager, lease, ttl=None):
         require_compute_config((member.get("publication") or {}).get("name"))
         allocated = allocation_time(row)
         require(isinstance(allocated, (float, int)) and "ttl_seconds" in member, "Missing allocation lifetime.")
-        # The journal stores integer seconds from allocation. Round up by less than one second.
-        requested_ttl = max(member["ttl_seconds"], math.ceil(started - allocated + (duration or 0)))
-        target = allocated + requested_ttl
-        utc(target)  # Validate the requested timestamp before dispatch.
-
-        def check_time(grant=None):
-            now = time.time()
-            if not (
-                abs(server_clock_offset()) < CLOCK_SKEW_S
-                and now >= allocated
-                and abs(now - started - (time.monotonic() - start_tick)) < CLOCK_SKEW_S
-            ):
-                raise RenewalPrecondition(
-                    "PC clock skew prevents verifying lease expiry. Synchronize the clock and retry.",
-                    code="clock_skew",
-                )
-            if grant is not None and now >= grant:
-                raise RenewalPrecondition("Compute lease has expired.", code="lease_expired")
-
-        check_time()
         note = None
-        calm = duration is None or quiet_deadline(member) > started
+        calm = duration is None or quiet_deadline(member) > service_time()
         evidence = AdmissionEvidence.read(manager, worker, row) if member.get("ssh") and not calm else None
         if evidence is not None and evidence.failure is not None:
             if isinstance(evidence.failure, LeaseRowChanged):
                 raise evidence.failure
-            evidence.apply(manager, worker, row)
+            with allow_journal_failure(manager, worker):
+                evidence.apply(manager, worker, row)
             code = getattr(evidence.failure, "code", None)
             ours = isinstance(evidence.failure, Replaced) and not another_machine(member)
             if not ours and (
@@ -683,13 +709,23 @@ def compute_extend(manager, lease, ttl=None):
                 proof(manager, worker, row, renewing=True)
                 grant = grant_deadline(manager, row)
             evidence = AdmissionEvidence.partial(member, grant)
-        # Honor a shorter observed grant immediately, even if the local clock later blocks renewal.
+        current = renewal_clock(manager, row) - (time.monotonic() - start_tick)
+        requested_ttl = max(member["ttl_seconds"], math.ceil(current - allocated + (duration or 0)))
+        target = allocated + requested_ttl
+        utc(target)
+
+        def check_time(grant):
+            if renewal_clock(manager, row) >= grant:
+                raise RenewalPrecondition("The service grant has expired.", code="lease_expired")
+
         if member.get("grant") is None or grant < member["grant"]:
-            AdmissionEvidence.partial(member, grant).apply(manager, worker, row)
+            with allow_journal_failure(manager, worker):
+                AdmissionEvidence.partial(member, grant).apply(manager, worker, row)
 
         def confirm_observation():
             check_time(grant)
-            evidence.apply(manager, worker, row)
+            with allow_journal_failure(manager, worker):
+                evidence.apply(manager, worker, row)
 
         previous = grant
         if duration is None or grant < target:
@@ -697,6 +733,7 @@ def compute_extend(manager, lease, ttl=None):
             grant = resume_grant(manager, worker, row, grant, started, before_dispatch=confirm_observation)
         else:
             confirm_observation()
+        out["service_expires_at"] = utc(grant)
         AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
         check_time(grant)
         member["ttl_seconds"] = max(requested_ttl, member["ttl_seconds"])
@@ -723,6 +760,25 @@ def compute_extend(manager, lease, ttl=None):
         if duration is None and grant <= previous:
             return out, not_moved(out, grant)
         return out, 0
+    except OSError as exc:
+        from . import lease_space
+
+        if exc.errno not in lease_space.WRITE_ERRORS:
+            return _refused(out, exc), 1
+        lease_space.failed(manager.home, worker, exc.errno)
+        known = getattr(exc, "verified_grant", None)
+        if known is None:
+            known = out.get("service_expires_at")
+        else:
+            known = utc(known)
+        out.update(
+            state="degraded",
+            reason="lease_journal_failed",
+            service_expires_at=known,
+            detail=(f"The service verified the grant until {known}. " if known else "")
+            + (lease_space.MESSAGE if exc.errno in lease_space.CAPACITY_ERRORS else lease_space.IO_MESSAGE),
+        )
+        return out, 1
     except LeaseRowChanged:
         raise
     except RenewalRefused as exc:
@@ -893,10 +949,17 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
     from .compute_session import resolve_handle
 
     out = result(manager.home)
+    worker = None
     try:
-        request = request or keep_request(duration, until, off)
         worker = resolve_handle(manager, lease)
         out["handle"] = worker
+        if request is None:
+            if not off and (duration is not None or until is not None):
+                snapshot = manager.record(worker)
+                if snapshot is not None:
+                    local(manager, worker, snapshot)
+                    request = keep_request(duration, until, now=renewal_clock(manager, snapshot))
+            request = request or keep_request(duration, until, off)
         with state(manager, worker):
             row = manager.record(worker)
             if row is None:
@@ -913,6 +976,27 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
         if off:
             out["detail"] = f"The timer no longer renews this lease: {out.get('lifetime')}."
         return out, 0
+    except OSError as exc:
+        from . import lease_space
+
+        if not worker or request is None or off or request.get("off") or exc.errno not in lease_space.WRITE_ERRORS:
+            return _refused(out, exc), 1
+        lease_space.failed(manager.home, worker, exc.errno)
+        # An explicit end already covered by the recorded grant needs no longer grant.
+        latest = manager.record(worker)
+        end = request.get("until")
+        if latest and end is not None and latest["compute"].get("grant", 0) >= end:
+            out = projection(manager.home, worker, latest)
+        else:
+            out, _ = compute_extend(manager, worker)
+        out.update(
+            state="degraded",
+            reason="keep_unconfirmed",
+            detail="The PC could not confirm the keep setting. "
+            + (out.get("detail") or f"Service grant: {out['service_expires_at']}."),
+        )
+        out["detail"] += " Repair the lease journal volume and repeat compute keep."
+        return out, 1
     except Exception as exc:
         return _refused(out, exc), 1
 
@@ -1475,6 +1559,14 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
                     if member.get("probe_quiet_pending")
                     else "",
                 ),
+            )
+        )
+    from . import lease_space
+
+    if lease_space.marker(home, worker).exists():
+        out["warning"] = " ".join(
+            filter(
+                None, (out.get("warning"), "The PC could not record a lease renewal. Check the lease journal volume.")
             )
         )
     if warning := compute_machine.uptime_warning(row, now):

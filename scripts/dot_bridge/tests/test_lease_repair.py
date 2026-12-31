@@ -641,7 +641,7 @@ def test_an_end_from_before_a_long_repair_ends_no_lease(machine, monkeypatch, wh
     def grant_deadline(*_):
         if silent:
             raise httpx.ConnectError("no route")
-        runtime_env.note_clock_offset(-36_000 if what == "the clock jumps" and clock[0] else 0, "test")
+        runtime_env.note_clock_offset(-36_000 if what == "the clock jumps" and clock[0] else 0, "date_header")
         return machine.grant
 
     def certify(*args):
@@ -1612,6 +1612,8 @@ def running(lease, monkeypatch):  # noqa: F811
     lease.m._store(HANDLE, row)
     monkeypatch.setattr(maintenance, "spawn", lambda home: None)
     monkeypatch.setattr(time, "time", lambda: now[0])
+    monkeypatch.setattr(runtime_env, "_sample_clock", lambda: now[0])
+    runtime_env.note_clock_offset(0, "date_header")
     return SimpleNamespace(m=lease.m, now=now, row=row, lease=lease)
 
 
@@ -1640,7 +1642,8 @@ def test_a_wrong_clock_does_not_keep_the_timer_from_renewing(running, wrong):
     assert lifecycle.keep(m, HANDLE, duration="48h")[1] == 0
     m.asb.unary.side_effect = [spec(running.row, int(running.row["compute"]["grant"])), {}, spec(running.row, 31_600)]
     running.now[0] += wrong
-    runtime_env.note_clock_offset(-wrong, "test")
+    m.service.status.service_offset = m.asb.unary.service_offset = lambda: -wrong
+    runtime_env.note_clock_offset(-wrong, "date_header")
     assert lifecycle.renew(m, HANDLE) and m.record(HANDLE)["compute"]["grant"] == 31_600
 
 
@@ -1945,7 +1948,8 @@ def test_failed_ssh_never_suggests_retiring_a_reusable_or_invalid_name(tmp_path,
 
 def test_slow_pc_still_retries_within_a_minute(cut_off):
     cut_off.wake(6000, httpx.ConnectError("no route"))
-    runtime_env.note_clock_offset(1200, "test")
+    cut_off.m.service.status.service_offset = cut_off.m.asb.unary.service_offset = lambda: 1200
+    runtime_env.note_clock_offset(1200, "date_header")
     cut_off.visits.failures[HANDLE] = 6
     cut_off.visit()
     assert abs(cut_off.visits.due[HANDLE] - time.time() - 60) < 2
@@ -2023,6 +2027,8 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
     )
     visits = maintenance.Visits(lambda: manager)
     monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr(runtime_env, "_sample_clock", lambda: clock[0])
+    runtime_env.note_clock_offset(0, "date_header")
     monkeypatch.setattr(maintenance, "note", lambda *a, **kw: None)
     monkeypatch.setattr(lifecycle, "proof", lambda *a, **kw: None)
     monkeypatch.setattr(lifecycle, "local", lambda *a: None)
@@ -2161,6 +2167,7 @@ def test_malformed_renewal_does_not_stop_other_leases(tmp_path, monkeypatch):
         },
         "next": {"state": "running", "compute": {}},
     }
+    runtime_env.note_clock_offset(0, "date_header")
     manager = SimpleNamespace(home=tmp_path, record=rows.get)
     visits = maintenance.Visits(lambda: manager)
     visits.leases = lambda: rows

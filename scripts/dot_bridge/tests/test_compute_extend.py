@@ -1,3 +1,4 @@
+import errno
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
@@ -67,9 +68,9 @@ def test_expired_grant_and_skew(running):
     m.asb.unary.return_value = spec(row, 1099)
     out, code = lifecycle.compute_extend(m, HANDLE, "1h")
     assert code and "expired" in out["detail"] and m.asb.unary.call_count == 1
-    runtime_env.note_clock_offset(120, "fixture")
+    m.asb.unary.service_offset = lambda: 120
     out, code = lifecycle.compute_extend(m, HANDLE, "1h")
-    assert code and "clock skew" in out["detail"] and m.asb.unary.call_count == 1
+    assert code and "expired" in out["detail"] and m.asb.unary.call_count == 2
 
 
 def test_list_and_session_share_warning(running, capsys, monkeypatch):
@@ -145,7 +146,7 @@ def test_admitted_lease_requires_fresh_live_evidence(running, monkeypatch):
     m.asb.unary.assert_not_called()
 
 
-def test_clock_refusal_after_ownership_proof_preserves_admission(running, monkeypatch):
+def test_clock_step_after_ownership_proof_preserves_admission(running, monkeypatch):
     from dot_bridge import compute_admission as admission
 
     m, row = running.m, running.row
@@ -154,23 +155,21 @@ def test_clock_refusal_after_ownership_proof_preserves_admission(running, monkey
     admission.stamp(member, HANDLE, {"boot_id": "fixture-boot"})
     admission.issue(member, "session")
     m._store(HANDLE, row)
-    before = m.record(HANDLE)["compute"]
     monkeypatch.setattr(admission, "live_proof", lambda *args: ({"boot_id": "fixture-boot"}, 1600))
+    m.asb.unary.side_effect = [{}, spec(row, 9000)]
     proof = lifecycle.proof
 
-    def clock_changes_during_proof(*args, **kwargs):
+    def changed(*args, **kwargs):
         proof(*args, **kwargs)
-        runtime_env.note_clock_offset(120, "fixture")
+        monkeypatch.setattr(lifecycle.time, "time", lambda: 1100 + 28800)
+        m.asb.unary.service_offset = lambda: -28800
 
-    monkeypatch.setattr(lifecycle, "proof", clock_changes_during_proof)
+    monkeypatch.setattr(lifecycle, "proof", changed)
     out, code = lifecycle.compute_extend(m, HANDLE, "30m")
-    assert code == 1 and "clock skew" in out["detail"]
-    m.asb.unary.assert_not_called()
+    assert code == 0, out
     after = m.record(HANDLE)["compute"]
-    assert after.pop("renewal")["dispatched"] is False
-    assert after["event_state"].pop("renewal_failed") is True
-    assert after == before
-    assert out["error_class"] == "local_precondition"
+    assert after["renewal"]["verified_grant"] == 9000
+    assert after["admission_revision"] == 4 and after["tickets"]
 
 
 @pytest.mark.parametrize("sample", ["missing", "stale"])
@@ -229,6 +228,7 @@ def test_quiet_lease_skips_visit_and_renews_beyond_original_lifetime(running, mo
     assert lifecycle.renew(m, HANDLE, 1100, 1)
     assert m.record(HANDLE)["compute"]["grant"] == 6000
     monkeypatch.setattr(lifecycle.time, "time", lambda: 5001)
+    runtime_env.note_clock_offset(0, "date_header")
     assert "quiet_until" not in lifecycle.projection(m.home, HANDLE, m.record(HANDLE))
 
 
@@ -308,3 +308,77 @@ def test_expiry_warning_for_never_admitted_start(running):
     assert "compute keep" not in warning
     args = cli._build_parser().parse_args(warning.split("dot_bridge ")[1].split(".")[0].split())
     assert args.compute_action == "up" and args.resume == HANDLE
+
+
+@pytest.mark.parametrize("skew", [-28800, 28800])
+def test_extend_uses_date_from_first_reply(running, monkeypatch, skew):
+    manager, row = running.m, running.row
+    monkeypatch.setattr(lifecycle.time, "time", lambda: 1100 + skew)
+    grant = 1600
+    sent = []
+
+    def reply(method, request, **kwargs):
+        nonlocal grant
+        runtime_env.note_clock_offset(-skew, "date_header")
+        if method.endswith("/ReadEnvironmentSpec"):
+            return spec(row, grant)
+        sent.append(request)
+        grant = 9000
+        return {}
+
+    manager.service.status.service_offset = manager.asb.unary.service_offset = lambda: -skew
+    manager.asb.unary.side_effect = reply
+    out, code = lifecycle.compute_extend(manager, HANDLE, "30m")
+    assert code == 0, out
+    assert sent == [{"environment_id": row["environment_id"]}]
+    assert abs(lifecycle.timestamp(out["requested_expires_at"]) - 2900) <= 1
+
+
+@pytest.mark.parametrize("number", [errno.ENOSPC, errno.EIO])
+def test_extend_sends_even_when_journal_cannot_be_written(running, monkeypatch, number):
+    manager, row = running.m, running.row
+    grant = 1590
+
+    def reply(method, *args, **kwargs):
+        nonlocal grant
+        if method.endswith("/ResumeManagedEnvironment"):
+            grant = 9000
+            return {}
+        return spec(row, grant)
+
+    manager.asb.unary.side_effect = reply
+
+    def fail(*args):
+        raise OSError(number, "write failed")
+
+    monkeypatch.setattr(manager, "_save", fail)
+    out, code = lifecycle.compute_extend(manager, HANDLE)
+    assert code and any(c.args[0].endswith("/ResumeManagedEnvironment") for c in manager.asb.unary.call_args_list), out
+    assert out["service_expires_at"] == lifecycle.utc(9000)
+
+
+@pytest.mark.parametrize("storage", ["state_lock", "map"])
+def test_keep_attempts_one_grant_when_keep_cannot_be_stored(running, monkeypatch, storage):
+    from unittest.mock import Mock
+    from dot_bridge import compute_draft
+
+    manager, row = running.m, running.row
+    grant = 1600
+
+    def reply(method, *args, **kwargs):
+        nonlocal grant
+        if method.endswith("/ResumeManagedEnvironment"):
+            grant = 9000
+            return {}
+        return spec(row, grant)
+
+    manager.asb.unary.side_effect = reply
+    fail = Mock(side_effect=OSError(errno.ENOSPC, "full"))
+    if storage == "state_lock":
+        monkeypatch.setattr(compute_draft, "state", fail)
+    else:
+        monkeypatch.setattr(manager, "_save", fail)
+    report, code = lifecycle.keep(manager, HANDLE)
+    assert code and report["reason"] == "keep_unconfirmed"
+    assert report["service_expires_at"] == lifecycle.utc(9000)
+    assert "keep" not in manager.record(HANDLE)["compute"]

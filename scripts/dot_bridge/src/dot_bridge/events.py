@@ -43,6 +43,7 @@ MESSAGES = {
     "service.outage_ended": "the service restarted no machine for 30 minutes",
     "lease.quiet": "machine visits paused until Unix time {}. Lease renewal continues",
     "lease.quiet_ended": "quiet period ended",
+    "lease.journal_failed": "{}",
     "lease.renewed": "lease was renewed",
     "lease.renewal_failed": "lease could not be renewed",
     "lease.closing": "its owner ends the lease. No answer from the machine is expected now",

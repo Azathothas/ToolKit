@@ -246,3 +246,29 @@ def test_a_timed_out_dispatch_can_take_ninety_seconds_to_become_visible(lease): 
             pass
     assert sent == [0]
     assert lease.m.record(HANDLE)["compute"]["grant"] == grant + 21600
+
+
+def test_missing_service_date_cannot_end_an_ordinary_lease(monkeypatch):
+    from dot_bridge import compute_draft, runtime_env
+
+    runtime_env.reset_clock_skew()
+    monkeypatch.setattr(lifecycle.time, "time", lambda: 90000)
+    assert not compute_draft.confirmed_expiry({"compute": {}}, 10000)
+
+
+@pytest.mark.parametrize("skew", [-8 * 3600, 8 * 3600])
+def test_timer_queries_missing_date_before_skipping_a_kept_lease(lease, monkeypatch, skew):  # noqa: F811
+    from dot_bridge import runtime_env
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+
+    start = 1800000000
+    grant = start + 2400
+    monkeypatch.setattr(lifecycle.time, "time", lambda: start + skew)
+    row = admitted_row(lease, clock=start - 3600, grant=grant, ttl_seconds=43200)
+    runtime_env.reset_clock_skew()
+    lease.m.service.status.service_offset = lease.m.asb.unary.service_offset = lambda: -skew
+    lease.m.asb.unary.side_effect = [spec(row, grant), {}, spec(row, start + 21600)]
+    assert lifecycle.timer_renewal_due(row, start + skew, 5400)
+    assert lifecycle.renew(lease.m, HANDLE, ahead=5400)
+    assert lease.m.record(HANDLE)["compute"]["grant"] == start + 21600

@@ -418,11 +418,19 @@ def has_ended(manager, worker, row, phase, *, patience=False):
     # A start that ended right after its machine was made has read no grant yet. Then only the service knows it.
     if (member.get("grant") is None or grant_ended(row, 0)) and grant_over(manager, row):
         return True
+    from .runtime_env import recent_service_time
+
+    current = recent_service_time(300)
+    if current is None:
+        raise BridgeError(
+            f"The service reported the machine stopped without a current date. Recheck with dot_bridge compute status {worker}.",
+            code="service_time_unknown",
+        )
     since = member.get("stopped_since")
     if since is None:
-        since = member["stopped_since"] = service_time()
+        since = member["stopped_since"] = current
         manager._store(worker, row)
-    return patience and service_time() - since >= STOPPED_PATIENCE_S
+    return patience and current - since >= STOPPED_PATIENCE_S
 
 
 def retire_ended(manager, worker, row):
@@ -446,12 +454,10 @@ def retire_ended(manager, worker, row):
 
 def confirmed_expiry(row, grant, now=None):
     """A wall-clock change must not authorize discarding a retained disk."""
-    if row["compute"].get("replacement_old") or row["compute"].get("replacement_access"):
-        from .runtime_env import recent_service_time
+    from .runtime_env import recent_service_time
 
-        observed = recent_service_time(300)
-        return observed is not None and observed >= grant
-    return service_time(now) >= grant
+    observed = recent_service_time(300)
+    return observed is not None and observed >= grant
 
 
 def grant_over(manager, row):
@@ -477,7 +483,12 @@ def environment_status(manager, row, env, *, running):
     try:
         status = manager.service.status(env)
     except AsbRpcError as exc:
-        if running or not grant_ended(row) or not absent(exc):
+        if (
+            running
+            or not grant_ended(row)
+            or not absent(exc)
+            or not confirmed_expiry(row, row["compute"]["grant"] + 60)
+        ):
             raise
         return {"phase": "deleted", "inferred": "grant_ended"}
     if not running and not identity(status.get("phase")) and grant_ended(row) and grant_over(manager, row):
@@ -567,7 +578,7 @@ def proof(manager, worker, row, *, running=False, ending=None, renewing=False):
         if not ending or not absent(exc):
             raise
         # A stopped machine whose grant is over never comes back, whoever dropped its draft.
-        gone = row.get("discard_ack") or grant_ended(row)
+        gone = row.get("discard_ack") or (grant_ended(row) and confirmed_expiry(row, row["compute"]["grant"] + 60))
         ended = status["phase"] == "deleted" or (status["phase"] in PHASE_STOPPED and gone)
         cfg = surviving_configuration(service, config)
         if not ended and cfg is not None:
