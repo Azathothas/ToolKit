@@ -3820,7 +3820,8 @@ In MCP, `compute_down` with `skip_copy` checks for unsaved work even with `yes`.
 When inspected paths overlap an earlier verified `compute copy`, the report names the source and destination.
 The copy records where those files went at the time. Later edits still need saving, and retirement still needs confirmation.
 
-It skips platform state and the home's `.local` and `.config` directories.
+The check counts recent files in `~/.local` and `~/.config` outside known tool directories.
+If the lease has no start mark, it names the directories it could not check.
 It can count credential-like names without inspecting their contents. Hidden credentials directly under the home may escape the count.
 For containers, volumes and large files, run `dot_bridge compute unsaved` before ending a single lease.
 

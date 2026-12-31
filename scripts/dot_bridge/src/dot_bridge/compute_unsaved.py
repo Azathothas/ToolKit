@@ -99,6 +99,14 @@ since=0.0
 for key in (home/".local/state/dot-bridge-cloud-worker/leases"/handle/"host",Path("/etc/ssh/ssh_host_ed25519_key")):
     try: since=key.stat().st_mtime; break
     except OSError: pass
+# A system SSH key can predate the image. Only a mark of this lease dates the user's home.
+home_start=0
+for mark in (home/".local/state/dot-bridge-cloud-worker/leases"/handle/"host",work/".dot-bridge-lease"):
+    try:
+        mark_time=mark.lstat().st_mtime
+        home_start=min(home_start or mark_time,mark_time)
+    except OSError: pass
+home_settings=(home/".config",home/".local")
 def left(): return until-time.monotonic()
 def missed(path,why): unfinished.append(str(path)+" ("+why+")"); skip(path,why,True)
 def run(path,*argv):
@@ -197,18 +205,18 @@ def walk(root,omit):
     except FileNotFoundError: return
     except OSError as exc: missed(root,exc.strerror or "unreadable"); return
     # (folder, its files count). Below a repository git tells about the files, but not about what it ignores.
-    stack=[(root,True)]
+    stack=[(root,True,False)]
     while stack:
-        folder,count=stack.pop()
+        folder,count,settings=stack.pop()
         if left()<=0:
             missed(folder,"no time left")
             if not totals:
-                for rest,_ in stack: missed(rest,"no time left")
+                for rest,_,_ in stack: missed(rest,"no time left")
             return
         if folder in declared: skip(folder,"declared output"); continue
         try:
             with os.scandir(folder) as listing:
-                if totals:
+                if totals or settings:
                     entries=listing
                     bare=all(os.path.lexists(folder/n) for n in ("HEAD","objects","refs"))
                     tracked=os.path.lexists(folder/".git")
@@ -220,41 +228,51 @@ def walk(root,omit):
                 if bare: check(folder,bare=True); continue
                 if tracked: check(folder); count=False
                 for entry in entries:
-                    if totals and left()<=0: missed(folder,"no time left"); return
+                    if (totals or settings) and left()<=0: missed(folder,"no time left"); return
                     path=folder/entry.name
                     if entry.name==".git": skip(path,"Git metadata"); continue
                     if path in roots and path!=root: continue
-                    why=exclusion(entry.name)
-                    if why=="credential" and count and not (folder==home and entry.name.startswith(".")):
+                    if path in home_settings and not home_start:
+                        missed(path,"no lease start mark")
+                        continue
+                    if settings and path in tool_paths: continue
+                    why=None if path in home_settings else exclusion(entry.name)
+                    if why=="credential" and count and not settings and not (folder==home and entry.name.startswith(".")):
                         top="" if totals else str(root/path.relative_to(root).parts[0]); item=data.setdefault(top,[0,0]); item[0]+=1
                     if (folder==root and omit(entry.name)) or (why=="platform state" and not searched(folder,roots,home)):
                         skip(path,why or "home or platform exclusion")
                         continue
                     try:
                         folder_too=entry.is_dir(follow_symlinks=False)
-                        if not folder_too and (why or not count): continue
-                        info=os.lstat(path)
+                        if not folder_too and ((why and not settings) or not count): continue
+                        info=entry.stat(follow_symlinks=False)
                         if folder_too:
                             if info.st_dev!=device: missed(path,"another file system")
-                            else: stack.append((path,count and not why and not searched(path,roots,home)))
+                            else: stack.append((path,count and (not why or settings and why=="credential") and not searched(path,roots,home),settings or path in home_settings))
                             continue
                     except FileNotFoundError: missed(path,"disappeared during scan"); continue
                     except OSError as exc: missed(path,exc.strerror or "unreadable"); continue
                     if path in declared: skip(path,"declared output"); continue
-                    if not saving and max(info.st_mtime,info.st_ctime)<=since: continue
+                    if not saving and max(info.st_mtime,info.st_ctime)<=(home_start if settings else since): continue
                     if saving: loose.append(path)
                     top="" if totals else str(root/path.relative_to(root).parts[0])
                     item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
         except FileNotFoundError: missed(folder,"disappeared during scan")
         except OSError as exc: missed(folder,exc.strerror or "unreadable")
 # Shared search rules
+# Managed package trees, runtime records and histories. Keep user settings, scripts and editor data beside them.
+tool_paths={home/name for name in (*OWN_HOME,".local/state/dot-bridge/jobs",
+    ".local/share/uv/python",".local/share/uv/tools",".local/lib/node_modules",
+    ".local/share/code-server/extensions",".local/share/code-server/logs",".local/share/code-server/CachedExtensionVSIXs",
+    ".local/share/fish/fish_history",".config/fish/fish_variables",".config/gh/hosts.yml",
+    ".local/state/nvim/shada",".local/state/nvim/log",".local/state/bash/history")}
 # Inspect the job receipts
 if not saving:
     jobs,job_misses=job_inventory(home,until)
     unfinished.extend(job_misses)
     unfinished_jobs=[name for name,runs in jobs if runs][:50]
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
-if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git",".sudo_as_admin_successful",*OWN_HOME))
+if home!=work: walk(home,lambda name: name in (".git",".sudo_as_admin_successful",*OWN_HOME))
 # A replacement can have put work of the user there, inside a cache that is not searched otherwise. Its archives are none.
 if not saving:
     for place in [*(home/".cache/dot-bridge").glob("replace-*/older-*"),*(home/".cache/dot-bridge").glob("replace-*/setup-*")]:
@@ -496,6 +514,8 @@ def gone(manager, worker, row):
     try:
         ended = has_ended(manager, worker, row, phase, patience=True)
     except FAILURES as exc:
+        if getattr(exc, "code", None) == "service_time_unknown":
+            raise Undecided(exc.code, "the service did not confirm its time") from exc
         raise Undecided("lease_changed", "its record changed in this moment") from exc
     if not ended and phase in PHASE_STOPPED:
         until = clock_text(row["compute"]["stopped_since"] + STOPPED_PATIENCE_S)

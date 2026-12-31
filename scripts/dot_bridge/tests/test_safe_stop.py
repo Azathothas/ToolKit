@@ -879,3 +879,30 @@ def test_copy_history_warns_about_partial_or_stale_copies(box, capsys, tmp_path,
     assert "not rechecked" in err and "only part" in err
     assert found["copy_warning"] in err and destination in err
     assert found["copy_warning"] in compute_unsaved.copy_history(found)
+
+
+def test_stop_names_new_configuration_and_local_files(work):
+    for name in [
+        ".config/editor/draft",
+        ".local/share/notes/plan",
+        ".local/lib/node_modules/tool/index.js",
+        ".local/share/uv/python/runtime",
+    ]:
+        path = work.home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("new")
+    found = work.look()
+    assert found["complete"], found
+    assert {r["path"]: r["files"] for r in found["data"]} == {
+        str(work.home / ".config"): 1,
+        str(work.home / ".local"): 1,
+    }
+
+
+def test_stop_discloses_unexamined_home_folders_without_start_mark(work):
+    work.key.unlink()
+    (work.home / ".config").mkdir()
+    (work.home / ".config" / "draft").touch()
+    found = work.look()
+    assert not found["complete"]
+    assert ".config" in str(found["unfinished"]) and ".local" in str(found["unfinished"])
