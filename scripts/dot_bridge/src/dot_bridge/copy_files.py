@@ -283,7 +283,14 @@ def piece(file, offset, size):
     return digest, b"" if digest == zero_hash(size) else data
 
 
-def store(file, offset, content, *, sparse=False):
+def store(file, offset, content, digest, *, sparse=False):
+    """Write a piece supplied with its expected digest."""
+    store_checked(file, offset, content, sparse=sparse)
+    if hashlib.sha256(content).digest() != digest:
+        raise OSError("The target gave back other bytes than were written")
+
+
+def store_checked(file, offset, content, *, sparse=False):
     """Write the checked bytes and compare the readback. On an empty sparse range, leave whole zero pages unallocated."""
 
     def write(start, end):
@@ -919,7 +926,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
             detail = metadata.get(str(index), {})
             size_file(file, index)
             if content:
-                store(file, 0, content, sparse=detail.get("sparse"))
+                store_checked(file, 0, content, sparse=detail.get("sparse"))
             if "mode" in detail:
                 apply_metadata(fd, None, detail)
             else:
@@ -995,7 +1002,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                             file.truncate(0)
                             size_file(file, index)
                             if content:
-                                store(file, 0, content, sparse=metadata.get(str(index), {}).get("sparse"))
+                                store_checked(file, 0, content, sparse=metadata.get(str(index), {}).get("sparse"))
                     sums.put(index, 0, digest)
                 count(size, sent)
             if replies:
@@ -1041,7 +1048,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                 digest, content, sent = checked_piece(channel.recv(), length, prior, saved)
                 if digest != staged:
                     empty_sparse = metadata.get(str(file.index), {}).get("sparse") and staged == zero_hash(length)
-                    store(file.file, offset, content or bytes(length), sparse=empty_sparse)
+                    store_checked(file.file, offset, content or bytes(length), sparse=empty_sparse)
                 sums.put(file.index, offset, digest)
                 count(length, sent)
             with turn:
