@@ -1579,6 +1579,13 @@ def test_a_message_whose_text_occurred_before_goes_on_after_a_lost_reply(h, monk
     h.service.unlisted = False
     client.turn_id("turn-2")
     client.body["input"] = [user("Summary of the work so far."), user("continue")]
+    # The first submission already spent its wait. This new input just began waiting on the pool route.
+    age = replay.Receipt._wait_age
+
+    def prior_age(receipt, field):
+        return replay.MAX_OUTAGE_S if field == "first_seen" else age(receipt, field)
+
+    monkeypatch.setattr(replay.Receipt, "_wait_age", prior_age)
     end = time.monotonic() + 8
     while client.post() is None:
         assert client.failures[-1][0] in (429, 503) and time.monotonic() < end, (client.failures[-1], client.message)

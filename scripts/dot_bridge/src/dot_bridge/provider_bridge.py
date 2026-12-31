@@ -3311,7 +3311,7 @@ class WorkerBridge:
             news = bool(hashes) and req.items[-1].get("role") == "user" and hashes[-1] not in known
         if not news and waited < UNCERTAIN_S:
             # A changed envelope alone must not consume the original retry, which can still get its answer.
-            error = receipt.prior_error("has the same input and waits for its own retry")
+            error = receipt.prior_error("has the same input and waits for its own retry", waited=waited)
             error.reason = "prior_request_open"
             raise error
         evicted = binding is None
