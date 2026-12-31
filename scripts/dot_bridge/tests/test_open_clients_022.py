@@ -160,7 +160,7 @@ def prove_turns(pc, home, service, old, other, port, stack):
         try:
             ready(service / "turn-started")
             update = json.loads(pc.run(pc.launcher, "update", "--json").stdout)
-            assert update["path_version"] == "0.2.3"
+            assert update["path_version"] == "0.2.4"
             installed(
                 pc,
                 pc.root / pc.python,
@@ -193,7 +193,7 @@ def prove_turns(pc, home, service, old, other, port, stack):
                     timeout=35,
                 )
             )
-            wait_for_visit(home, "0.2.3")
+            wait_for_visit(home, "0.2.4")
             busy = http.post(
                 "/v1/projects/in-flight/turns", json={"prompt": "retry", "plane": "subagent", "model": "test-model"}
             )
@@ -220,13 +220,13 @@ def prove_turns(pc, home, service, old, other, port, stack):
     assert retried["thread_id"] == sent["thread_id"] and json.loads(retried["text"]) == [
         "cross-switch",
         "retry",
-        "0.2.3",
+        "0.2.4",
     ]
     response = gateway_turn(http, "continuing", "after-switch")
     assert response["thread_id"] == thread and json.loads(response["text"]) == [
         "before-switch",
         "after-switch",
-        "0.2.3",
+        "0.2.4",
     ]
     returned = old.turn("continuing", "reply-from-old")
     assert returned["thread_id"] == thread and json.loads(returned["text"]) == [
@@ -245,7 +245,7 @@ def prove_turns(pc, home, service, old, other, port, stack):
         left = pool.submit(old.turn, "old-stream", "overlap-old")
         right = pool.submit(gateway_turn, http, "new-stream", "overlap-new")
         assert json.loads(left.result()["text"])[2] == "0.2.2"
-        assert json.loads(right.result()["text"])[2] == "0.2.3"
+        assert json.loads(right.result()["text"])[2] == "0.2.4"
         for i in range(pairs):
             left = pool.submit(old.turn, "old-stream", f"old-{i}")
             right = pool.submit(gateway_turn, http, "new-stream", f"new-{i}")
@@ -262,7 +262,7 @@ def prove_turns(pc, home, service, old, other, port, stack):
     (service / "exhausted").unlink()
     with closing(sqlite3.connect(service / "service.sqlite3")) as db:
         rows = db.execute("SELECT rowid, release FROM turns ORDER BY rowid").fetchall()
-    assert len(rows) == 7 + 2 * pairs and {v for _, v in rows} == {"0.2.2", "0.2.3"}
+    assert len(rows) == 7 + 2 * pairs and {v for _, v in rows} == {"0.2.2", "0.2.4"}
     new_python = pc.root / ".bridge-versions" / TAG / "tools/dot-bridge" / pc.python
     code = """
 from dot_bridge.analytics import AnalyticsLedger, hash_id
@@ -448,7 +448,7 @@ def unknown_fields(pc, old, new_python, home):
 
 def listing(pc, old, home):
     directory = home / ".dot_bridge/mcp-front"
-    with connected(pc, "codex", "0.2.3", options=("--tool-set", "compute")) as new:
+    with connected(pc, "codex", "0.2.4", options=("--tool-set", "compute")) as new:
         tools = new.request("tools/list")["tools"]
         assert any(t["name"] == "compute_list" for t in tools)
     before = {p: p.read_bytes() for p in directory.glob("*.json")}
@@ -456,7 +456,7 @@ def listing(pc, old, home):
     times = {p: p.stat().st_mtime_ns for p in before}
     assert before and any('["tools/list"]' in json.loads(raw)["answers"] for raw in before.values())
     assert old.request("tools/list")["tools"]
-    with connected(pc, "claude-code", "0.2.3", options=("--tool-set", "compute")) as again:
+    with connected(pc, "claude-code", "0.2.4", options=("--tool-set", "compute")) as again:
         assert again.request("tools/list")["tools"] == tools
         assert again.call("compute_list", offline=True)["exit_code"] == 0
     assert {p: p.read_bytes() for p in directory.glob("*.json")} == before
@@ -522,7 +522,7 @@ def exercise(pc):
             before = other.call("dot_project_status", project_id="continuing")["analytics"]
             assert before["completed"] == 4
         assert old.proc.returncode == other.proc.returncode == 0 and not any(p.is_running() for p in clients)
-        with connected(pc, "codex", "0.2.3") as reopened:
+        with connected(pc, "codex", "0.2.4") as reopened:
             current = reopened.call("dot_project_status", project_id="continuing")
             assert (
                 current["session"]["turn_count"] == 4 and current["analytics"]["total_tokens"] == before["total_tokens"]
@@ -572,20 +572,20 @@ def test_expired_release_waits_for_the_last_open_launcher(pc):
         with connected(pc, "codex", "0.2.2") as second:
             readers = [psutil.Process(peer.proc.pid).children(recursive=True) for peer in (first, second)]
             assert all(any(Path(p.cmdline()[0]).is_relative_to(previous) for p in children) for children in readers)
-            assert json.loads(pc.run(pc.launcher, "update", "--json").stdout)["path_version"] == "0.2.3"
+            assert json.loads(pc.run(pc.launcher, "update", "--json").stdout)["path_version"] == "0.2.4"
             marker = previous / "inactive-since"
             assert marker.is_file()
             marker.write_text(str(time.time() - 48 * 3600), encoding="ascii")
-            assert selected() == "0.2.3" and previous.is_dir()
+            assert selected() == "0.2.4" and previous.is_dir()
             initial = first.turn("long-session", "from-first")
             assert second.turn("long-session", "from-second")["thread_id"] == initial["thread_id"]
         # Only the first client now holds this distribution. A collection pass still cannot retire it.
-        assert second.proc.returncode == 0 and selected() == "0.2.3" and previous.is_dir()
+        assert second.proc.returncode == 0 and selected() == "0.2.4" and previous.is_dir()
         last = first.turn("long-session", "first-remains")
         assert json.loads(last["text"]) == ["from-second", "first-remains", "0.2.2"]
-    assert first.proc.returncode == 0 and selected() == "0.2.3"
+    assert first.proc.returncode == 0 and selected() == "0.2.4"
     assert not previous.exists() and not previous.with_name(previous.name + ".retired").exists()
-    with connected(pc, "codex", "0.2.3") as next_client:
+    with connected(pc, "codex", "0.2.4") as next_client:
         reply = next_client.turn("long-session", "after-retirement")
         assert reply["thread_id"] == initial["thread_id"]
-        assert json.loads(reply["text"]) == ["first-remains", "after-retirement", "0.2.3"]
+        assert json.loads(reply["text"]) == ["first-remains", "after-retirement", "0.2.4"]

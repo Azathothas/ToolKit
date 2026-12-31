@@ -1158,7 +1158,7 @@ def test_update_uses_release_archive(update):
 def test_install_pins_archive_before_starting_uv(tmp_path, monkeypatch, sha):
     from io import BytesIO
 
-    tag = "dot-bridge-v0.2.3"
+    tag = "dot-bridge-v0.2.4"
     calls = []
 
     def commit(url, timeout):
@@ -1193,7 +1193,7 @@ def test_failed_installer_reports_redacted_diagnostic(tmp_path):
         "import sys; print('error: archive unavailable token=example-private',file=sys.stderr); sys.exit(2)",
     ]
     with pytest.raises(ValueError, match="archive unavailable") as failure:
-        updater.install_version(tmp_path / "dot-bridge-v0.2.3", cmd)
+        updater.install_version(tmp_path / "dot-bridge-v0.2.4", cmd)
     assert "example-private" not in str(failure.value)
 
 
@@ -1201,7 +1201,7 @@ def test_rollback_keeps_archive_updater(update, monkeypatch):
     import sys
     from dot_bridge import release_layout
 
-    monkeypatch.setattr("dot_bridge.__version__", "0.2.3")
+    monkeypatch.setattr("dot_bridge.__version__", "0.2.4")
 
     _, root, _, launcher = update
     versions = root / VERSIONS
@@ -1228,7 +1228,7 @@ def test_install_diagnostics_scrub_both_streams_and_multiline_values(tmp_path, c
         output += "\n" + footer + "\ncheck the archive"
     command = [sys.executable, "-c", f"import sys; print({output!r}, flush=True); sys.exit(2)"]
     with pytest.raises(ValueError) as failure:
-        updater.install_version(tmp_path / "dot-bridge-v0.2.3", command)
+        updater.install_version(tmp_path / "dot-bridge-v0.2.4", command)
     diagnostic = capfd.readouterr().err + str(failure.value)
     assert "invalid archive" in diagnostic
     assert "private-fixture" not in diagnostic and "fixture-body" not in diagnostic
@@ -1279,7 +1279,7 @@ def test_preview_then_apply_reuses_the_verified_archive(tmp_path, monkeypatch):
     import zipfile
     import sys
 
-    tag = "dot-bridge-v0.2.3"
+    tag = "dot-bridge-v0.2.4"
     tree = "tree-c8f57ae84f04fe445ac9" + "513140095313bcc53e0e"
     archive = tmp_path / "snapshot.zip"
     with zipfile.ZipFile(archive, "w") as package:
@@ -1297,8 +1297,8 @@ def test_preview_then_apply_reuses_the_verified_archive(tmp_path, monkeypatch):
     def build(argv, **kwargs):
         output = argv[-2]
         output.mkdir()
-        with zipfile.ZipFile(output / "dot_bridge-0.2.3-py3-none-any.whl", "w") as wheel:
-            wheel.writestr("dot_bridge-0.2.3.dist-info/METADATA", "Name: dot-bridge\nVersion: 0.2.3\n")
+        with zipfile.ZipFile(output / "dot_bridge-0.2.4-py3-none-any.whl", "w") as wheel:
+            wheel.writestr("dot_bridge-0.2.4.dist-info/METADATA", "Name: dot-bridge\nVersion: 0.2.4\n")
 
     monkeypatch.setattr(updater.release_archive.subprocess, "run", build)
 

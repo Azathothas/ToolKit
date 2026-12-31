@@ -552,7 +552,7 @@ def test_downgrade_names_guests_with_incompatible_or_unconfirmed_kits(update, mo
     report = updater.update_release(args, ask=(lambda message: asked.append(message) or consent) if consent else None)
     assert {r["name"]: r["kit"] for r in report["guest_kits"]} == {"current": "incompatible", "pending": "unconfirmed"}
     assert "current" in report["warning"] and "pending" in report["warning"]
-    assert "dot-bridge-v0.2.3" in report["warning"]
+    assert "dot-bridge-v0.2.4" in report["warning"]
     assert bool(asked) == bool(consent)
     assert ("error" in report) == (not dry_run and not consent)
     assert (root / VERSIONS / "current").exists() == bool(consent)
@@ -560,7 +560,7 @@ def test_downgrade_names_guests_with_incompatible_or_unconfirmed_kits(update, mo
 
 @pytest.mark.parametrize(
     "base,target,expected",
-    [("0.2.3", "0.2.0", True), ("0.2.1", "0.2.2", False), ("0.2.2", "0.2.2", False)],
+    [("0.2.4", "0.2.0", True), ("0.2.1", "0.2.2", False), ("0.2.2", "0.2.2", False)],
 )
 def test_only_a_downgrade_checks_the_target_guest_kit(update, monkeypatch, base, target, expected):
     args, _, home, _ = update
@@ -591,7 +591,7 @@ def test_downgrade_reads_each_profile_once_and_lists_only_surviving_guests(updat
     monkeypatch.setattr(
         updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=discovered)
     )
-    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.4", None))
     monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.2")
     reads = []
     read = env_access.Environments._read_lease_map
@@ -626,7 +626,7 @@ def test_downgrade_reads_each_profile_once_and_lists_only_surviving_guests(updat
 )
 def test_a_damaged_guest_field_is_safe_to_report(update, monkeypatch, field, value):
     args, root, home, launcher = update
-    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.4", None))
     monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.2")
     leases(home).write_text(json.dumps({HANDLE: draft("config", "one", compute={"guest_options": {}, field: value})}))
     report = updater.update_release(args)
@@ -649,7 +649,7 @@ def test_an_inaccessible_discovered_home_stops_a_downgrade(update, monkeypatch):
         "resolve_profile",
         lambda **kw: SimpleNamespace(codex_home=home, discovered=[SimpleNamespace(codex_home=other)]),
     )
-    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.4", None))
     monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.2")
     parent.chmod(0)
     try:
@@ -668,7 +668,7 @@ def test_downgrade_consent_without_a_terminal(update, monkeypatch, capsys, optio
 
     _, root, home, _ = update
     target = TAG + "0.2.2"
-    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.4", None))
     monkeypatch.setattr(updater, "release", lambda _: target)
     leases(home).write_text(json.dumps({HANDLE: draft("config", "one", compute={"guest_options": {}})}))
     code = main(["--codex-home", str(home), "update", "--to", target, "--json", *options])
@@ -681,7 +681,7 @@ def test_downgrade_consent_without_a_terminal(update, monkeypatch, capsys, optio
 def test_a_retained_machine_cannot_hide_a_guest_kit_warning(update, monkeypatch):
     args, root, home, _ = update
     args.yes = True
-    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.4", None))
     monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.1")
     member = dict(alias="older", replacement_old={"id": "a"}, keep={"replacement_guard": "a"}, guest_options={})
     leases(home).write_text(json.dumps({HANDLE: draft("config", "one", compute=member)}))
@@ -694,7 +694,7 @@ def test_a_retained_machine_cannot_hide_a_guest_kit_warning(update, monkeypatch)
 def test_a_target_without_compute_lists_guests_before_refusing_the_switch(update, monkeypatch):
     args, root, home, _ = update
     args.yes = True
-    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.4", None))
     monkeypatch.setattr(updater, "release", lambda _: TAG + "0.1.19")
     leases(home).write_text(
         json.dumps(
@@ -714,7 +714,7 @@ def test_a_target_without_compute_lists_guests_before_refusing_the_switch(update
 def test_a_guest_created_during_the_update_is_reported_before_selection(update, monkeypatch, when):
     args, root, home, _ = update
     target = TAG + "0.2.2"
-    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.4", None))
     monkeypatch.setattr(updater, "release", lambda _: target)
 
     def another_program():

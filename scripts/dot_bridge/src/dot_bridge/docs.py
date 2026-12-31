@@ -1432,8 +1432,8 @@ def release_install(known, *, skill=False, profile=False):
         "For Windows release archives and upgrades from 0.2.2, see the "
         "[dot_bridge installation guide](../dot_bridge/README.md#install)."
         if profile
-        else "The Windows installer and updater use ZIP archives from 0.2.3. Each archive matches the release commit. "
-        "The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.3 ZIP. "
+        else "The Windows installer and updater use ZIP archives from 0.2.4. Each archive matches the release commit. "
+        "The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.4 ZIP. "
         "Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`."
     )
     return (

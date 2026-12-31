@@ -273,5 +273,5 @@ def test_compute_release_install_tag():
     from dot_bridge import __version__
 
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf8")
-    assert __version__ == "0.2.3"
+    assert __version__ == "0.2.4"
     assert f"@dot-bridge-v{__version__}" in readme

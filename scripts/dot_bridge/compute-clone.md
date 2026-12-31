@@ -1,6 +1,6 @@
 # Clone a lease
 
-Clone is gated for version 0.2.3 pending Windows checks and paid live drills.
+Clone is gated for version 0.2.4 pending Windows checks and paid live drills.
 
 Preview the source inventory with `dot_bridge compute clone OLD --dry-run`.
 This buys 4 machines when confirmed. The preview costs nothing.

@@ -1,4 +1,4 @@
-# dot-bridge 0.2.3
+# dot-bridge 0.2.4
 
 Apps connect faster, especially when they reconnect.
 You can pause new gateway conversations on one account while its running answers finish.
@@ -8,7 +8,7 @@ Before a lease ends, you can see how much unsaved work the last scan found.
 
 These are the middle values from nine alternating pairs of Linux runs.
 
-| Operation | 0.2.2 | 0.2.3 |
+| Operation | 0.2.2 | 0.2.4 |
 | --- | ---: | ---: |
 | First app connection | 258 ms | 172 ms |
 | Repeat app connection | 251 ms | 48 ms |
@@ -51,8 +51,8 @@ These are the middle values from nine alternating pairs of Linux runs.
 ## What changes on update
 
 - Preview with `dot_bridge update --dry-run`, then run `dot_bridge update`.
-- On Windows, the 0.2.2 updater needs Git. To upgrade without Git, extract the verified 0.2.3 ZIP. From its root, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.
-- The 0.2.3 Windows installer and updater use a verified release ZIP without Git. The installer adds the command directory to your user PATH. Open a new terminal to use it. Uninstall removes the PATH entry it added.
+- On Windows, the 0.2.2 updater needs Git. To upgrade without Git, extract the verified 0.2.4 ZIP. From its root, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.
+- The 0.2.4 Windows installer and updater use a verified release ZIP without Git. The installer adds the command directory to your user PATH. Open a new terminal to use it. Uninstall removes the PATH entry it added.
 - New Windows installations use a shorter path. The installer can reuse a verified wheel when it already has one.
 - Windows can update while Claude or Codex is open. Restart clients to load the new version. If a launcher is still in use, close the listed programs and rerun the update.
 - The guest router grew from 57 MB to 64 MB. Check your guest configuration with `dot_bridge configuration verify --compute-configuration "dot-bridge compute" --json` and follow its update instructions.

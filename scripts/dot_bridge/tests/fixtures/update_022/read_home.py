@@ -15,7 +15,7 @@ from dot_bridge.compute_session import pinned_line
 from dot_bridge.gateway_share import CODEX, ShareLimit, Shares
 
 home = Path(sys.argv[1])
-assert __version__ == "0.2.3"
+assert __version__ == "0.2.4"
 info = json.loads((home / "made.json").read_bytes())
 first, second, third = (info["handles"][n] for n in info["names"])
 manager = Environments(home, None, SimpleNamespace(auth=AuthManager(home)))

@@ -200,7 +200,7 @@ def test_long_profile_fits_the_next_update_after_bootstrap(layout, tmp_path, mon
     upgrade_install.open_store(root, bins, data)
     store = upgrade_install.store(root).relative_to(profile)
     selected = PureWindowsPath("C:/Users") / account / store / ("0" * 32) / "tools/dot-bridge"
-    upgrade_install.check_windows_target(selected / ".bridge-versions/dot-bridge-v0.2.3/tools/dot-bridge")
+    upgrade_install.check_windows_target(selected / ".bridge-versions/dot-bridge-v0.2.4/tools/dot-bridge")
 
 
 def test_new_store_uses_short_folders_with_legacy_generation_ids(layout, tmp_path):
@@ -311,7 +311,7 @@ def test_version_report_identifies_the_window_while_publication_is_pending(layou
     monkeypatch.setattr(upgrade_install, "install_lock", lambda _: nullcontext())
     monkeypatch.setattr(upgrade_install, "recover", lambda *_, **__: None)
     monkeypatch.setattr(upgrade_install, "owner_names", lambda _: ["editor.exe"])
-    monkeypatch.setattr(subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 0, '{"version":"0.2.3"}'))
+    monkeypatch.setattr(subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 0, '{"version":"0.2.4"}'))
     upgrade_install.publication_guard(root, bins)
     assert entry.run() == 0
     report = json.loads(capsys.readouterr().out)
@@ -494,7 +494,7 @@ def test_update_fits_sixty_character_profile(layout, tmp_path, monkeypatch):
     upgrade_install.open_store(root, bins, data)
     upgrade_install.replace(root, bins, install, lambda *_: None)
     relative = upgrade_install.current(root)[1].relative_to(profile)
-    nested = PureWindowsPath("C:/Users") / account / relative / ".bridge-versions/dot-bridge-v0.2.3/tools/dot-bridge"
+    nested = PureWindowsPath("C:/Users") / account / relative / ".bridge-versions/dot-bridge-v0.2.4/tools/dot-bridge"
     upgrade_install.check_windows_target(nested)
 
 
@@ -526,7 +526,7 @@ def test_recover_before_committing_a_lost_or_partial_launcher(layout, monkeypatc
     assert upgrade_install.current(root)[0] == name
 
 
-@pytest.mark.parametrize("source,revision", [("release-url", "dot-bridge-v0.2.3"), ("release.whl", None)])
+@pytest.mark.parametrize("source,revision", [("release-url", "dot-bridge-v0.2.4"), ("release.whl", None)])
 def test_bootstrap_can_publish_beside_an_open_package(layout, tmp_path, monkeypatch, source, revision):
     from contextlib import nullcontext
 
@@ -535,7 +535,7 @@ def test_bootstrap_can_publish_beside_an_open_package(layout, tmp_path, monkeypa
     data.mkdir()
     monkeypatch.setattr(upgrade_install, "install_lock", lambda *_: nullcontext())
     monkeypatch.setattr(upgrade_install, "install_candidate", lambda uv, src, dst, private, **kw: install(dst, private))
-    monkeypatch.setattr(upgrade_install, "bind_candidate", lambda *_: "0.2.3")
+    monkeypatch.setattr(upgrade_install, "bind_candidate", lambda *_: "0.2.4")
     monkeypatch.setattr(upgrade_install, "install_guard", lambda *_: None)
 
     def check(folder, **kw):

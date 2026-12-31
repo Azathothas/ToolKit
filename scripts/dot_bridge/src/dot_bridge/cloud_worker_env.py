@@ -99,6 +99,7 @@ RELEASE_FINGERPRINTS = {
     "dot-bridge-v0.2.1": "8d98c7cef4186930",
     "dot-bridge-v0.2.2": "8d98c7cef4186930",
     "dot-bridge-v0.2.3": "8d98c7cef4186930",
+    "dot-bridge-v0.2.4": "8d98c7cef4186930",
 }
 # A new setup cannot be used by the releases before it, so it closes the way back for each configuration that gets it.
 # Name the version that changes the setup on purpose and the reason. Otherwise test_setup_recipe.py refuses the change.

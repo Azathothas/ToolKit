@@ -33,5 +33,5 @@ with filler.open("xb") as stream:
     assert run("version")["version"] == "0.2.2"
     assert run("gateway", "share", "list") == before
 filler.unlink()
-assert run("update", "--to", tag)["path_version"] == run("version")["version"] == "0.2.3"
+assert run("update", "--to", tag)["path_version"] == run("version")["version"] == "0.2.4"
 assert run("gateway", "share", "list") == before

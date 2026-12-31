@@ -1457,7 +1457,7 @@ def update_release(args, *, ask=None):
         def guest_confirmation(guests):
             report["guest_kits"] = guests
             names = ", ".join(row["name"] + " (" + row["kit"] + ")" for row in guests)
-            restore = command_line([launcher, "update", "--to", "dot-bridge-v0.2.3"])
+            restore = command_line([launcher, "update", "--to", "dot-bridge-v" + __version__])
             text = (
                 f"Guest kits in local profile records before switching to {tag}: {names}. "
                 "This target cannot check, repair or restart a guest with an incompatible kit. "

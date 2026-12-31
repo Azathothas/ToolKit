@@ -25,7 +25,7 @@ SOURCE = os.environ.get("DOT_BRIDGE_TEST_PREVIOUS_PROJECT")
 pytestmark = pytest.mark.skipif(
     not (WHEEL and PREVIOUS and SOURCE), reason="requires both release wheels and 0.2.2 tests"
 )
-TAG = "dot-bridge-v0.2.3"
+TAG = "dot-bridge-v0.2.4"
 
 
 @pytest.fixture
@@ -234,14 +234,14 @@ def test_installed_upgrade_preserves_released_home(pc):
     with services(pc, home) as timer:
         report = json.loads(pc.run(cli, "update", "--json").stdout)
         gateway = report["gateways"][str(home)]
-        assert gateway["healthy"] and gateway["running_version"].startswith("0.2.3")
+        assert gateway["healthy"] and gateway["running_version"].startswith("0.2.4")
         status = json.loads(pc.run(cli, "gateway", "status", "--json").stdout)
         assert status["healthy"] and status["settings"]["dot_pool"] == "team"
-        wait_for_visit(home, "0.2.3")
+        wait_for_visit(home, "0.2.4")
         assert timer.wait(15) == 0
-    assert report["install_required"] and report["path_version"] == "0.2.3" and not report["profile_errors"]
+    assert report["install_required"] and report["path_version"] == "0.2.4" and not report["profile_errors"]
     assert (home / "mirror-used").exists()
-    assert json.loads(pc.run(cli, "version", "--json").stdout)["version"] == "0.2.3"
+    assert json.loads(pc.run(cli, "version", "--json").stdout)["version"] == "0.2.4"
     assert [hashlib.sha256(p.read_bytes()).digest() for p in saved] == before
     inventory = json.loads(pc.run(cli, "compute", "list", "--offline", "--json").stdout)
     assert not inventory["errors"]
@@ -264,7 +264,7 @@ def test_installation_started_at_0115(pc):
     if expected == 13:
         assert report["first_installation"]["status"] == "manual" and report["retry"]
         assert "WinError 2" in report["error"] and Path(pc.env["LOCALAPPDATA"]).name in report["error"]
-    assert report["previous_version"] == "dot-bridge-v0.2.2" and report["path_version"] == "0.2.3"
-    assert json.loads(pc.run(cli, "version", "--json").stdout)["version"] == "0.2.3"
+    assert report["previous_version"] == "dot-bridge-v0.2.2" and report["path_version"] == "0.2.4"
+    assert json.loads(pc.run(cli, "version", "--json").stdout)["version"] == "0.2.4"
     settings = json.loads((Path(pc.env["CODEX_HOME"]) / ".dot_bridge/gateway-settings.json").read_bytes())
     assert settings["port"] == 18124 and settings["mode"] == "worker"

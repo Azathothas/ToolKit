@@ -90,7 +90,7 @@ try {
     & $python -IB (Join-Path $project 'tests/fixtures/update_022/prepare.py') @prepareArgs
     if ($LASTEXITCODE -ne 0) { throw 'Preparing the release archives or locked wheels failed. Check the preceding error.' }
 
-    $wheels = @{DOT_BRIDGE_TEST_PREVIOUS_WHEEL='0.2.2'; DOT_BRIDGE_TEST_WHEEL='0.2.3'; DOT_BRIDGE_TEST_ORIGIN_WHEEL='0.1.15'}
+    $wheels = @{DOT_BRIDGE_TEST_PREVIOUS_WHEEL='0.2.2'; DOT_BRIDGE_TEST_WHEEL='0.2.4'; DOT_BRIDGE_TEST_ORIGIN_WHEEL='0.1.15'}
     if ($TimerHandover) { $wheels.Remove('DOT_BRIDGE_TEST_ORIGIN_WHEEL') }
     foreach ($name in $wheels.Keys) {
         $wheel = @(Get-ChildItem -LiteralPath (Join-Path $work ("wheels/" + $wheels[$name])) -Filter '*.whl')
@@ -105,7 +105,7 @@ try {
         $results[1] = Invoke-RehearsalFile 'foreign' 'test_allocation_timer_022.py' 1 @('-k', 'foreign_timer')
         $results[2] = $results[1]
     } else {
-        $results[1] = 'ok (checked forward target 0.2.3, rollback excluded by scope)'
+        $results[1] = 'ok (checked forward target 0.2.4, rollback excluded by scope)'
         $results[0] = Invoke-RehearsalFile 'upgrade' 'test_update_from_022.py' 3
         if ($windows) {
             # The Windows run injects ENOSPC. The private tmpfs and POSIX lease links are Linux checks.

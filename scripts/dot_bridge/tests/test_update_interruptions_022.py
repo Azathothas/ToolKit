@@ -52,7 +52,7 @@ def test_retry_after_interruption(pc, fault):
         assert run.returncode == (97 if os.name == "nt" else -9)
     assert version(pc) == "0.2.2" and share(pc) == before
     retry = json.loads(pc.run(*args).stdout)
-    assert retry["path_version"] == version(pc) == "0.2.3"
+    assert retry["path_version"] == version(pc) == "0.2.4"
     assert share(pc) == before
     settings = tomllib.loads(config.read_text(encoding="utf-8-sig"))
     assert settings["model_reasoning_effort"] == "high"
@@ -82,7 +82,7 @@ def test_client_holds_installed_file(pc):
         assert handle.read() == old
     if os.name == "nt":
         pc.run(*args)
-    assert version(pc) == "0.2.3"
+    assert version(pc) == "0.2.4"
 
 
 @pytest.mark.skipif(
@@ -135,10 +135,10 @@ def test_crash_after_stopping_owned_gateway(pc):
         restored = json.loads(pc.run(pc.launcher, "gateway", "status", "--json").stdout)
         assert restored["healthy"] and restored["running_version"].startswith("0.2.2")
         report = json.loads(pc.run(*args).stdout)
-        assert report["path_version"] == "0.2.3"
+        assert report["path_version"] == "0.2.4"
         if report["gateways"][str(home)].get("restart_pending"):
             assert report["gateways"][str(home)]["command"] and report["gateways"][str(home)]["then"]
-        wait_for_visit(home, "0.2.3")
+        wait_for_visit(home, "0.2.4")
 
 
 def test_updater_dies_while_uv_owns_the_stage(pc):
@@ -174,4 +174,4 @@ def test_updater_dies_while_uv_owns_the_stage(pc):
                 installer.wait(60)
             if proc.poll() is None:
                 proc.kill()
-    assert json.loads(pc.run(*args).stdout)["path_version"] == version(pc) == "0.2.3"
+    assert json.loads(pc.run(*args).stdout)["path_version"] == version(pc) == "0.2.4"
