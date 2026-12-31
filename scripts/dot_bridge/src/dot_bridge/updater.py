@@ -1338,6 +1338,7 @@ def publication_preview(blocked, bins, tag, *, install=None):
 
 def update_release(args, *, ask=None):
     report = _update_release(args, ask=ask)
+    report.setdefault("guest_kits", [])
     report["finished"] = (
         "path_version" in report and "error" not in report and report.get("status") != "publication_deferred"
     )

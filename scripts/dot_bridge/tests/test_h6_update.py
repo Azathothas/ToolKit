@@ -1457,3 +1457,14 @@ def test_both_old_listeners_have_restart_commands(update, monkeypatch, capsys):
         report = json.loads(capsys.readouterr().out)
         assert {row["port"] for row in report["older_gateways"]} == {port, 18920}
         assert server.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+
+
+def test_clean_rollback_preview_has_empty_guest_list(update, monkeypatch, capsys):
+    from dot_bridge.cli import main
+
+    _, _, home, _ = update
+    monkeypatch.setattr(updater, "release", lambda pin: pin)
+    assert main(["--codex-home", str(home), "update", "--to", "dot-bridge-v0.2.2", "--dry-run", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["guest_kits"] == []
+    assert "warning" not in report
