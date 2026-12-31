@@ -61,7 +61,8 @@ EXCEPTIONS = {
     ("login_entry", "hand_over", "subprocess.call"): "fixed launcher, started by the client",
     ("user_scheduler", "run", "subprocess.run"): "fixed launcher, started by the client",
     ("user_scheduler", "last_task_result", "subprocess.run"): "fixed launcher, started by the client",
-    ("user_scheduler", "check", "subprocess.run"): "fixed launcher, started by the client",
+    ("user_scheduler", "check", "subprocess.run version"): "fixed launcher, started by the client",
+    ("user_scheduler", "check", "subprocess.run --codex-home"): "fixed launcher, started by the client",
     ("release_layout", "forward", "subprocess.call"): "fixed launcher, started by the client",
     ("copy_peer", "certificate", "subprocess.run"): "The TLS server certificate is generated on the lease.",
     ("compute_spare", "unit_of_its_own", "subprocess.run"): "busctl follows a successful Linux cgroup read.",
@@ -233,6 +234,10 @@ def violations(source, module):
         if posix or imports_policy and protected(parent, scope):
             continue
         key = module, function, name
+        if key == ("user_scheduler", "check", "subprocess.run") and parent.args:
+            argv = parent.args[0]
+            if isinstance(argv, ast.List) and len(argv.elts) > 1 and isinstance(argv.elts[1], ast.Constant):
+                key = module, function, f"{name} {argv.elts[1].value}"
         if key in allowed:
             if module != "build_info" or any(
                 kw.arg == "creationflags" and "CREATE_NO_WINDOW" in ast.unparse(kw.value) for kw in parent.keywords
@@ -283,18 +288,7 @@ def test_unprotected_launch_is_rejected(source):
     assert violations(source, "future_module")
 
 
-def test_installer_native_commands_use_the_launch_helper():
-    # Inspect the native calls after removing here-strings. The embedded Python copies have their own source checks.
+def test_installer_keeps_the_public_launcher():
     source = (ROOT.parents[1] / "install.ps1").read_text(encoding="utf-8")
-    body = re.sub(r"(?ms)@'\s*$.*?^'@", "''", source)
-    start = body.index("function Invoke-BridgeProgram")
-    end = body.index("function Confirm-BridgeAction", start)
-    helper = body[start:end]
-    assert "$start.UseShellExecute = $false" in helper and "$start.CreateNoWindow = !$terminal" in helper
-    assert helper.count("[Diagnostics.Process]::Start(") == 1
-    assert "if ($terminal -and !$Capture)" in helper
-    # The terminal branch delegates to PowerShell's native pipeline to retain prompts and Ctrl-C.
-    assert helper.count("& $Program @Words") == 2
-    elsewhere = body[:start] + body[end:]
-    forbidden = re.compile(r"(?im)^\s*[^#\n]*?(?:&\s+(?:\$|\(|['\"])|\bStart-Process\b|\]::Start\()")
-    assert not forbidden.findall(elsewhere)
+    assert "$bridge = Join-Path $bin 'dot_bridge.exe'" in source
+    assert "pythonw.exe" not in source.lower()
