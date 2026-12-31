@@ -484,9 +484,9 @@ def test_path_registration_leaves_a_directory_with_a_separator_usable_by_its_ful
 def test_update_fits_sixty_character_profile(layout, tmp_path, monkeypatch):
     from pathlib import Path, PureWindowsPath
 
-    account = "ü " + "x" * 58
+    account = "\u00fc " + "x" * 58
     # Only the modeled Windows path should include the full account name.
-    profile = tmp_path / "ü"
+    profile = tmp_path / "\u00fc"
     data = profile / "AppData/Local"
     data.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
