@@ -2396,6 +2396,14 @@ def resolve(home, ref, asb=None, *, confirm_not_admitted=False):
             return dict(status="retired", cleared=False, lookup=receipt.data["phase"])
         result = _operator_lookup(home, asb, receipt.data)
         saved = receipt.data
+        if (
+            not confirm_not_admitted
+            and result.outcome == "admitted"
+            and result.status in TERMINAL_STATUSES
+            and (saved.get("pooled") or result.status == "completed")
+            and receipt.retire(result, require_proof=True, asb=asb, thread=saved_thread(home, saved))
+        ):
+            return dict(status="retired", cleared=False, lookup="terminal")
         if receipt.retire():
             raise ValueError("The recovery window expired. Check the prior result before starting a new conversation.")
         if result.outcome == "incomplete":
