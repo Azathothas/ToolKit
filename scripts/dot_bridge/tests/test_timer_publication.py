@@ -175,3 +175,31 @@ def test_pending_words_do_not_blame_another_program(windows, lease, monkeypatch,
         assert not any(f["reason"] == "timer_silent" for f in top["warnings"])
     else:
         assert "editor.exe (2)" in top["warnings"][0]["text"] and "up --resume" not in str(report["causes"])
+
+
+def test_held_original_024_can_serve_a_new_purchase(windows, tmp_path, monkeypatch):
+    import psutil
+    from dot_bridge.upstream import request_deadline
+    from dot_bridge.errors import BridgeError
+
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    owner = dict(pid=42, schema=2, version="0.2.4", action="lease timer", build="old")
+    monkeypatch.setattr(timer, "holder", lambda path: owner)
+    monkeypatch.setattr(timer, "alive", lambda home: True)
+    python = windows.root / "Scripts/python.exe"
+    monkeypatch.setattr(
+        psutil,
+        "Process",
+        lambda pid: SimpleNamespace(
+            cmdline=lambda: [str(python), "-I", "-m", "dot_bridge.compute_maintenance", str(tmp_path.resolve())]
+        ),
+    )
+    with timer.timer_lock(tmp_path), request_deadline(0):
+        timer.before_purchase(tmp_path, pytest.fail)
+        owner["version"] = "0.2.2"
+        with pytest.raises(BridgeError):
+            timer.before_purchase(tmp_path, pytest.fail)
+        owner["version"] = "0.2.4"
+        python = tmp_path / "other/Scripts/python.exe"
+        with pytest.raises(BridgeError):
+            timer.before_purchase(tmp_path, pytest.fail)

@@ -207,19 +207,25 @@ def silent(home, rows):
     return owner, missing
 
 
-def our_timer(owner, home):
+def timer_python(owner, home):
     """A matching schema or version alone says nothing about the installation."""
     import psutil
 
     try:
         words = psutil.Process(owner["pid"]).cmdline()
-        return (
+        if (
             words[1:-1] in (["-I", "-m", "dot_bridge.compute_maintenance"], ["-m", "dot_bridge.compute_maintenance"])
             and Path(words[-1]) == home.resolve()
-            and Path(words[0]) == Path(sys.executable)
-        )
+            and Path(words[0]).is_absolute()
+        ):
+            return Path(words[0])
     except (psutil.Error, OSError, ValueError):
-        return False
+        pass
+    return None
+
+
+def our_timer(owner, home):
+    return timer_python(owner, home) == Path(sys.executable)
 
 
 def restart_path(home):
@@ -288,17 +294,29 @@ def restart_due(home, visits):
 
 def timer_from_other_installation(owner, home):
     """Released timers have no version in their note. Only our own release switch can wake one."""
-    import psutil
     from .release_layout import install_root
 
-    try:
-        words = psutil.Process(owner["pid"]).cmdline()
-        if "-m" in words and words[-2:-1] == ["dot_bridge.compute_maintenance"] and Path(words[-1]) == home.resolve():
-            python = Path(words[0])
+    with suppress(OSError, ValueError):
+        if python := timer_python(owner, home):
             prefix = python.parent.parent
-            return python.is_absolute() and (prefix / "pyvenv.cfg").is_file() and install_root(prefix) != install_root()
-    except (psutil.Error, OSError, ValueError):
-        pass
+            return (prefix / "pyvenv.cfg").is_file() and install_root(prefix) != install_root()
+    return False
+
+
+def held_original(owner, home):
+    """The 0.2.4 timer understands these leases. A held original image can leave its fingerprint unchanged."""
+    if os.name != "nt" or owner.get("version") != "0.2.4":
+        return False
+    import filecmp
+    from .release_layout import install_root, public_launcher
+    from .upgrade_install import publishing_build
+
+    with suppress(OSError, ValueError, LookupError, TypeError):
+        if python := timer_python(owner, home):
+            prefix = python.parent.parent
+            if publishing_build(prefix) == install_root():
+                public = public_launcher(prefix)
+                return filecmp.cmp(public, python.with_name(public.name), shallow=False)
     return False
 
 
@@ -330,6 +348,8 @@ def before_purchase(home, say):
         if owner and owner.get("action") == "lease timer":
             compatible = owner.get("version") == __version__ and owner.get("schema") == SCHEMA
             if compatible and owner.get("build") == running_build():
+                return
+            if owner.get("schema") == SCHEMA and held_original(owner, home):
                 return
             if timer_from_other_installation(owner, home):
                 if compatible:
