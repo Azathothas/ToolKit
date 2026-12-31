@@ -552,6 +552,11 @@ def seeded_compute(stack):
     from dot_bridge.compute_draft import SCHEMA
     from dot_bridge.env_access import Environments
 
+    class LocalTime(dt.datetime):
+        def astimezone(self, tz=None):
+            return super().astimezone(tz or dt.UTC)
+
+    stack.enter_context(patch("dot_bridge.compute_lifecycle.datetime", LocalTime))
     account = hashlib.sha256(b"account").hexdigest()
     principal = {
         "profile": str(Path("profile").resolve()),

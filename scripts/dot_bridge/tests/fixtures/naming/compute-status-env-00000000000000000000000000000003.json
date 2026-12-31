@@ -68,5 +68,10 @@
   "guest_name": "fixture",
   "ssh_target": "guest",
   "guest_network": "passt",
-  "guest_engine": "inproc"
+  "guest_engine": "inproc",
+  "observed_at_local": "2024-01-02T12:00:00+00:00",
+  "allocated_at_local": "2024-01-02T11:46:40+00:00",
+  "requested_expires_at_local": "2024-01-02T12:46:40+00:00",
+  "service_expires_at_local": "2024-01-02T12:53:20+00:00",
+  "expires_at_local": "2024-01-02T12:53:20+00:00"
 }
