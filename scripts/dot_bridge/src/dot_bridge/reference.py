@@ -3294,8 +3294,11 @@ Enable Developer Mode on the destination and repeat the copy to include them.
 If Windows refuses to restore a link's timestamps, the link keeps its new times.
 
 Windows volumes without sparse-file support store the full contents. The receipt counts these files in `expanded_sparse_files`.
-Copy verifies each file separately. Matching content keeps its inode when permissions and link ownership allow an in-place metadata update.
-Changed content uses a verified stage. An interrupted tree can contain completed files alongside older files.
+Copy verifies each file separately. A file with matching content keeps its inode, and copy changes only its owner, time and mode.
+That needs permission for the change, no ACL or file capabilities and no hard link outside the copy.
+Other files are replaced from a verified stage. An interrupted tree can contain completed files alongside older files.
+
+A cut during a metadata-only update can leave only some of the new owner, time and mode values. File contents do not change. Repeat the copy.
 
 Before creating directories, the receiver checks staging bytes and available inodes on each destination volume.
 It keeps the same 2 GB reserve used for disk growth. Metadata-only updates can proceed below the reserve.
