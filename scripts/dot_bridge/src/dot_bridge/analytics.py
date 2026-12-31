@@ -1033,6 +1033,7 @@ class AnalyticsLedger:
         self.host = self.host_version = None
         self.ledger_path = self.state_dir / ANALYTICS_FILENAME
         self.lock_path = self.state_dir / ANALYTICS_LOCK_NAME
+        self._writer = threading.Lock()
 
     def record_turn(
         self,
@@ -1240,47 +1241,58 @@ class AnalyticsLedger:
         _ensure_private_dir(self.state_dir)
         line_bytes = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
         try:
-            held = FileLock(str(self.lock_path), timeout=0.1).acquire()
+            with self._append_lock():
+                self._append(line_bytes)
         except Timeout:
-            # Publish an immutable segment instead of queuing behind a stalled
-            # writer. The primary writer retains exclusive ownership of rollover.
+            # A stalled writer retains exclusive ownership of rollover. Publish a separate immutable segment.
             name = f"analytics.pending-{time.time_ns()}-{secrets.token_hex(12)}.jsonl"
             atomic_write_text(self.state_dir / name, line_bytes.decode("utf8"), private=True)
-            self._quota_warning(entry, quota_log)
-            return entry
-        with held:
-            if self.ledger_path.exists() and self.ledger_path.stat().st_size >= LEDGER_ROTATE_BYTES:
-                # Writers hold the same lock across rollover and append. Never reuse a segment.
-                segments = self._segments()
-                serial = int(segments[-1].stem.split(".")[-1]) + 1 if segments else 1
-                try:
-                    self.ledger_path.rename(self.state_dir / f"analytics.{serial:012d}.jsonl")
-                except PermissionError:
-                    # Windows readers can hold the file open. Retry on the next append.
-                    log.debug("Postponing analytics rotation while file is open")
-            created = not self.ledger_path.exists()
-            flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
-            if hasattr(os, "O_BINARY"):
-                flags |= os.O_BINARY
-            fd = os.open(str(self.ledger_path), flags, 0o600)
-            try:
-                _repair_ledger_tail(fd)
-                pending = memoryview(line_bytes)
-                while pending:
-                    written = os.write(fd, pending)
-                    if written <= 0:
-                        raise OSError("Short analytics write")
-                    pending = pending[written:]
-                try:
-                    os.fsync(fd)
-                except OSError:
-                    pass
-            finally:
-                os.close(fd)
-            if created:
-                _chmod_private(self.ledger_path)
         self._quota_warning(entry, quota_log)
         return entry
+
+    @contextmanager
+    def _append_lock(self):
+        # Wake other threads using this ledger as soon as the append finishes. Only one polls the filesystem.
+        deadline = time.monotonic() + 0.1
+        if not self._writer.acquire(timeout=0.1):
+            raise Timeout(str(self.lock_path))
+        try:
+            with FileLock(str(self.lock_path), timeout=max(0.0, deadline - time.monotonic())):
+                yield
+        finally:
+            self._writer.release()
+
+    def _append(self, line_bytes):
+        if self.ledger_path.exists() and self.ledger_path.stat().st_size >= LEDGER_ROTATE_BYTES:
+            # Writers hold the same lock across rollover and append. Never reuse a segment.
+            segments = self._segments()
+            serial = int(segments[-1].stem.split(".")[-1]) + 1 if segments else 1
+            try:
+                self.ledger_path.rename(self.state_dir / f"analytics.{serial:012d}.jsonl")
+            except PermissionError:
+                # Windows readers can hold the file open. Retry on the next append.
+                log.debug("Postponing analytics rotation while file is open")
+        created = not self.ledger_path.exists()
+        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        fd = os.open(str(self.ledger_path), flags, 0o600)
+        try:
+            _repair_ledger_tail(fd)
+            pending = memoryview(line_bytes)
+            while pending:
+                written = os.write(fd, pending)
+                if written <= 0:
+                    raise OSError("Short analytics write")
+                pending = pending[written:]
+            try:
+                os.fsync(fd)
+            except OSError:
+                pass
+        finally:
+            os.close(fd)
+        if created:
+            _chmod_private(self.ledger_path)
 
     def _quota_warning(self, entry, quota_log):
         from .dot_limits import warn_after_turn

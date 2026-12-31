@@ -173,3 +173,31 @@ def test_unchanged_full_reports_do_not_republish_segment_bounds(ledger, monkeypa
     monkeypatch.setattr(analytics, "atomic_write_text", lambda path, *a, **kw: writes.append(path))
     assert ledger.read_records() == expected
     assert not writes
+
+
+def test_gateway_threads_acquire_the_ledger_file_lock_once_per_turn(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from dot_bridge.analytics import FileLock
+
+    ledger = AnalyticsLedger(tmp_path)
+    participants = 16
+    ready = threading.Barrier(participants)
+    attempts = []
+    acquire = FileLock._acquire
+
+    def counted(lock):
+        if lock.lock_file == str(ledger.lock_path):
+            attempts.append(1)
+        return acquire(lock)
+
+    monkeypatch.setattr(FileLock, "_acquire", counted)
+
+    def turn(n):
+        ready.wait(timeout=10)
+        return ledger.record_turn(profile="default", plane="room", status="completed", response_id=f"turn-{n}")
+
+    with ThreadPoolExecutor(participants) as pool:
+        entries = list(pool.map(turn, range(participants)))
+    assert len(ledger.read_records()) == len(entries) == participants
+    assert 0 < len(attempts) <= participants
