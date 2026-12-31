@@ -5099,6 +5099,10 @@ def create_http_server(
                             pool_admission=not saved,
                             resume_only=bool(saved),
                         )
+                    except replay.AnswerRecovered:
+                        if "settled_text" in receipt.data:
+                            receipt.render_settled(request, self._messages)
+                        return receipt
                     except BridgeError as exc:
                         if isinstance(exc, PolicyRefusal):
                             if not exc.replayed:

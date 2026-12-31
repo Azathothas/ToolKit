@@ -3754,10 +3754,15 @@ class WorkerBridge:
         if thread and not over:
             checked = receipt.evidence(st.pool.asb, thread)
             if checked.status == "in_progress":
-                self._confirm_stop(st, receipt, thread, checked.turn_id)
+                checked = self._confirm_stop(st, receipt, thread, checked.turn_id)
                 if live:
                     live._driver.detach()
                 over = True
+            if checked.status == "completed" and receipt.retire(
+                checked, require_proof=True, asb=st.pool.asb, thread=thread
+            ):
+                if receipt.data.get("state") == "complete" or "settled_text" in receipt.data:
+                    raise replay.AnswerRecovered()
         self._drop_turn(st, binding, over=over, prior=saved, thread=thread)
         if receipt:
             # The old submission is closed. A crash from here on proves that the new one was not sent.

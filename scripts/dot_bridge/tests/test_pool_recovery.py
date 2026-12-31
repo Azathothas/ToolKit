@@ -2557,7 +2557,7 @@ def test_memory_error_transferring_member_claim_keeps_binding_recoverable(h, mon
     assert len(h.asb.added) == 1
 
 
-@pytest.mark.parametrize("outcome", ["no reply", "still running"])
+@pytest.mark.parametrize("outcome", ["no reply", "still running", "already completed", "already interrupted"])
 def test_repeat_preserves_unstopped_turn_on_another_gateway(h, monkeypatch, outcome):
     client = lost(h, Client(h, stream=False).say(), silent=True)
     old = h.service.running()[0]["row"]["id"]
@@ -2569,6 +2569,13 @@ def test_repeat_preserves_unstopped_turn_on_another_gateway(h, monkeypatch, outc
         attempts.append(turn_id)
         if outcome == "no reply":
             raise OSError("interrupt transport unavailable")
+        if outcome.startswith("already"):
+            (turn,) = h.service.running(thread)
+            if outcome == "already completed":
+                h.service.finish(turn, "original answer")
+            else:
+                turn["row"]["status"] = INTERRUPTED
+            raise AsbRpcError("race", method=RPC_METHODS["INTERRUPT_TURN"], rpc_code="FAILED_PRECONDITION")
         return {}
 
     monkeypatch.setattr(h.asb, "interrupt_turn", interrupt)
@@ -2581,8 +2588,16 @@ def test_repeat_preserves_unstopped_turn_on_another_gateway(h, monkeypatch, outc
     h.base = f"http://127.0.0.1:{other.server_address[1]}"
     try:
         answer = client.post()
-        assert len(h.asb.added) == 1 and answer is None
-        assert attempts == [old] and h.service.running()[0]["row"]["id"] == old
+        assert attempts == [old]
+        if outcome == "already completed":
+            assert answer and answer["output_text"] == "original answer"
+            assert len(h.asb.added) == 1
+        elif outcome == "already interrupted":
+            assert answer and answer["output_text"] == "finished after 0"
+            assert len(h.asb.added) == 2
+        else:
+            assert len(h.asb.added) == 1 and answer is None
+            assert h.service.running()[0]["row"]["id"] == old
     finally:
         h.base = first
         other.shutdown()

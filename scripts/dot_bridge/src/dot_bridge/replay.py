@@ -890,6 +890,10 @@ def _locator_receipt(home, ref):
     return submissions.get(ref)
 
 
+class AnswerRecovered(Exception):
+    """Recovery published the verified answer while preparing a pooled replacement."""
+
+
 class Receipt:
     def __init__(self, path, *, recover_missing=False, recover_damaged=False):
         self.path = path
