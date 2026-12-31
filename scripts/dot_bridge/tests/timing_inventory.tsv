@@ -2044,11 +2044,11 @@ test_small_watcher.py	60	test_a_plain_gateway_has_a_small_watcher_and_restarts	t
 test_ssh_family.py	20	<module>	embedded time.sleep	60.0
 test_ssh_family.py	20	<module>	embedded time.sleep	0.005
 test_ssh_family.py	20	<module>	embedded time.sleep	60.0
-test_ssh_family.py	67	test_hundred_failed_connections	BEAT_S	0.1
-test_ssh_family.py	78	test_hundred_failed_connections.run	asyncio.sleep	0.0
-test_ssh_family.py	132	test_supervisor_killed	time.sleep	0.02
-test_ssh_family.py	252	test_cancel_stopped_login.freeze	embedded time.sleep	60.0
-test_ssh_family.py	259	test_cancel_stopped_login.freeze	asyncio.sleep	0.01
+test_ssh_family.py	70	test_hundred_failed_connections	BEAT_S	0.1
+test_ssh_family.py	89	test_hundred_failed_connections.run	asyncio.sleep	0.0
+test_ssh_family.py	143	test_supervisor_killed	time.sleep	0.02
+test_ssh_family.py	263	test_cancel_stopped_login.freeze	embedded time.sleep	60.0
+test_ssh_family.py	270	test_cancel_stopped_login.freeze	asyncio.sleep	0.01
 test_ssh_retirement.py	27	test_ssh_command_that_starts_after_commit_delays_the_final_copy	shell sleep	30.0
 test_ssh_retirement.py	33	test_ssh_command_that_starts_after_commit_delays_the_final_copy	shell sleep	30.0
 test_steady_start.py	237	test_a_start_names_the_foreign_timer_and_goes_on_after_its_end	R8_WAIT_S	0.0

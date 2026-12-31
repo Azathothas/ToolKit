@@ -31,6 +31,9 @@ while not os.path.exists(sys.argv[1]) or not os.stat(sys.argv[1]).st_size:
     time.sleep(.005)
 if sys.argv[2] == 'hold':
     time.sleep(60)
+if sys.argv[2] == "ready-exit":
+    print("ready", flush=True)
+    sys.stdin.readline()
 sys.exit(255)
 """
 
@@ -66,13 +69,21 @@ def test_hundred_failed_connections(tmp_path, monkeypatch):
     monkeypatch.setattr(supervisor, "CONNECT_S", 3)
     monkeypatch.setattr(supervisor, "BEAT_S", 0.1)
     monkeypatch.setattr(supervisor, "ssh_argv", None)
+    exchange = supervisor.Supervisor.exchange
+
+    async def after_start(owner, name, row, port, child):
+        # The connect deadline covers the exchange after the stand-in has spawned its proxy.
+        assert await child.stdout.readline() == b"ready\n"
+        return await exchange(owner, name, row, port, child)
+
+    monkeypatch.setattr(supervisor.Supervisor, "exchange", after_start)
     me = psutil.Process()
     count = me.num_handles if os.name == "nt" else me.num_fds
 
     async def run():
         for i in range(101):
             path = tmp_path / str(i)
-            result = await tunnel(path, "exit")
+            result = await tunnel(path, "ready-exit")
             gone(path)
             assert result == (None, "ssh exit 255")
             await asyncio.sleep(0)
