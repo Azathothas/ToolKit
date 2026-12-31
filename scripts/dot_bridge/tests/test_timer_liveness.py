@@ -138,3 +138,20 @@ def test_check_and_doctor_use_visit_age(tmp_path, monkeypatch, case):
         assert (directory / "compute-timer.restart").is_file()
     else:
         assert not (directory / "compute-timer.restart").exists()
+
+
+def test_healthy_check_reuses_snapshot_and_skips_work_files(tmp_path, monkeypatch):
+    from dot_bridge import compute_autostart as auto
+    from dot_bridge import compute_draft
+
+    now = time.time()
+    rows = {str(i): row(now) for i in range(100)}
+    for lease in rows.values():
+        lease["compute"]["timer"]["last_tick"] = now
+    reads = []
+    monkeypatch.setattr(auto, "leases", lambda home: reads.append(home) or rows)
+    monkeypatch.setattr(timer, "spawn", lambda home: None)
+    monkeypatch.setattr(timer, "holder", lambda path: pytest.fail("healthy timer needs no process inspection"))
+    monkeypatch.setattr(compute_draft, "service_time", lambda t: pytest.fail("no quiet lease needs the service clock"))
+    assert auto.Leases.check(tmp_path, None)["timer"] == "running"
+    assert reads == [tmp_path]

@@ -175,16 +175,22 @@ def silent(home, rows):
     missing = []
     for worker, row in rows.items():
         member = row["compute"]
-        if row.get("state") != "running" or compute_record.quiet_deadline(member) > service_time(now):
+        if row.get("state") != "running":
             continue
         timer = member.get("timer") or {}
-        marks = [timer.get("last_tick"), row.get("create_at"), row.get("created"), member.get("checks_completed_at")]
+        tick = timer.get("last_tick") if isinstance(timer, dict) else None
+        if isinstance(tick, (int, float)) and 0 <= now - tick <= STALE_S:
+            continue
+        if (quiet := compute_record.quiet_deadline(member)) and quiet > service_time(now):
+            continue
+        marks = [row.get("create_at"), row.get("created"), member.get("checks_completed_at")]
         # A failed check or a busy work lock is evidence of a visit. A renewal or overdue
         # note is not: both can arrive while this generation's visit is stuck.
-        failed, skipped = timer.get("failed") or {}, timer.get("skipped") or {}
-        if failed.get("step") == "check":
+        timer = timer if isinstance(timer, dict) else {}
+        failed, skipped = timer.get("failed"), timer.get("skipped")
+        if isinstance(failed, dict) and failed.get("step") == "check":
             marks.append(failed.get("at"))
-        if skipped.get("reason") == "lease_busy":
+        if isinstance(skipped, dict) and skipped.get("reason") == "lease_busy":
             marks.append(skipped.get("at"))
         if not any(isinstance(t, (int, float)) and 0 <= now - t <= STALE_S for t in marks):
             missing.append(worker)
