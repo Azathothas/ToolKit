@@ -687,14 +687,14 @@ def remove_pool(base, name):
     root = base.codex_home / ".dot_bridge"
     path = root / "dot-pools.json"
     if not path.is_file():
-        raise ValidationError("Unknown gateway pool.")
+        raise ValidationError(f"Unknown gateway pool {name!r}. Run dot_bridge pool list.")
     with FileLock(str(root / "gateway.lock"), timeout=30):
         if (_saved_settings(base.codex_home).get("dot_pool") or "").casefold() == name.casefold():
             raise ValidationError("First run dot_bridge gateway configure --no-dot-pool.")
         pools = _pool_entries(path)
         kept = [p for p in pools if p["id"].casefold() != name.casefold()]
         if len(kept) == len(pools):
-            raise ValidationError("Unknown gateway pool.")
+            raise ValidationError(f"Unknown gateway pool {name!r}. Run dot_bridge pool list.")
         atomic_write_text(path, json.dumps(kept, indent=2) + "\n", private=True)
     return dict(pool=name, status="removed")
 

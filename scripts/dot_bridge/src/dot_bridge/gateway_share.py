@@ -532,12 +532,17 @@ class Shares:
             if removed.rowcount and row[0] is not None:
                 db.execute("INSERT INTO limits VALUES('account',?,?,?)", (name, row[0], row[1]))
 
+        return bool(row)
+
     def resume(self, name, credits="both"):
         with self.transaction() as db:
+            resumed = False
             if credits in ("both", "codex"):
-                db.execute("DELETE FROM codex_pauses WHERE name=?", (name,))
+                resumed = bool(db.execute("DELETE FROM codex_pauses WHERE name=?", (name,)).rowcount)
             if credits in ("both", "dot"):
-                self._resume(db, name)
+                resumed = self._resume(db, name) or resumed
+            if not resumed:
+                raise ValidationError(f"No matching pause for account {name!r}. Run dot_bridge gateway share list.")
 
     @staticmethod
     def _paused(db, name, credits="dot"):
@@ -1045,7 +1050,7 @@ def command(home, args):
                 raise ValidationError("--max and --until require gateway share set.")
             shares.remove(kind, name)
     result = {"warning": warning} if warning else {}
-    result["shares"] = shares.list()
+    result["shares"] = shares.list() if op != "list" or shares.exists() else []
     if op == "pause":
         result["message"] = (
             "This pause covers updated gateways sharing this gateway profile. Older gateways can still serve work. "

@@ -2100,9 +2100,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     from .gateway import add_gateway_arguments
 
-    add_gateway_arguments(
-        _add("gateway", "Start, stop, configure and inspect this profile's profile gateway on its fixed loopback port.")
+    gateway = _add(
+        "gateway", "Start, stop, configure and inspect this profile's profile gateway on its fixed loopback port."
     )
+    gateway.epilog = "With --account, --max 0 closes new Dot admissions. Use gateway share pause to stop returning conversations on both credit types."
+    add_gateway_arguments(gateway)
 
     from .profiles import POOL_CONSENT
 
@@ -5593,6 +5595,13 @@ def main(argv: list[str] | None = None) -> int:
         fault = transport.failure(exc)
         exc = classify_upstream(exc, resources)
         payload = cli_failure(exc)
+        if (
+            args.command == "machine"
+            and args.machine_action == "remove"
+            and exc.code == "machine_unknown"
+            and "valid_names" in exc.details
+        ):
+            payload["error"] = f"Machine {args.name!r} is already absent. Run dot_bridge machine list."
         if args.command == "machine" and args.machine_action in ("run", "send"):
             from .machine_rules import limit_times
 
