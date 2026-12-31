@@ -562,6 +562,7 @@ def setup(manager, worker, row):
         else:
             row["compute"]["host_setup"] = {"ok": True}
         row["compute"].pop("host_route", None)
+        row["compute"].pop("host_proof", None)
         manager._store(worker, row)
         return
     platform_key = access(manager, worker, row, admitting=True)

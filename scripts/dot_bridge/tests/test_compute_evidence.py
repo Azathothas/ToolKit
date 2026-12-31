@@ -416,7 +416,7 @@ def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
             else:
                 member["host_ssh"] = {"port": 2201}
                 manager._store(HANDLE, row)
-                monkeypatch.setattr(draft, "access", guest_read)
+                monkeypatch.setattr(admission, "live_proof", guest_read)
                 admission.connect_host(manager, HANDLE, SimpleNamespace(route="portal", as_json=True))
         elif path == "create":
             manager._claim = lambda *a: object()

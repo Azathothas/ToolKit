@@ -809,6 +809,8 @@ def issue(member, kind):
         "expires": now + TICKET_TTL_S[kind],
         "proof": (member.get("proof") or {}).get("nonce") if kind == "session" else None,
     }
+    if kind == "host":
+        tickets[_digest(token)]["binding"] = host_binding(member)
     member["tickets"] = tickets
     return token
 
@@ -968,6 +970,7 @@ class AdmissionEvidence:
                 member["admission_revision"] = revision + 1
                 member.pop("tickets", None)
             member.pop("proof", None)
+            member.pop("host_proof", None)
             changed = True
         if changed:
             manager._store(worker, row)
@@ -1129,6 +1132,7 @@ PARALLEL = (
     "restart",
     "stopped_since",
     "host_route",
+    "host_proof",
     "platform",
     "admission_revision",
     "direct_tailnet",
@@ -1309,10 +1313,27 @@ def _authorize(manager, host, purpose):
         return worker, row
     require(row["state"] == "running", "The lease has ended and is being retired.", "lease_ended")
     if purpose == "host-proxy":
-        if entry and entry["kind"] == "host":
-            require(member.get("host_ssh") and member.get("host_setup", {}).get("ok", True), "Host listener changed.")
-            return worker, row
-        require(not token, "Host session ticket expired or was revoked.")
+        if token:
+            with state(manager, worker):
+                row = manager.record(worker)
+                require(row and row.get("state") == "running", "Container lease ended.")
+                member = local(manager, worker, row)
+                entry = valid_ticket(member, token)
+                require(
+                    entry and entry["kind"] == "host" and entry.get("binding") == host_binding(member),
+                    "Host session ticket expired or was revoked.",
+                )
+                require(
+                    member.get("host_ssh")
+                    and member.get("host_setup", {}).get("ok", True)
+                    and not member.get("restart")
+                    and not member.get("replaced"),
+                    "Host listener changed.",
+                )
+                enough_time(row, member["grant"])
+                del member["tickets"][_digest(token)]
+                manager._store(worker, row)
+                return worker, row
         connect_host(manager, worker, SimpleNamespace(route="portal", as_json=True))
         current = manager.record(worker)
         require(
@@ -1392,7 +1413,7 @@ def observation_failure(errors):
     return next((e for e in errors if isinstance(e, LeaseRowChanged)), errors[0] if errors else None)
 
 
-def live_proof(manager, worker, row):
+def live_proof(manager, worker, row, *, container=False):
     """Ownership, attested snapshot, platform pin, lease listener, boot and host identity, portal and grant.
 
     The independent reads run concurrently; every one must pass. A replaced machine outranks a definitive
@@ -1411,7 +1432,11 @@ def live_proof(manager, worker, row):
         "identity": lambda: compute_session.identity(manager, row),
         "grant": lambda: compute_lifecycle.grant_deadline(manager, row),
     }
-    if member.get("routes", {}).get("portal", {}).get("ok"):
+    if container:
+        control = {k: v for k, v in member.items() if k != "guest_options"}
+        host_row = {**row, "compute": {**control, "ssh": member["host_ssh"]}}
+        tasks["identity"] = lambda: compute_session.identity(manager, host_row, worker)
+    if container or member.get("routes", {}).get("portal", {}).get("ok"):
         tasks["origin"] = lambda: compute_session.origin(manager, row)
     from .asb import retry_rpc
 
@@ -1447,8 +1472,10 @@ def live_proof(manager, worker, row):
             # the key then, so neither it nor the portal says more here than another refusal does.
             refusal = observation_failure([e for e in errors if e is not down])
             raise refusal if refusal is not None and classify_failure(refusal) == Outcome.REFUSED else down
-        if "identity" in results:
+        if "identity" in results and not container:
             compute_session.same_machine(member, results["identity"])
+        if container and "pin" in results and results["pin"] != member.get("portal_host_key"):
+            raise compute_session.new_boot(manager, worker, row)
         # Without the boot beside it, another key says nothing.
         if "identity" in results and results.get("pin", member.get("portal_host_key")) != member.get("portal_host_key"):
             raise compute_session.late_key(member, results["identity"]) or BridgeError(
@@ -2428,41 +2455,88 @@ def launched(manager, args):
         return out, 1
 
 
-def connect_host(manager, worker, args):
-    """Verify the host listener and actually reach it with its own SSH pin, even for a plan.
-
-    Like every login it runs beside other work on the lease."""
-    from .compute_draft import access
-
-    row = manager.record(worker)
-    require(row and row.get("state") == "running" and args.route in ("auto", "portal"), "No container route.")
-    member = row["compute"]
-    if member.get("replaced"):
-        raise replaced_error(member)
-    require(member.get("admitted_at") or member.get("admission") == "admitted", "Initial admission incomplete.")
-    endpoint = member.get("host_ssh")
-    require(
-        endpoint and member.get("host_setup", {}).get("ok", True),
-        "Container listener is unverified.",
+def host_binding(member):
+    """The authority revision, disk, listener and portal that one container proof covers."""
+    fields = (
+        "context",
+        "generation",
+        "response",
+        "reservation",
+        "admission_revision",
+        "workspace_id",
+        "host_ssh",
+        "portal_host_key",
+        "ssh",
     )
-    with authority_check(manager, worker, row, locked=False):
-        access(manager, worker, row)
-        control = {k: v for k, v in member.items() if k != "guest_options"}
-        compute_session.identity(manager, {**row, "compute": {**control, "ssh": endpoint}}, worker)
-        require(compute_session.origin(manager, row) == member["ssh"].get("origin"), "Container portal changed.")
-        grant = compute_lifecycle.grant_deadline(manager, row)
-    grant = AdmissionEvidence.partial(member, grant).apply(manager, worker, row)
-    snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": args.route}}
-    out = derive(manager, worker, snapshot)
-    out.update(ssh_target="container", attach_argv=None)
-    if out["reason"] == "insufficient_lifetime":
-        out.update(state="refused", ssh_argv=None)
-        return out, 1
-    local(manager, worker, row)
+    return _digest(json.dumps([member.get(k) for k in fields], sort_keys=True))
+
+
+def standing_host_proof(member):
+    proof = member.get("host_proof") or {}
+    if not proof or member.get("replaced") or member.get("restart") or not member.get("host_setup", {}).get("ok", True):
+        return False
+    wall = time.time() - proof["wall"]
+    elapsed = time.monotonic() - proof["mono"]
+    return (
+        0 <= wall <= STANDING_PROOF_S
+        and 0 <= elapsed <= STANDING_PROOF_S
+        and abs(wall - elapsed) <= 3
+        and proof["binding"] == host_binding(member)
+    )
+
+
+def issue_host_ticket(member, expiry):
     token = issue(member, "host")
     entry = member["tickets"][_digest(token)]
-    entry["expires"] = min(entry["expires"], grant - compute_lifecycle.checkpoint_margin(row))
-    manager._store(worker, row)
+    entry["expires"] = min(entry["expires"], expiry)
+    return token
+
+
+def connect_host(manager, worker, args):
+    """Check the container authorities before handing one pinned login to SSH."""
+    row = manager.record(worker)
+    require(row and row.get("state") == "running" and args.route in ("auto", "portal"), "No container route.")
+    member = local(manager, worker, row)
+    if member.get("replaced"):
+        raise replaced_error(member)
+    if member.get("restart"):
+        raise not_admitted(manager, worker, member)
+    require(member.get("admitted_at") or member.get("admission") == "admitted", "Initial admission incomplete.")
+    endpoint = member.get("host_ssh")
+    require(endpoint and member.get("host_setup", {}).get("ok", True), "Container listener is unverified.")
+    guest_key = member["ssh"].get("host_key")
+    host_key = endpoint.get("host_key")
+    require(not host_key or guest_key != host_key, "Container and guest SSH identities coincide.")
+    binding = host_binding(member)
+    standing = not args.as_json and standing_host_proof(member)
+    stamp = None
+    grant = member.get("grant")
+    if not standing:
+        with authority_check(manager, worker, row, locked=False):
+            _, grant = live_proof(manager, worker, row, container=True)
+        stamp = dict(binding=binding, wall=time.time(), mono=time.monotonic())
+    evidence = AdmissionEvidence.partial(member, grant)
+    with state(manager, worker):
+        row = current_observation(manager, worker, row, evidence=evidence)
+        member = row["compute"]
+        require(
+            host_binding(member) == binding and not member.get("restart") and not member.get("replaced"),
+            "Container lease changed.",
+        )
+        if standing:
+            require(standing_host_proof(member), "Container proof expired.")
+        grant = evidence.apply(manager, worker, row)
+        snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": args.route}}
+        out = derive(manager, worker, snapshot, report=args.as_json)
+        out.update(ssh_target="container", attach_argv=None)
+        if out["reason"] == "insufficient_lifetime":
+            out.update(state="refused", ssh_argv=None)
+            return out, 1
+        if stamp:
+            member["host_proof"] = stamp
+        expiry = grant - compute_lifecycle.checkpoint_margin(row)
+        token = issue_host_ticket(member, expiry)
+        manager._store(worker, row)
 
     def probe_host():
         login = compute_session.ssh(
@@ -2470,25 +2544,34 @@ def connect_host(manager, worker, args):
         )
         require(login.returncode == 0 and login.stdout.strip() == b"agent", "Container portal login failed.")
 
-    with compute_session.ticket(token):
-        observation = observe(probe_host, on_failure=lambda exc: record_failure(manager, worker, row, exc))
-    local(manager, worker, row)
-    member["host_route"] = observation
-    if args.as_json or not observation["ok"]:
-        member.get("tickets", {}).pop(_digest(token), None)
-    manager._store(worker, row)
-    require(observation["ok"], "Container portal login failed.")
-    argv = [*prefix(manager), "ssh", worker, "--ssh-target", "container", "--route", "portal"]
-    if not out["ssh_argv"]:
-        out.update(state="ready", reason="ready")
-    out.update(
-        host_route=observation,
-        route_requested=args.route,
-        route_chosen="portal",
-        ssh_argv=argv,
-        next_argv=argv,
-    )
+    observation = member.get("host_route")
+    if args.as_json or not (guest_key and host_key and endpoint.get("boot_id")):
+        with compute_session.ticket(token):
+            observation = observe(
+                probe_host,
+                on_failure=lambda exc: AdmissionEvidence.failed(member, exc).commit_read(manager, worker, row),
+            )
+        with state(manager, worker):
+            row = manager.record(worker)
+            require(row and row.get("state") == "running", "Container lease ended.")
+            member = local(manager, worker, row)
+            member.get("tickets", {}).pop(_digest(token), None)
+            if observation["ok"]:
+                require(standing_host_proof(member) and host_binding(member) == binding, "Container lease changed.")
+            member["host_route"] = observation
+            if observation["ok"] and not args.as_json:
+                token = issue_host_ticket(
+                    member, min(expiry, member["grant"] - compute_lifecycle.checkpoint_margin(row))
+                )
+            manager._store(worker, row)
+        require(observation["ok"], "Container portal login failed.")
     if args.as_json:
+        argv = [*prefix(manager), "ssh", worker, "--ssh-target", "container", "--route", "portal"]
+        if not out["ssh_argv"]:
+            out.update(state="ready", reason="ready")
+        out.update(
+            host_route=observation, route_requested=args.route, route_chosen="portal", ssh_argv=argv, next_argv=argv
+        )
         from .podssh_login import plan
 
         return plan(manager, args, out)
@@ -2501,19 +2584,39 @@ def connect_host(manager, worker, args):
         )
         from .compute_writers import activity
 
-        with activity(manager, worker, "SSH-container"), compute_lifecycle.warn_during_command(manager, worker):
-            from .podssh_login import run
+        dispatched = False
+        try:
+            with activity(manager, worker, "SSH-container"), compute_lifecycle.warn_during_command(manager, worker):
+                from .podssh_login import run
 
-            proc = run(manager, worker, row, "portal", args, container=True) or compute_session.ssh(
-                manager,
-                worker,
-                row,
-                "portal",
-                args.remote_command,
-                host_plane=True,
-                tty=not args.remote_command and not getattr(args, "no_command", False),
-                **forwarding_options(args),
-            )
+                dispatched = True
+                proc = run(manager, worker, row, "portal", args, container=True) or compute_session.ssh(
+                    manager,
+                    worker,
+                    row,
+                    "portal",
+                    args.remote_command,
+                    host_plane=True,
+                    tty=not args.remote_command and not getattr(args, "no_command", False),
+                    **forwarding_options(args),
+                )
+        except (LeaseRowChanged, Timeout) as exc:
+            if not dispatched:
+                raise
+            raise BridgeError(
+                "Container command outcome is unknown. Check the machine before repeating it.",
+                code="command_outcome_unknown",
+            ) from exc
+    # An exit from the remote command proves the pinned route. Never retry the command to store this observation.
+    if proc.returncode == 0 or getattr(proc, "remote_exit", False):
+        with suppress(BridgeError, OSError, Timeout), state(manager, worker):
+            current = manager.record(worker)
+            if current and current["state"] == "running":
+                verified = local(manager, worker, current)
+                if standing_host_proof(verified) and host_binding(verified) == binding:
+                    verified["host_route"] = dict(ok=True, at=time.time(), reason="verified")
+                    verified.get("tickets", {}).pop(_digest(token), None)
+                    manager._store(worker, current)
     return None, proc.returncode
 
 

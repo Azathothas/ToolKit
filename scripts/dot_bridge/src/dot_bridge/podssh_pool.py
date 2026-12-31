@@ -447,7 +447,7 @@ def valid(home, entry, rows, now):
     if row.get("state") != "running" or member.get("replaced") or member.get("grant", 0) <= now:
         return False
     if entry["container"]:
-        if not member.get("host_route", {}).get("ok"):
+        if member.get("restart") or not (member.get("host_proof") or member.get("host_route", {}).get("ok")):
             return False
     elif member.get("admission") != "admitted" or member.get("restart") or not member.get("proof"):
         return False

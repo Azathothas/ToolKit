@@ -195,14 +195,15 @@ def binding(home, worker, row, route, container):
 def container_proof(manager, worker):
     """The record, if the container was proven in the last minutes: `connect_host` has just made the whole proof for
     this command, and OpenSSH passes it on with a ticket. A refusal since then changes the binding of the login."""
-    from .compute_admission import STANDING_PROOF_S
+    from .compute_admission import enough_time, standing_host_proof
 
     row = manager.record(worker)
     require(row and row.get("state") == "running", "The lease has ended and is being retired.", "lease_ended")
     member = local(manager, worker, row)
-    proven = member.get("host_route") or {}
-    stands = proven.get("ok") and 0 <= time.time() - proven.get("at", 0) <= STANDING_PROOF_S
-    return row if stands and not member.get("replaced") and not member.get("restart") else None
+    if standing_host_proof(member):
+        enough_time(row, member["grant"])
+        return row
+    return None
 
 
 def authorize(manager, worker, route, container, expected):
@@ -234,7 +235,9 @@ def dispatch(manager, worker, route, container, expected):
             "The lease changed first. Nothing sent.",
         )
         if container:
-            require(member.get("host_route", {}).get("ok"), "Container route changed.")
+            from .compute_admission import standing_host_proof
+
+            require(standing_host_proof(member), "Container proof expired or changed.")
         else:
             require(
                 session_admitted(member)

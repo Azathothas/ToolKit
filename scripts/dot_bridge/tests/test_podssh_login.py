@@ -255,6 +255,10 @@ def test_container_proof_is_made_once(admitted, monkeypatch, change, again):
     compute_keys.pin(manager.home, worker, worker + "-host", key)
     age = {"old": compute_admission.STANDING_PROOF_S + 5, "future": -60}.get(change, 1)
     member.update(host_ssh={"host_key": key}, host_route={"ok": change != "failed", "at": time.time() - age})
+    if change != "failed":
+        member["host_proof"] = dict(
+            binding=compute_admission.host_binding(member), wall=time.time() - age, mono=time.monotonic() - age
+        )
     if change in ("replaced", "restart"):
         member[change] = {"at": time.time()}
     manager._store(worker, row)

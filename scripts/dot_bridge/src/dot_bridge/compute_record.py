@@ -258,7 +258,7 @@ def reconcile(row, stored):
     ours, others = (v.get("admission_revision", 0) for v in (mine, theirs))
     if ours != others:
         winner = mine if ours > others else theirs
-        for key in ("proof", "tickets"):
+        for key in ("proof", "host_proof", "tickets"):
             changes[key] = winner.get(key, _NONE)
         changes["admission_revision"] = max(ours, others)
     for key, value in changes.items():
