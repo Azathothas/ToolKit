@@ -50,6 +50,7 @@ from .machine_link import (
     conflicts,
     foreground_gateway,
     foreground_token,
+    forget_gateway,
     message,
     ours,
     outcome_path,
@@ -224,7 +225,7 @@ class Gateway:
                 except ValidationError as exc:
                     busy = exc.code == "gateway_busy"
                 except (OSError, HTTPException, ValueError):
-                    pass
+                    forget_gateway(self.root)
             if time.monotonic() > end:
                 raise HttpError(503, "gateway_unavailable", "The gateway on the PC does not run.")
             if not busy:

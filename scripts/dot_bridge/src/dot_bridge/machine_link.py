@@ -19,6 +19,8 @@ import re
 import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 from .windows_console import BACKGROUND
@@ -223,14 +225,92 @@ def pool_home(home):
     return (home / ".dot_bridge" / "dot-pools.json").is_file() and not (home / "auth.json").is_file()
 
 
+# The last answers of _listens: record path -> (what was asked, answer, time of the answer). The full look reads the
+# tables of the whole PC, and every connection of every worker asks.
+_answers = {}
+_asking = threading.Lock()
+# The supervisor looks again after a second. This is shorter, so a gateway that just starts is found as fast.
+RECHECK_S = 0.5
+
+
 def foreground_gateway(root):
     for path in sorted(root.glob("serve-*.json")):
-        row = read_json(path)
-        if not row.get("token_file") or not foreground_token(row):
+        try:
+            # Before the reading: a file that changes in between then differs at the next look.
+            files = [_stamp(path)]
+            row = read_json(path)
+            if not row.get("token_file"):
+                continue
+            files.append(_stamp(row["token_file"]))
+        except (OSError, TypeError, ValueError):
             continue
-        if _listens(row):
+        if foreground_token(row) and _still_listens(path, row, files):
             return row
     return None
+
+
+def forget_gateway(root):
+    """No connection came about, so the next look is a full one. One that is just made still counts."""
+    for path, (_, _, at) in list(_answers.items()):
+        if path.parent == root and time.monotonic() - at >= RECHECK_S:
+            _answers.pop(path, None)
+
+
+def _stamp(path):
+    info = os.stat(path)
+    return info.st_mtime_ns, info.st_size
+
+
+def _born(pid):
+    """When this process started, or None if it has ended. Cheap: it reads no table."""
+    import psutil
+
+    if type(pid) is not int:
+        return None
+    try:
+        proc = psutil.Process(pid)
+        # An open handle keeps the data of an ended process on Windows, and a missing wait does it elsewhere.
+        if not psutil.pid_exists(pid) or (os.name != "nt" and proc.status() == psutil.STATUS_ZOMBIE):
+            return None
+        return proc.create_time()
+    except (ValueError, OverflowError, OSError, psutil.Error):
+        return None
+
+
+def _still_listens(path, row, files):
+    """The answer of _listens, asked once for the same record, token file and living process."""
+    if (born := _born(row.get("pid"))) is None:
+        _answers.pop(path, None)
+        return False
+    question = (row, files, born)
+
+    def known():
+        asked, answer, at = _answers.get(path, (None, False, 0))
+        return answer if asked == question and (answer or time.monotonic() - at < RECHECK_S) else None
+
+    if (answer := known()) is None:
+        with _asking:  # Many workers ask at the same time. One looks, and the others take its answer.
+            if (answer := known()) is None:
+                answer = _listens(row)
+                _answers[path] = question, answer, time.monotonic()
+    return answer
+
+
+def _above(pid, parents):
+    """The two processes above this one. A parent is older than its child, else its number has a new owner."""
+    import psutil
+
+    found, born = set(), psutil.Process(pid).create_time()
+    while len(found) < 2 and (pid := parents.get(pid)):
+        try:
+            older = psutil.Process(pid).create_time()
+        except psutil.NoSuchProcess:
+            break
+        if older > born:
+            break
+        found.add(pid)
+        born = older
+    return found
 
 
 def _listens(row):
@@ -252,11 +332,17 @@ def _listens(row):
             return False
         # After a graceful restart Windows still names the process that opened the socket. That one has ended, or it
         # finishes its last requests beside this server. Every use of the row also proves the token of the gateway.
-        # Both have the supervisor of the gateway above them, behind the start program of their Python environment.
-        family = {parent.pid for parent in server.parents()[:2]}
-        for found in on_port(psutil.net_connections(kind="tcp4")):
-            if not psutil.pid_exists(found.pid) or family & {p.pid for p in psutil.Process(found.pid).parents()[:2]}:
-                return True
+        openers = {c.pid for c in on_port(psutil.net_connections(kind="tcp4"))}
+        if not all(psutil.pid_exists(pid) for pid in openers):
+            return True
+        if openers:
+            from .runtime_env import _windows_children
+
+            # Both have the supervisor of the gateway above them, behind the start program of their Python environment.
+            # One reading of the process table answers for all: psutil reads it again for each parent.
+            parents = {pid: parent for parent, pids in _windows_children().items() for pid in pids}
+            family = _above(server.pid, parents)
+            return any(family & _above(pid, parents) for pid in openers)
     except (KeyError, ValueError, OSError, psutil.Error):
         pass
     return False
