@@ -216,3 +216,52 @@ def test_gateway_operations_recognize_both_forms(task, monkeypatch, action, task
             assert scheduler.fields(state["xml"])[1] == spec["python"]
             return
     assert state["xml"] is None and not receipt.exists()
+
+
+@pytest.mark.skipif(scheduler.os.name != "nt", reason="requires Windows Task Scheduler")
+@pytest.mark.parametrize("exit_code", [0, 29])
+def test_real_task_upgrade_run_result_and_cleanup(tmp_path, monkeypatch, exit_code):
+    import time
+    import uuid
+
+    home = tmp_path / uuid.uuid4().hex
+    home.mkdir()
+    launcher = home / "dot_bridge.exe"
+    monkeypatch.setattr(scheduler, "state_dir", lambda name: tmp_path / "tasks" / name)
+    spec = scheduler.settings(home, launcher)
+    name = spec["name"]
+    assert scheduler.read_task(name) is None
+    old = dict(spec, python=str(Path(spec["python"]).with_name("python.exe")))
+    helper = Path(spec["helper"])
+    marker = home / "ran"
+    scheduler.atomic(
+        helper,
+        (
+            "from pathlib import Path\nimport sys\n"
+            "assert sys.stdout is None and sys.stderr is None\n"
+            "Path(sys.argv[1], 'ran').write_text(Path(sys.executable).name)\n"
+            f"raise SystemExit({exit_code})\n"
+        ).encode(),
+    )
+    scheduler.atomic(helper.with_name("receipt.json"), json.dumps(old).encode())
+    try:
+        scheduler.enable(old, False)
+        assert scheduler.upgrade_gateway_task(home, launcher)
+        scheduler.run(["schtasks.exe", "/Run", "/TN", name])
+        query = (
+            f"$t = Get-ScheduledTask -TaskPath '\\' -TaskName '{name}' -ErrorAction Stop; "
+            "if ($t.State -eq 'Ready') { ($t | Get-ScheduledTaskInfo).LastTaskResult }"
+        )
+        end = time.monotonic() + 60
+        while time.monotonic() < end:
+            if marker.is_file() and scheduler.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query]
+            ).stdout.strip() == str(exit_code):
+                break
+            time.sleep(0.25)
+        else:
+            pytest.fail(f"The scheduled check did not finish with {exit_code} within 60 seconds")
+        assert marker.read_text().lower() == "pythonw.exe"
+    finally:
+        scheduler.disable(spec)
+        assert scheduler.read_task(name) is None
