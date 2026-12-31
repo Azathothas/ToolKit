@@ -95,7 +95,7 @@ class Leases:
         found = leases(home)
         if not found:
             return {"leases": 0, **settle(home)}
-        return {"leases": len(found), "timer": ensure(home), "autostart": ON}
+        return {"leases": len(found), "timer": ensure(home, found), "autostart": ON}
 
     @staticmethod
     def require_ready(home, launcher):
@@ -208,7 +208,7 @@ def check(home, dry_run=False):
         if not out.get("refused") or dry_run:
             return out
         found = leases(home)
-        done = {"leases": len(found), "timer": ensure(home) if found else "not_needed", "autostart": state(home)}
+        done = {"leases": len(found), "timer": ensure(home, found) if found else "not_needed", "autostart": state(home)}
     except FAILURES as exc:
         log(home, f"The scheduled check of the lease timer failed: {' '.join(str(exc).split())}")
         raise
@@ -225,7 +225,7 @@ def timer_health(home):
     """For doctor: whether the leases of this home have the timer that renews them."""
     import time
     from .compute_machine import uptime_warning
-    from .compute_maintenance import alive, held
+    from .compute_maintenance import alive, held, silent, our_timer
     from .compute_session import alias_of
 
     try:
@@ -248,7 +248,20 @@ def timer_health(home):
             if (warning := uptime_warning(row, now))
         ]:
             found["uptime_warnings"] = warnings
-        return {**found, **({"held": text} if (text := next(filter(None, texts), None)) else {})}
+        if text := next(filter(None, texts), None):
+            found["held"] = text
+        elif found["running"] and (problem := silent(home, rows)):
+            owner, missing = problem
+            names = ", ".join(alias_of(rows[key]["compute"]) or key for key in missing)
+            action = (
+                f"Run {hint(home, 'check')}."
+                if our_timer(owner, home)
+                else "Run compute autostart check from the installation that started the timer."
+            )
+            found["held"] = (
+                f"The lease timer has not visited {names} for over 15 minutes. Renewal is unconfirmed. {action}"
+            )
+        return found
     except FAILURES as exc:  # An unreadable lease map is named by the check of the environments.
         return {"leases": None, "error_code": getattr(exc, "code", type(exc).__name__)}
 

@@ -83,3 +83,58 @@ def test_resolver_obeys_deadline(monkeypatch):
             socket.getaddrinfo("example.invalid", 443)
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("case", ["silent", "new", "quiet", "visited", "repair", "copy", "other", "outage"])
+def test_check_and_doctor_use_visit_age(tmp_path, monkeypatch, case):
+    import sys
+    import psutil
+    from dot_bridge import compute_autostart as auto
+
+    now = time.time()
+    lease = row(now)
+    worker = "env-" + "a" * 32
+    rows = {worker: lease}
+    directory = tmp_path / ".dot_bridge/env"
+    directory.mkdir(parents=True)
+    owner = dict(pid=123, since=now - (10 if case == "new" else 3600), action="lease timer", schema=2)
+    if case == "visited":
+        lease["compute"]["timer"]["last_tick"] = now
+    if case == "quiet":
+        lease["compute"]["quiet_until"] = now + 600
+    if case == "outage":
+        lease["compute"]["timer"]["failed"] = {"step": "check", "at": now}
+    work = {
+        "pid": 123,
+        "since": now - 1200,
+        "timer": True,
+        "step": "copying the declared outputs" if case == "copy" else "starting the guest",
+        "repairing": case == "repair",
+    }
+    monkeypatch.setattr(
+        timer,
+        "holder",
+        lambda path: (
+            owner if str(path).endswith("compute-timer.lock") else work if case in ("repair", "copy") else None
+        ),
+    )
+    monkeypatch.setattr(timer, "alive", lambda home: True)
+    monkeypatch.setattr(auto, "state", lambda home: auto.ON)
+    monkeypatch.setattr(auto, "leases", lambda home: rows)
+    python = str(tmp_path / "other/python") if case == "other" else sys.executable
+    monkeypatch.setattr(
+        psutil,
+        "Process",
+        lambda pid: SimpleNamespace(
+            cmdline=lambda: [python, "-I", "-m", "dot_bridge.compute_maintenance", str(tmp_path.resolve())]
+        ),
+    )
+    health = auto.timer_health(tmp_path)
+    assert ("box" in health.get("held", "")) == (case in ("silent", "other"))
+    status = auto.Leases.check(tmp_path, None)
+    assert status["timer"] == ("restart_requested" if case == "silent" else "running")
+    if case == "silent":
+        assert timer.ensure(tmp_path, rows) == "restart_requested"
+        assert (directory / "compute-timer.restart").is_file()
+    else:
+        assert not (directory / "compute-timer.restart").exists()

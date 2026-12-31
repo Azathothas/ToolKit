@@ -528,3 +528,47 @@ Write-Output "selected=$PID"
     pid = output.strip().split("selected=")[-1]
     assert "home-one" in output and "home-two" in output and "unrelated-command" not in output
     assert pid.isdecimal() and f"({pid})" in output and "(12)" not in output
+
+
+def test_check_replaces_only_its_silent_timer(installed):
+    """No work between ticks, so a stuck visit cannot cooperate with shutdown."""
+    home = installed.home
+    now = time.time()
+    member = dict(schema=2, admission="admitted", alias="box", timer=dict(last_tick=now - 1500))
+    row = dict(mode="draft", state="running", create_at=now - 3600, compute=member)
+    (home / ".dot_bridge/env/leases.json").write_text(json.dumps({WORKER: row}))
+    source = installed.program.read_text(encoding="utf8")
+    source = source.replace("VISIT_BUDGET_S = 300", "VISIT_BUDGET_S = 0")
+    source = source.replace("Visits.leases, Visits.visit = _leases, _visit", "Visits.visit = _visit")
+    source = source.replace('step("a part of the work")', "time.sleep(60)")
+    source = source.replace(
+        "with operation(self.manager()",
+        'log.write(f"{BUILD} {os.getpid()} stuck\\n")\n            log.flush()\n            with operation(self.manager()',
+    )
+    installed.program.write_text(source, encoding="utf8")
+    first = installed.start()
+    try:
+        until(lambda: installed.log(), 30, installed.said)
+        note = compute_record.note_path(maintenance.timer_lock(home).lock_file)
+        owner = json.loads(note.read_bytes())
+        note.write_text(json.dumps({**owner, "since": now - 3600}))
+        assert maintenance.ensure(home) == "running"  # Another installation.
+        command = [
+            str(installed.python),
+            "-I",
+            "-c",
+            "from pathlib import Path; from dot_bridge.compute_maintenance import ensure; import sys; print(ensure(Path(sys.argv[1])))",
+            str(home),
+        ]
+        answer = subprocess.check_output(command, text=True, timeout=20)
+        assert answer.strip() == "restart_requested"
+        until(lambda: len(installed.log()) >= 2, 20, installed.said)
+        assert first.wait(10) == 0
+        successor = json.loads(note.read_bytes())
+        assert successor["pid"] != first.pid
+        note.write_text(json.dumps({**successor, "since": now - 3600}))
+        assert subprocess.check_output(command, text=True, timeout=20).strip() == "running"
+    finally:
+        if first.poll() is None:
+            first.terminate()
+            first.wait(10)

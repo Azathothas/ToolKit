@@ -122,9 +122,118 @@ def lock_holder(home):
     return f"Process {note['pid']} holds compute-timer.lock since {clock_text(note['since'])} and has not visited this lease yet"
 
 
-def ensure(home):
-    """Start the timer if it is down. Returns what was done, for the report."""
-    return "running" if spawn(home) is None else "started"
+def silent(home, rows):
+    """Return the live timer and generations for which it has no recent evidence of a visit."""
+    from .compute_draft import service_time
+    from .compute_machine import STALE_S
+
+    now = time.time()
+    missing = []
+    for worker, row in rows.items():
+        member = row["compute"]
+        if row.get("state") != "running" or compute_record.quiet_deadline(member) > service_time(now):
+            continue
+        timer = member.get("timer") or {}
+        marks = [timer.get("last_tick"), row.get("create_at"), row.get("created"), member.get("checks_completed_at")]
+        # A failed check or a busy work lock is evidence of a visit. A renewal or overdue
+        # note is not: both can arrive while this generation's visit is stuck.
+        failed, skipped = timer.get("failed") or {}, timer.get("skipped") or {}
+        if failed.get("step") == "check":
+            marks.append(failed.get("at"))
+        if skipped.get("reason") == "lease_busy":
+            marks.append(skipped.get("at"))
+        if not any(isinstance(t, (int, float)) and 0 <= now - t <= STALE_S for t in marks):
+            missing.append(worker)
+    if not missing:
+        return None
+    owner = holder(timer_lock(home).lock_file)
+    if not owner or owner.get("action") != "lease timer" or now - owner["since"] <= STALE_S:
+        return None
+    for worker in rows:
+        work = holder(home / ".dot_bridge/env" / (worker + ".lock"))
+        if work and work["pid"] == owner["pid"] and now - work["since"] <= REPAIR_BUDGET_S:
+            if work.get("repairing") or work.get("step") in ("copying the declared outputs", "starting the guest"):
+                return None
+    return owner, missing
+
+
+def our_timer(owner, home):
+    """A matching schema or version alone says nothing about the installation."""
+    import psutil
+
+    try:
+        words = psutil.Process(owner["pid"]).cmdline()
+        return (
+            words[1:-1] in (["-I", "-m", "dot_bridge.compute_maintenance"], ["-m", "dot_bridge.compute_maintenance"])
+            and Path(words[-1]) == home.resolve()
+            and Path(words[0]) == Path(sys.executable)
+        )
+    except (psutil.Error, OSError, ValueError):
+        return False
+
+
+def restart_path(home):
+    return home / ".dot_bridge/env/compute-timer.restart"
+
+
+def ensure(home, rows=None):
+    """Ask only a silent timer of this installation to replace itself between passes."""
+    import json
+    from .fileio import atomic_write_text, read_shared
+
+    if spawn(home) is not None:
+        return "started"
+    if not _in_timer:
+        try:
+            if rows is None:
+                rows = Visits(lambda: Environments(home, None, None)).leases()
+            if (problem := silent(home, rows)) and our_timer(problem[0], home):
+                owner, missing = problem
+                path = restart_path(home)
+                request = dict(pid=owner["pid"], since=owner["since"], workers=missing)
+                with suppress(FileNotFoundError, ValueError, AttributeError, TypeError):
+                    prior = json.loads(read_shared(path))
+                    if prior == request:
+                        return "restart_requested"
+                    # Give a successor a full repair window before retrying the same generation.
+                    if (
+                        set(missing).issubset(prior.get("workers", ()))
+                        and 0 <= time.time() - path.stat().st_mtime < REPAIR_BUDGET_S
+                    ):
+                        return "running"
+                atomic_write_text(path, json.dumps(request), private=True)
+                return "restart_requested"
+        except (BridgeError, OSError, ValueError, TypeError, AttributeError):
+            pass  # The lock is still held. Never guess which process to end.
+    return "running"
+
+
+def restart_due(home, visits):
+    """Only the addressed process acts. Recheck the lease and protect work started after the request."""
+    import json
+    from .fileio import read_shared
+
+    path = restart_path(home)
+    if not path.is_file():
+        return False
+    try:
+        request = json.loads(read_shared(path))
+        if request["pid"] != os.getpid():
+            return False
+        now = time.monotonic()
+        if any(r.is_alive() for r in visits.renewals.values()):
+            return False
+        for key, thread in visits.threads.items():
+            if thread.is_alive() and (
+                now - visits.started[key] < VISIT_BUDGET_S or now < visits.progress[key].get("protected", 0)
+            ):
+                return False
+        problem = silent(home, visits.leases())
+        return bool(
+            problem and problem[0]["since"] == request["since"] and set(problem[1]).intersection(request["workers"])
+        )
+    except (BridgeError, OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def timer_from_other_installation(owner, home):
@@ -214,8 +323,8 @@ def before_purchase(home, say):
 def ensure_for_leases(manager):
     """Before a command that relies on it: start a missing timer, if this profile has a lease to look after."""
     try:
-        if Visits(lambda: manager).leases():
-            return ensure(manager.home)
+        if rows := Visits(lambda: manager).leases():
+            return ensure(manager.home, rows)
     except Exception:  # noqa: BLE001
         pass  # The command itself reports what is wrong with the lease.
     return None
@@ -273,10 +382,15 @@ def long_work():
         yield
         return
     begun = time.monotonic()
+    progress = compute_record.waiting.get()
+    if progress is not None:
+        progress["protected"] = begun + REPAIR_BUDGET_S
     try:
         with own_deadline(begun + REPAIR_BUDGET_S):
             yield
     finally:
+        if progress is not None:
+            progress.pop("protected", None)
         extend_deadline(time.monotonic() - begun)
 
 
@@ -829,17 +943,27 @@ class Program:
         )
 
 
-def hand_over(home, lock, visits):
+def hand_over(home, lock, visits, *, restart=False):
     """Let the new program take the leases. False: a visit cannot end now, or no new timer came."""
     leaving.set()
     try:
         until = time.monotonic() + HAND_OVER_S
-        while visits.active():
+        while not restart and visits.active():
             if time.monotonic() >= until:
                 return False
             time.sleep(0.2)
         lock.release()
-        start_installed(home)
+        if restart:
+            try:
+                spawn(home)
+            except OSError:
+                try:
+                    lock.acquire()
+                except Timeout:
+                    return True
+                return False
+        else:
+            start_installed(home)
         until = time.monotonic() + SUCCESSOR_S
         while time.monotonic() < until:
             if alive(home):
@@ -916,8 +1040,13 @@ def run(home):
             readable, empty = time.monotonic(), 0
             files, program = Home(lock), Program()
             while not files.gone():
-                if program.replaced():
-                    if hand_over(home, lock, visits):
+                restart = time.monotonic() >= program.again and restart_due(home, visits)
+                if restart or program.replaced():
+                    if hand_over(home, lock, visits, restart=restart):
+                        if restart:
+                            from .compute_autostart import log
+
+                            log(home, "Replaced the silent lease timer after more than 15 minutes without a visit.")
                         return
                     files, program.again = Home(lock), time.monotonic() + HAND_OVER_AGAIN_S
                 try:
