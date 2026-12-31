@@ -5168,14 +5168,6 @@ class AgentTeam:
             try:
                 if admission_error is not None:
                     raise admission_error
-                if (
-                    dots
-                    and not managed
-                    and not recover
-                    and not row["_force_limit"]
-                    and row.get("route") != ROUTE_COORDINATOR
-                ):
-                    dot_limits.admit(self.root.parent.parent)
                 if managed:
                     outcome, setup, tailnet = self._run_managed(
                         bundle, row, prompt, assignments, stop, progress, files, selection
@@ -10593,6 +10585,8 @@ class AgentTeam:
             if backend == "dots":
                 # The program of a Codex worker has its own ways to sign in, such as an API key.
                 require_sign_in(getattr(bundle, "backend", None), self.root.parent.parent, local=not self.http)
+                if not dot_limits.forced() and (current or {}).get("route") != ROUTE_COORDINATOR:
+                    dot_limits.admit(self.root.parent.parent)
             if action == "spawn":
                 root = self._workspace(args)
                 environment = validate_environment({**args, "backend": backend})
