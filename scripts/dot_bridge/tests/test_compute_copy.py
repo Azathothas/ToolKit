@@ -1774,3 +1774,67 @@ def test_inventory_stats_each_state_and_work_file_once(tmp_path, monkeypatch):
     rows = copy_files.inventory(src)
     assert [parts for parts, _, _ in rows] == [[], ["file"]]
     assert calls == dict.fromkeys(watched, 1)
+
+
+def test_copy_pnpm_package_store(folders):
+    src, dst = folders
+    store = src.parent / "store"
+    store.mkdir()
+    package = src / "node_modules/.pnpm/widget@1/node_modules/widget"
+    package.mkdir(parents=True)
+    for name in ("index.js", "package.json"):
+        blob = store / name
+        blob.write_bytes(name.encode())
+        os.link(blob, package / name)
+    os.link(package / "index.js", package / "main.js")
+    with relay() as (_, grant):
+        run_pair(src, dst, grant)
+    names = [p.relative_to(src) for p in src.rglob("*") if p.is_file()]
+    assert len(names) == len([p for p in dst.rglob("*") if p.is_file()]) == 3
+    for name in names:
+        assert (dst / name).read_bytes() == (src / name).read_bytes()
+    copied = dst / package.relative_to(src)
+    assert (copied / "main.js").samefile(copied / "index.js")
+
+
+# pytest isolates HOME for each test. uv must still find the cache populated by uv sync.
+UV_HOME = Path.home()
+
+
+def test_copy_uv_package_from_local_cache(folders):
+    from importlib.metadata import version
+
+    src, dst = folders
+    env = dict(os.environ, HOME=str(UV_HOME), USERPROFILE=str(UV_HOME))
+    cache = subprocess.check_output(["uv", "cache", "dir"], env=env, text=True).strip()
+    env = dict(os.environ, UV_CACHE_DIR=cache, UV_PYTHON_DOWNLOADS="never")
+    venv = src / ".venv"
+    subprocess.run(["uv", "venv", "--offline", "--python", sys.executable, venv], env=env, check=True)
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--offline",
+            "--python",
+            python,
+            "--link-mode",
+            "hardlink",
+            "idna==" + version("idna"),
+        ],
+        env=env,
+        check=True,
+    )
+    site = Path(
+        subprocess.check_output(
+            [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True
+        ).strip()
+    )
+    assert (site / "idna/core.py").stat().st_nlink > 1
+    with relay() as (_, grant):
+        run_pair(site, dst, grant)
+    expected = {p.relative_to(site) for p in site.rglob("*") if p.is_file()}
+    assert {p.relative_to(dst) for p in dst.rglob("*") if p.is_file()} == expected
+    for name in expected:
+        assert (site / name).read_bytes() == (dst / name).read_bytes()
