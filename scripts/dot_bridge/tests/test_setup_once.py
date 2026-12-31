@@ -938,3 +938,14 @@ def test_bounded_setup_needs_kernel_support_for_collecting_children(cloud, machi
     assert refusal.value.code == "not_started" and "kernel refused child collection" in str(refusal.value)
     assert not (machine.home / "started").exists()
     assert setup(cloud.manager, handle, "script", b"touch ordinary")["exit_code"] == 0
+
+
+def test_unreadable_setup_reports_local_repair(tmp_path, capsys):
+    from dot_bridge import cli
+
+    path = tmp_path / "absent"
+    assert cli.main(["--codex-home", str(tmp_path), "compute", "up", "box", "--setup", str(path), "--json"]) == 1
+    error = json.loads(capsys.readouterr().out)
+    assert error["reason"] == "validation_error" and error["error_class"] == "local_precondition"
+    assert error["next_argv"] is None and error["argument"] == "--setup"
+    assert str(path) in error["detail"] and "readable" in error["detail"]

@@ -5582,6 +5582,8 @@ def main(argv: list[str] | None = None) -> int:
             from .compute_lifecycle import input_failure
 
             failure = input_failure(raw_args, exc)
+            if isinstance(exc, ValidationError) and exc.details.get("argument") == "--setup":
+                failure.update(error_class="local_precondition", next_argv=None)
             if args.compute_action == "up" and args.count is not None:
                 failure.update(schema="compute-fleet/1", wanted=args.count, machines=[], given_out=[])
             _emit(failure, as_json=True)

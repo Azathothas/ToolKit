@@ -685,11 +685,13 @@ def setup_script(path):
             data = stream.read(SETUP_BYTES + 1)
     except OSError as exc:
         raise ValidationError(
-            f"--setup cannot read {path}: {exc.strerror or exc}. Choose a readable local script."
+            f"--setup cannot read {path}: {exc.strerror or exc}. Repeat the command with --setup pointing to a readable local script.",
+            details={"argument": "--setup"},
         ) from None
     if not data.strip() or b"\0" in data or len(data) > SETUP_BYTES:
         raise ValidationError(
-            f"For --setup, choose a nonblank script without NUL bytes, up to {SETUP_BYTES >> 20} MiB. Check {path}."
+            f"For --setup, choose a nonblank script without NUL bytes, up to {SETUP_BYTES >> 20} MiB. Check {path}.",
+            details={"argument": "--setup"},
         )
     return data.replace(b"\r\n", b"\n")  # An editor on Windows wrote it, and sh reads the other half as a word.
 
