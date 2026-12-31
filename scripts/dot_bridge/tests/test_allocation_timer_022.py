@@ -12,7 +12,7 @@ from conftest import write_auth_json
 from test_update_from_022 import FIXTURES, TAG, pc as pc, pytestmark as pytestmark
 
 WORKER = "env-" + "a" * 32
-UP = ["compute", "up", "--ephemeral-tailnet", "--no-autostart", "--json"]
+UP = ["compute", "up", "--no-autostart", "--json"]
 
 
 def wait_for(path):

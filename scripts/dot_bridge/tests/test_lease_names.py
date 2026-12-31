@@ -50,7 +50,7 @@ def named(live, name="dev"):  # noqa: F811
 
 
 @pytest.mark.parametrize("words", [["dev"], ["--name", "dev"], ["dev.dbr"], ["dev", "--name", "dev"]])
-@pytest.mark.parametrize("kind", [["--plain"], ["--ephemeral-tailnet"]])
+@pytest.mark.parametrize("kind", [["--plain"], []])
 def test_up_names_a_plain_machine_like_a_guest(tmp_path, words, kind):
     args = cli._build_parser().parse_args(["compute", "up", *words, *kind])
     manager = recorder(tmp_path)

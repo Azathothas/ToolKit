@@ -392,11 +392,18 @@ def test_cmp32_default_guest_enrollment_checks_the_credential_before_allocation(
     manager = SimpleNamespace(
         home=tmp_path, backend=None, asb=None, start=Mock(side_effect=BridgeError("Synthetic allocation refused."))
     )
-    report, code = up(manager)  # no tailnet flag: persistent enrollment is the default
-    assert code and "the default" in report["detail"] and "--ephemeral-tailnet" in report["detail"]
+    for options in ({"persistent_tailnet": True}, {"persistent_tailnet": False}, {"route": "tailnet"}):
+        report, code = up(manager, **options)
+        assert code and "--tailscale-credential-file" in report["detail"]
+        manager.start.assert_not_called()
+    up(manager)
+    opts = manager.start.call_args.kwargs["compute_request"]["guest_options"]
+    assert not opts["persistent"] and opts["enrollment_optional"]
+    manager.start.reset_mock()
+    monkeypatch.setenv("DOT_BRIDGE_TS_CREDENTIAL_FILE", str(tmp_path / "absent"))
+    report, code = up(manager)
+    assert code and "credential" in report["detail"].lower()
     manager.start.assert_not_called()
-    up(manager, persistent_tailnet=False)  # optional enrollment may allocate without a credential
-    manager.start.assert_called_once()
 
 
 def test_cmp19_mcp_transfers_retry_through_timer_contention(monkeypatch):

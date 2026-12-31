@@ -20,15 +20,14 @@ from dot_bridge.compute_errors import stderr_detail
 from dot_bridge.errors import BridgeError
 
 
-def test_default_launch_requires_enrollment(lease, monkeypatch):
+def test_explicit_persistent_launch_requires_enrollment(lease, monkeypatch):
     monkeypatch.setattr(admission, "selection", lambda *_: "fixture")
     monkeypatch.delenv("DOT_BRIDGE_TS_CREDENTIAL_FILE", raising=False)
     monkeypatch.delenv("DOT_BRIDGE_TS_OAUTH_FILE", raising=False)
     start = Mock(side_effect=ConnectionError("capture allocation"))
     monkeypatch.setattr(lease.m, "start", start)
-    # Persistent enrollment is the default: without a credential the launch refuses before allocation (CMP-32).
-    out, code = admission.launch(lease.m, _build_parser().parse_args(["compute", "up"]))
-    assert code and out["reason"] == "invalid_input" and "--ephemeral-tailnet" in out["detail"]
+    out, code = admission.launch(lease.m, _build_parser().parse_args(["compute", "up", "--persistent-tailnet"]))
+    assert code and out["reason"] == "invalid_input" and "--tailscale-credential-file" in out["detail"]
     start.assert_not_called()
     # A lease whose credential disappears after allocation still degrades with the same guidance.
     options = dict(net="podnet", ram_percent=80, size=None, persistent=True, enrollment_optional=False)

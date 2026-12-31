@@ -585,7 +585,7 @@ def test_the_table_says_what_ends_a_machine(cloud):
     assert out["machines"][0]["expires_at"].endswith("Z")
 
 
-@pytest.mark.parametrize("options,refused", [((), True), (("--plain",), False), (("--ephemeral-tailnet",), False)])
+@pytest.mark.parametrize("options,refused", [((), True), (("--plain",), False), (("--ephemeral-tailnet",), True)])
 def test_a_missing_key_is_said_once_before_anything_starts(cloud, monkeypatch, tmp_path, capsys, options, refused):
     monkeypatch.setattr(compute_fleet, "check_key", cloud.check_key)
     monkeypatch.setenv("DOT_BRIDGE_TS_CREDENTIAL_FILE", str(tmp_path / "no such file"))
@@ -593,12 +593,9 @@ def test_a_missing_key_is_said_once_before_anything_starts(cloud, monkeypatch, t
         assert cloud.up("work", "--count", "1", *options)[1] == 0
         return
     with pytest.raises(BridgeError) as found:
-        cloud.up("work", "--count", "3")
+        cloud.up("work", "--count", "3", *options)
     text = str(found.value)
-    assert (
-        text.startswith("Nothing was started. Add --ephemeral-tailnet, or --plain")
-        and found.value.code == "invalid_input"
-    )
+    assert "Unreadable credential file" in text and found.value.code == "invalid_input"
     assert cloud.leases == 0 and not cloud.starts and "starting" not in capsys.readouterr().err
     assert not compute_fleet.open_lists(cloud.home)
 

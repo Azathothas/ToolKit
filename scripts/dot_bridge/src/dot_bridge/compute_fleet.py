@@ -331,20 +331,11 @@ def count_text(count):
 def check_key(manager, options):
     """A guest joins the tailnet of the user, and each start asks for the key. Without one all of them would be refused
     in the same words, so ask once and before anything starts."""
-    from .tailnet_worker import TailnetConfig
+    from .compute_admission import enrollment_credential
 
-    if options["plain"] or options["persistent_tailnet"] is False:
-        return
-    given = options["tailscale_credential_file"] or getattr(manager, "tailscale_credential_file", None)
-    try:
-        TailnetConfig.from_env(TailnetConfig.credential_path(given)).credentials()
-    except BridgeError as exc:
-        raise BridgeError(
-            "Nothing was started. Add --ephemeral-tailnet, or --plain for machines without a guest: by default a guest "
-            "joins your tailnet for good, and no usable Tailscale key was found. If you have one, name its file with "
-            "--tailscale-credential-file or DOT_BRIDGE_TS_CREDENTIAL_FILE.",
-            code="invalid_input",
-        ) from exc
+    if not options["plain"]:
+        given = options["tailscale_credential_file"] or getattr(manager, "tailscale_credential_file", None)
+        enrollment_credential(given, options["persistent_tailnet"], options["route"], options["direct_tailnet"])
 
 
 def new_names(manager, prefix, total, reserved=()):

@@ -2437,7 +2437,7 @@ Before allocation, check these points:
 - Its computer inventory is reachable and complete.
 - The private configuration has a verified publication.
 
-For default guest enrollment, the profile needs a local tailnet credential. See the tailnet setup guidance.
+Without a local tailnet credential, a guest starts without enrollment. See the tailnet setup guidance to join later.
 Set `DOT_BRIDGE_TS_CREDENTIAL_FILE` to the credential file. The launcher, the maintenance timer and the cleanup
 process need it.
 
@@ -3552,9 +3552,8 @@ The container has the file `/workspace/HANDLE/vm/user.rules` for your own rules,
 No rule opens the private networks: the router keeps every guest away from them.
 
 The credential is tried first. If the guest does not join, because it is skipped or refused, its router starts again
-without the session. A guest that was not asked to join, with `--ephemeral-tailnet` and no
-credentials, opens no WARP session and registers no device. To join later, configure the credentials and run
-`compute up --resume LEASE`: its router starts again with the session, and the guest goes on.
+without the session. Without credentials or a request to join, the guest opens no WARP session and registers no device. To join later, run
+`compute up --resume LEASE --tailscale-credential-file FILE`: its router starts again with the session, and the guest goes on.
 
 Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select `via: warp`: guest TCP, UDP and DNS then travel end
 to end inside WARP, so guest tools and stock tailscaled see public certificates. Behind a TLS-intercepting proxy,
@@ -3568,9 +3567,7 @@ ends again within 60 s, the guest and the router both start again. In a guest wi
 dot-bridge-link, connects the link.
 
 The reply of `compute guest` lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt
-directly or `--plain` for the container. The default persistent enrollment requires a configured OAuth file and a
-confirmed tagged node before READY. Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment
-when credentials are absent.
+directly or `--plain` for the container. A configured credential selects persistent enrollment by default. Explicit persistent or ephemeral enrollment requires a credential and a confirmed tagged node before READY.
 
 Persistent enrollment uses device posture attribute write access to mark the node and device posture attribute read
 access to recover its ID after an interrupted join. Reap can also cancel an armed handoff on the original guest and

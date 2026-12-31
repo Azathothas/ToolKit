@@ -1948,7 +1948,12 @@ def resume(manager, worker, args, kept, say):
             raise replaced_error(member)
         work = manager.work_holder(worker)
         unfinished = member.get("restart") or member.get("guest_repair_pending")
-        if session_admitted(member) and not unfinished and not compute_platform.certified_alone(member):
+        joining = (
+            getattr(manager, "tailscale_credential_file", None)
+            and "guest_options" in member
+            and not member.get("guest_node")
+        )
+        if session_admitted(member) and not joining and not unfinished and not compute_platform.certified_alone(member):
             started = ensure(manager.home) == "started"
             refusal = login_refusal(manager, worker)
             report, code = compute_lifecycle.command(manager, "status", worker)
@@ -2079,6 +2084,23 @@ def launch(manager, args):
     return out, code
 
 
+def enrollment_credential(given, enrollment, route, direct):
+    from .tailnet_worker import TailnetConfig
+
+    path = TailnetConfig.credential_path(given)
+    if path is None:
+        if enrollment is not None or route == "tailnet" or direct:
+            raise BridgeError(
+                "Tailnet enrollment needs a credential. Supply --tailscale-credential-file FILE.", code="invalid_input"
+            )
+        return None
+    try:
+        TailnetConfig.from_env(path).credentials()
+    except BridgeError as exc:
+        raise BridgeError(str(exc), code="invalid_input") from exc
+    return path.resolve()
+
+
 def validate_options(args, worker):
     enrollment = getattr(args, "persistent_tailnet", None)
     if getattr(args, "plain", True):
@@ -2164,30 +2186,25 @@ def launched(manager, args):
                 "outputs": paths(args.output or ["outputs"]),
             }
             if not getattr(args, "plain", True):
-                from .tailnet_worker import TailnetConfig
-
-                path = TailnetConfig.credential_path(getattr(manager, "tailscale_credential_file", None))
-                if enrollment is not False:
-                    # Persistent enrollment is the default for a guest, so check the credential before any
-                    # allocation whenever enrollment is required, not only for the explicit flag (CMP-32).
-                    try:
-                        TailnetConfig.from_env(path).credentials()
-                    except BridgeError as exc:
-                        raise BridgeError(
-                            "Persistent guest enrollment (the default, --persistent-tailnet) requires a usable "
-                            "credential. Set --tailscale-credential-file or DOT_BRIDGE_TS_CREDENTIAL_FILE, or pass "
-                            "--ephemeral-tailnet to make enrollment optional.",
-                            code="invalid_input",
-                        ) from exc
+                path = enrollment_credential(
+                    getattr(manager, "tailscale_credential_file", None),
+                    enrollment,
+                    args.route,
+                    getattr(args, "direct_tailnet", False),
+                )
                 if path:
-                    request["tailscale_credential_file"] = str(path.resolve())
+                    request["tailscale_credential_file"] = str(path)
+                else:
+                    say(
+                        f"Starting without a tailnet. To join later, run dot_bridge compute up --resume {alias or 'LEASE'} --tailscale-credential-file FILE."
+                    )
                 size = getattr(args, "size", None)
                 request["guest_options"] = dict(
                     net=getattr(args, "net", None) or "podnet",
                     ram_percent=getattr(args, "ram_percent", None) or 80,
                     size=size,
-                    persistent=getattr(args, "persistent_tailnet", None) is not False,
-                    enrollment_optional=getattr(args, "persistent_tailnet", None) is False,
+                    persistent=bool(path) and enrollment is not False,
+                    enrollment_optional=path is None,
                 )
             if alias is not None:
                 request["alias"] = alias
@@ -2296,6 +2313,16 @@ def launched(manager, args):
                 )
             if row["compute"].get("replaced"):
                 raise replaced_error(row["compute"])
+            if (
+                args.resume
+                and (given := getattr(manager, "tailscale_credential_file", None))
+                and "guest_options" in row["compute"]
+                and not row["compute"].get("guest_node")
+            ):
+                path = enrollment_credential(given, enrollment, args.route, False)
+                row["compute"]["tailscale_credential_file"] = str(path)
+                row["compute"]["guest_options"].update(persistent=enrollment is not False, enrollment_optional=False)
+                manager._store(worker, row)
             timer = spawn(manager.home)
             with compute_repeat.telling(say):
                 checked = admit_steadily(manager, worker, row)
