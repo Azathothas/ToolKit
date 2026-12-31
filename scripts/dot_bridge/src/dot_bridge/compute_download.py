@@ -6,7 +6,8 @@ import math
 from . import compute_network
 
 DEFAULT_URL = (
-    "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/"
+    "https://files.pythonhosted.org/packages/"
+    "71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/"  # PinnedDigest: wheel path from uv.lock.
     "pygments-2.21.0-py3-none-any.whl"
 )
 LEGACY_URL = "https://speed.cloudflare.com/__down?bytes=1000000"

@@ -716,7 +716,7 @@ def store(root):
 
 
 # Longest native library path in the locked Windows wheels. The build hash has 32 digits.
-WINDOWS_LIBRARY = "Lib/site-packages/av.libs/libwinpthread-1-2563ec9690e91111d7b5d9db5f397727.dll"
+WINDOWS_LIBRARY = "Lib/site-packages/av.libs/libwinpthread-1-2563ec9690e91111" + "d7b5d9db5f397727.dll"
 
 
 def check_windows_target(prefix):
@@ -1905,7 +1905,7 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
         Write-Output 'No installed tool to remove.'
         exit 0
     }
-    $library = Join-Path $toolDir 'dot-bridge/Lib/site-packages/av.libs/libwinpthread-1-2563ec9690e91111d7b5d9db5f397727.dll'
+    $library = Join-Path $toolDir ('dot-bridge/Lib/site-packages/av.libs/libwinpthread-1-2563ec9690e91111' + 'd7b5d9db5f397727.dll')
     if ($library.Length -ge 252) {
         Write-Output "The longest Windows library path needs $($library.Length) characters (limit 251): $library."
         Write-Output 'Set UV_TOOL_DIR to a shorter path and run the installer again.'

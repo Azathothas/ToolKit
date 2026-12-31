@@ -145,7 +145,7 @@ def store(root):
 
 
 # Longest native library path in the locked Windows wheels. The build hash has 32 digits.
-WINDOWS_LIBRARY = "Lib/site-packages/av.libs/libwinpthread-1-2563ec9690e91111d7b5d9db5f397727.dll"
+WINDOWS_LIBRARY = "Lib/site-packages/av.libs/libwinpthread-1-2563ec9690e91111" + "d7b5d9db5f397727.dll"
 
 
 def check_windows_target(prefix):

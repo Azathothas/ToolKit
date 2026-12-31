@@ -5,7 +5,13 @@ from timing_cases import cases
 
 def test_imported_fixture_and_helper_are_attributed(tmp_path):
     (tmp_path / "harness.py").write_text(
-        "def ready():\n    while pending():\n        time.sleep(.1)\n@pytest.fixture\ndef remote():\n    ready()\n"
+        """def ready():
+    while pending():
+        time.sleep(.1)
+@pytest.fixture
+def remote():
+    ready()
+"""
     )
     (tmp_path / "test_sample.py").write_text(
         "from harness import remote as connection\ndef test_slow(connection): pass\ndef test_fast(): pass\n"

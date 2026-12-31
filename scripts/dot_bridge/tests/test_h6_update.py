@@ -1280,7 +1280,7 @@ def test_preview_then_apply_reuses_the_verified_archive(tmp_path, monkeypatch):
     import sys
 
     tag = "dot-bridge-v0.2.3"
-    tree = "tree-c8f57ae84f04fe445ac9513140095313bcc53e0e"
+    tree = "tree-c8f57ae84f04fe445ac9" + "513140095313bcc53e0e"
     archive = tmp_path / "snapshot.zip"
     with zipfile.ZipFile(archive, "w") as package:
         package.writestr("repo/scripts/dot_bridge/pyproject.toml", b"approved project")

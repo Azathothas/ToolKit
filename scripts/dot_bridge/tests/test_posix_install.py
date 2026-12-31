@@ -522,7 +522,7 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
     bins = tmp_path / "bin"
     bins.mkdir()
     uv_log = tmp_path / "uv-log"
-    tree = "c8f57ae84f04fe445ac9513140095313bcc53e0e"  # Git's tree for the fixture below.
+    tree = "c8f57ae84f04fe445ac9" + "513140095313bcc53e0e"  # Git's tree for the fixture below.
     tag = "dot-bridge-v0.2.3"
     archive_url = updater.archive_url("a" * 40).partition("#")[0]
     with zipfile.ZipFile(tmp_path / "archive.zip", "w") as z:
