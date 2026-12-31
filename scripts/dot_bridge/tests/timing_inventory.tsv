@@ -2237,7 +2237,7 @@ test_w3_g.py	787	test_retired_refusal_suppresses_buffered_winner_text	race.strea
 test_w3_g.py	788	test_retired_refusal_suppresses_buffered_winner_text	buffered.wait	1.0
 test_w3_g.py	790	test_retired_refusal_suppresses_buffered_winner_text	spare.handle.interrupted.wait	1.0
 test_w3_h.py	447	test_keyed_retry_splits_only_at_known_correction_receipt	delegate.TurnTiming(quiet_seconds)	0.0
-test_w3_i.py	280	test_wire_doctor_requires_local_delivery_and_cleans_up.LateReceipt.set	self.observing.wait	2.0
+test_w3_i.py	282	test_wire_doctor_requires_local_delivery_and_cleans_up.LateReceipt.set	self.observing.wait	2.0
 test_wait_any.py	47	test_ready_in_input_order	wait_any(timeout)	0.0
 test_wait_any.py	55	test_later_completion	wait_any(timeout)	1.0
 test_wait_any.py	64	test_shared_deadline	wait_any(timeout)	0.025

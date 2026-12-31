@@ -219,6 +219,8 @@ def test_media_input_tool_result_and_synthetic_output(monkeypatch):
 
     monkeypatch.setattr(media, "_fetch", lambda *a: pytest.fail("Remote URL fetched"))
     with listening("media") as http:
+        # The decoder bounds each attachment. Wait for its result before checking the HTTP response.
+        http.timeout.read = None
         image = {"type": "input_image", "image_url": "data:image/png;base64," + echo.FIXTURE_PNG}
         body = {
             "input": [
