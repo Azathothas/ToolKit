@@ -84,3 +84,25 @@ def test_probe_with_real_pool_and_blocked_connector(tmp_path, monkeypatch, capsy
     assert result["ok"] is False
     assert result.get("fault_code") == "upstream_unreachable", str(result)
     assert result["phase"] == "connect"
+
+
+def test_cli_help_and_gateway_import_without_loading_http_transport():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from dot_bridge import cli, http_server
+assert cli._build_parser().format_help()
+assert http_server.create_http_server
+assert "httpcore" not in sys.modules
+from dot_bridge.network import Backend, OneCall, SyncStream
+assert Backend and OneCall and SyncStream
+""",
+        ],
+        check=True,
+    )
