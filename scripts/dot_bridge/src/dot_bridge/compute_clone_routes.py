@@ -307,6 +307,7 @@ def receive(root, source, sink):
                                 raise IntegrityError
                         os.replace(temp, target)
                     finally:
+                        out.close()
                         temp.unlink(missing_ok=True)
             result = digest
         else:

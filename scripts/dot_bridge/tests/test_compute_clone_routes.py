@@ -227,3 +227,30 @@ def test_reconnect_repairs_an_earlier_gap_without_resending_other_ranges(tmp_pat
     assert [pos for pos, size in moved if size] == [0, 3, 0, 6]
     assert result["sent_bytes"] == 12
     assert (sink / digest / "archive").read_bytes() == source.read_bytes()
+
+
+def test_receiver_closes_failed_archive_before_cleanup(tmp_path, monkeypatch):
+    import io
+    from pathlib import Path
+
+    wire = io.BytesIO()
+    routes.header(wire, ["begin", "0" * 64, 0, 1024])
+    routes.header(wire, ["finish"])
+    wire.seek(0)
+    opened = []
+    temporary = routes.tempfile.NamedTemporaryFile
+    unlink = Path.unlink
+
+    def track(*args, **kwargs):
+        opened.append(temporary(*args, **kwargs))
+        return opened[-1]
+
+    def remove(path, **kwargs):
+        assert opened[-1].closed
+        unlink(path, **kwargs)
+
+    monkeypatch.setattr(routes.tempfile, "NamedTemporaryFile", track)
+    monkeypatch.setattr(Path, "unlink", remove)
+    with pytest.raises(routes.IntegrityError):
+        routes.receive(tmp_path, wire, io.BytesIO())
+    assert opened and not Path(opened[-1].name).exists()
