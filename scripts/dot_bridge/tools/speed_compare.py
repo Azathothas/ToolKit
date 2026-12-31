@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Compare the local 0.2.2 tag with a commit. Run with the project's development Python.
+"""Compare the local 0.2.4 tag with a commit. Run with the project's development Python.
 
 Use tools/speed_compare.py HEAD --json for raw samples. A WORSE figure exits 1.
 Redirect JSON to a file, then use --mcp FILE to serve those figures over stdio.
@@ -7,7 +7,8 @@ An incomplete comparison exits 2. Each group runs in fresh processes and private
 On Windows run .venv\\Scripts\\python.exe tools/speed_compare.py HEAD from scripts/dot_bridge.
 Install the frozen development environment before disconnecting the network. Keep the release tag in the local repository.
 
-Each group alternates revisions for five pairs by default. The table shows best and median samples.
+Each group runs five pairs by default and turns the order from pair to pair, so that neither revision is always second.
+The table shows best and median samples.
 The median change must exceed both five percent of baseline and the larger median absolute deviation.
 Higher throughput is better. Every other figure favors lower values.
 CLI memory is RSS just before exit. MCP times start at process launch for fresh and repeat sessions.
@@ -32,16 +33,16 @@ from pathlib import Path
 
 import psutil
 
-BASE = "refs/tags/dot-bridge-v0.2.2"
+BASE = "refs/tags/dot-bridge-v0.2.4"
 PROJECT = Path(__file__).resolve().parents[1]
 WORKER = Path(__file__).with_name("speed_workloads.py")
 GROUPS = ("cli", "mcp", "gateway", "compute", "copy", "timer")
 
 
 def schedule(pairs):
-    for _ in range(pairs):
-        yield "baseline"
-        yield "candidate"
+    # The side that runs second measures slower for that alone: turn the order from pair to pair.
+    for pair in range(pairs):
+        yield from ("candidate", "baseline") if pair % 2 else ("baseline", "candidate")
 
 
 def sample_value(sample):
@@ -309,7 +310,7 @@ def main():
             parser.error("Could not read a comparison. Supply a file written with --json.")
         return serve_report(report)
     if not args.commit:
-        parser.error("Supply the commit to compare with 0.2.2.")
+        parser.error("Supply the commit to compare with 0.2.4.")
     if args.pairs < 3:
         parser.error("Use at least three pairs to measure noise.")
     try:
@@ -321,7 +322,7 @@ def main():
     if args.json:
         print(json.dumps(result, indent=2))
     else:
-        print("Figure | 0.2.2 best / median | candidate best / median | noise | result")
+        print("Figure | 0.2.4 best / median | candidate best / median | noise | result")
         for name, row in result["rows"].items():
             figures = [f"{row[side]['best']:.5g} / {row[side]['median']:.5g}" for side in ("baseline", "candidate")]
             print(name, *figures, f"{row['noise']:.5g}", row["verdict"], sep=" | ")

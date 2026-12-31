@@ -30,7 +30,7 @@ def test_compare_with_measured_noise(baseline, candidate, higher, expected):
 
 
 def test_pair_order():
-    assert list(speed.schedule(3)) == ["baseline", "candidate"] * 3
+    assert list(speed.schedule(3)) == ["baseline", "candidate", "candidate", "baseline", "baseline", "candidate"]
 
 
 def test_private_environment_drops_user_configuration(tmp_path, monkeypatch):
@@ -66,7 +66,7 @@ def test_failed_pair_cannot_pass_or_hide_the_remaining_groups(tmp_path, monkeypa
     monkeypatch.setattr(speed, "run_group", sample)
     report = speed.measure("HEAD", ["mcp", "cli"], 3)
     assert seen[:2] == [("mcp", "baseline"), ("mcp", "candidate")]
-    assert seen[2:] == [("cli", "baseline"), ("cli", "candidate")] * 3
+    assert seen[2:] == [("cli", side) for side in speed.schedule(3)]
     assert report["rows"]["cli ms"]["verdict"] == "same"
     assert report["errors"][0]["group"] == "mcp"
 
