@@ -317,3 +317,20 @@ def test_timer_refreshes_a_routers_optional_default_route(monkeypatch):
     manager.service.read_file.reset_mock()
     guest.refresh_route(manager, HANDLE, row)
     manager.service.read_file.assert_not_called()
+
+
+def test_checkpoint_start_records_the_selected_fallback(monkeypatch):
+    from dot_bridge import compute_draft, compute_tls
+    from dot_bridge.errors import BridgeError
+
+    member = {"guest_options": {"via": "warp"}, "admitted_at": 1, "uml_identity": {"name": "test"}}
+    compute_tls.record(member, "warp")
+    member["tls"] = {"state": "whole", "at": 1}
+    row = {"compute": member}
+    manager = Mock()
+    receipt = {"network": "podnet", "route": "out", "fallback": [{"route": "warp", "detail": "egress unavailable"}]}
+    monkeypatch.setattr(guest, "seen", Mock(side_effect=[BridgeError("supervisor stopped"), receipt]))
+    monkeypatch.setattr(compute_draft, "guest_unreachable", lambda exc: True)
+    session.guest_with_files(manager, HANDLE, row)
+    assert compute_tls.report(member)["way"] == "out" and "tls" not in member
+    manager._store.assert_called_once_with(HANDLE, row)

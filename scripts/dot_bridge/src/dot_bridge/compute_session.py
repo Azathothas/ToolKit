@@ -515,11 +515,13 @@ def guest_with_files(manager, worker, row):
             raise
         step("starting the guest to copy its outputs")
         try:
-            compute_guest.seen(manager, worker, row, "up")
+            observed = compute_guest.seen(manager, worker, row, "up")
         except Replaced:
             raise
         except FAILURES:
             raise exc from None  # The first failure says that the guest is unreachable, which bounds the attempts.
+        compute_guest.record_network(member, observed)
+        manager._store(worker, row)
 
 
 def origin(manager, row):
