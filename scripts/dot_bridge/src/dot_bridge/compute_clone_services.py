@@ -20,7 +20,7 @@ p = Path("/proc") / str(pid)
 exe = (p / "exe").resolve().name
 if (p.stat().st_uid != os.getuid() or (p / "stat").read_text().rsplit(")", 1)[1].split()[19] != birth
         or (service == "login" and exe != "sshd")
-        or (service == "network" and exe != "podportal")):
+        or (service == "network" and (exe != "podportal" or not (p / "cwd").samefile(root)))):
     raise SystemExit(1)
 signal.pidfd_send_signal(fd, signal.SIGTERM)
 poll = select.poll()

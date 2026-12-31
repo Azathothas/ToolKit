@@ -108,3 +108,31 @@ def test_router_restart_never_boots_a_missing_guest(tmp_path, monkeypatch):
     assert "router" in guest_up.ACTIONS
     with pytest.raises(FileNotFoundError):
         guest_up.lifecycle(tmp_path, SimpleNamespace(action="router"))
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/stat"), reason="Linux process identity")
+def test_plain_network_restart_rejects_a_portal_in_another_directory(tmp_path, monkeypatch):
+    import json
+    import signal
+    import subprocess
+    import sys
+    from pathlib import Path
+    from dot_bridge.compute_clone_services import STOP
+
+    root = tmp_path / ".local/state/dot-bridge-cloud-worker/leases/test"
+    root.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    program = tmp_path / "podportal"
+    shutil.copy(sys.executable, program)
+    child = subprocess.Popen([str(program), "-c", "import time; time.sleep(60)"], cwd=tmp_path)
+    try:
+        born = Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        (root / "guest-portal.json").write_text(json.dumps(dict(pid=child.pid, birth=born)))
+        monkeypatch.setattr(sys, "argv", ["stop", "test", "network", "0", ""])
+        monkeypatch.setattr(signal, "pidfd_send_signal", lambda *_: pytest.fail("selected portal of another lease"))
+        with pytest.raises(SystemExit) as refused:
+            exec(STOP, {})
+        assert refused.value.code == 1
+    finally:
+        child.kill()
+        child.wait()
