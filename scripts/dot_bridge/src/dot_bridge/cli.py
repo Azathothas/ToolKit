@@ -278,6 +278,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                 job_args = self._tokens[split + 1 :]
                 args = self._tokens[:split]
             parsed, extra = super().parse_known_args(args, namespace)
+            if self.prog == "dot_bridge compute extend":
+                if parsed.all and (parsed.handle or not parsed.to_most):
+                    self.error("Use --all with --to-most and omit lease names.")
+                if not parsed.all and not parsed.handle:
+                    self.error("the following arguments are required: handle")
             if self.prog == "dot_bridge compute job start":
                 if job_args is not None:
                     parsed.argv.extend(job_args)
@@ -348,6 +353,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
             if json_errors and self.prog == "dot_bridge compute extend":
                 if message == "one of the arguments --ttl --to-most is required":
                     issue.update(argument="--ttl", expected={"required": True, "type": "string"})
+                    if all(t in ("--json",) for t in self._tokens):
+                        issue["argument"] = "handle, --ttl"
+                        text = "Supply a lease and either --ttl DURATION or --to-most. No work was admitted."
                 elif message == "the following arguments are required: handle" and not any(
                     t in ("--ttl", "--to-most") or t.startswith("--ttl=") for t in self._tokens
                 ):
@@ -1176,7 +1184,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         action = compute_actions.add_parser(verb, parents=[sub_globals], help=description)
         action.add_argument(
             "handle",
-            **({"nargs": "?"} if verb == "reap" else {}),
+            **({"nargs": "?"} if verb in ("reap", "extend") else {}),
             help=lease_help,
         )
         if verb == "save":
@@ -1202,6 +1210,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                 "service and not the machine."
             )
             action.add_argument("more_handles", nargs="*", metavar="LEASE", help="More leases. Four run at once.")
+            action.add_argument(
+                "--all", action="store_true", help="Extend every kept lease across profiles with --to-most."
+            )
             wish = action.add_mutually_exclusive_group(required=True)
             wish.add_argument("--ttl", help="Requested lifetime from now, for example 90m.")
             wish.add_argument(
@@ -4647,6 +4658,16 @@ def main(argv: list[str] | None = None) -> int:
 
             _emit(combined(pctx.codex_home, args), as_json=args.as_json)
             return 0
+
+        if args.command == "compute" and args.compute_action == "extend" and args.all:
+            from .compute_extend_all import extend_kept
+            from .compute_lifecycle import ends_table
+
+            report, code = extend_kept(pctx, args)
+            if not args.as_json:
+                report = ends_table(report) if report["machines"] else "No kept leases on this PC."
+            _emit(report, as_json=args.as_json)
+            return code
 
         if args.command == "compute" and args.compute_action == "top":
             from .compute_top import show
