@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from linked_venv import linked_venv
 from ports import free_port
 
 from dot_bridge import cli, compute_copy as copy, msys_paths
@@ -1797,41 +1798,9 @@ def test_copy_pnpm_package_store(folders):
     assert (copied / "main.js").samefile(copied / "index.js")
 
 
-# pytest isolates HOME for each test. uv must still find the cache populated by uv sync.
-UV_HOME = Path.home()
-
-
 def test_copy_uv_package_from_local_cache(folders):
-    from importlib.metadata import version
-
     src, dst = folders
-    env = dict(os.environ, HOME=str(UV_HOME), USERPROFILE=str(UV_HOME))
-    cache = subprocess.check_output(["uv", "cache", "dir"], env=env, text=True).strip()
-    env = dict(os.environ, UV_CACHE_DIR=cache, UV_PYTHON_DOWNLOADS="never")
-    venv = src / ".venv"
-    subprocess.run(["uv", "venv", "--offline", "--python", sys.executable, venv], env=env, check=True)
-    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    subprocess.run(
-        [
-            "uv",
-            "pip",
-            "install",
-            "--offline",
-            "--python",
-            python,
-            "--link-mode",
-            "hardlink",
-            "idna==" + version("idna"),
-        ],
-        env=env,
-        check=True,
-    )
-    site = Path(
-        subprocess.check_output(
-            [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True
-        ).strip()
-    )
-    assert (site / "idna/core.py").stat().st_nlink > 1
+    site = linked_venv(src)
     with relay() as (_, grant):
         run_pair(site, dst, grant)
     expected = {p.relative_to(site) for p in site.rglob("*") if p.is_file()}
