@@ -59,7 +59,13 @@ def test_seed(cloud, monkeypatch):
     monkeypatch.setattr(compute_share, "on_machine", Machine())
     # The fleet fixture bypasses admission. Check the persisted principal and reservation for the share.
     monkeypatch.setattr(compute_draft, "check_row", compute_share.check_row)
-    report, code = compute_share.share(cloud.manager, third, "guest", folder=home / "share")
+    receiver_key = None
+    if os.name == "nt":
+        # The released fleet has no SSH identities. Use the release's supplied-public-key path.
+        receiver_key = home / "receiver.pub"
+        receiver_key.write_text(host_key("receiver"), encoding="ascii")
+        monkeypatch.setattr(compute_share, "own_client_key", lambda manager, worker: host_key(worker))
+    report, code = compute_share.share(cloud.manager, third, "guest", key=receiver_key, folder=home / "share")
     assert code == 0, (report.get("reason"), report.get("detail"))
     cloud_worker_env.readiness_history(cloud.manager.asb, home, {"managed": True})
     receipt = home / ".dot_bridge/cloud-readiness.json"
