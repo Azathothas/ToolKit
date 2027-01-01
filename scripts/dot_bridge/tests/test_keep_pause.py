@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-from dot_bridge import compute_autostart, compute_lifecycle as life, compute_top
+from dot_bridge import compute_autostart, compute_lifecycle as life, compute_maintenance, compute_top
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_repair import running  # noqa: F401
 
@@ -7,9 +7,14 @@ from test_lease_repair import running  # noqa: F401
 def test_keep_pause_views(running, monkeypatch):  # noqa: F811
     manager = running.m
     monkeypatch.setattr(compute_top, "homes", lambda home: {home: "current"})
+    # The promise needs a timer that lives and at least the lead left.
+    monkeypatch.setattr(compute_maintenance, "alive", lambda home: True)
+    row = manager.record(HANDLE)
+    row["compute"]["grant"] = 30_000
+    manager._store(HANDLE, row)
     report, code = life.keep(manager, HANDLE, renew_below="5h")
     assert not code
-    assert report["ends_if_pc_off_at"] == life.utc(15_000)
+    assert report["ends_if_pc_off_at"] == life.utc(30_000)
     assert report["least_left_seconds"] == 18000
     assert "If this PC goes off now" in report["before_pause"]
     assert "--to-most" in report["before_pause"]
@@ -25,7 +30,7 @@ def test_keep_pause_views(running, monkeypatch):  # noqa: F811
     text = compute_top.table(top)
     assert text.count("If this PC goes off now") == 1
     info = compute_autostart.timer_health(manager.home)
-    assert info["before_pause"] in text and info["ends_if_pc_off_at"] == life.utc(15_000)
+    assert info["before_pause"] in text and info["ends_if_pc_off_at"] == life.utc(30_000)
     assert info["least_left_seconds"] == 18000
 
 
