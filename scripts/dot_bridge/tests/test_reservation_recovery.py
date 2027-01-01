@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 import os
+from types import SimpleNamespace
+
+import pytest
 
 from dot_bridge import cloud_slots, owned_compute, worker_plane
 from dot_bridge.container_lock import ContainerLock, compute_root, _hash
@@ -119,7 +122,6 @@ except Timeout:
 
 
 def test_cut_between_commit_and_unlink(tmp_path, monkeypatch):
-    import pytest
     from dot_bridge.reservations import command
 
     slot, held, _ = registered(tmp_path)
@@ -139,7 +141,6 @@ def test_cut_between_commit_and_unlink(tmp_path, monkeypatch):
 
 
 def test_previous_account_manual_only(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from dot_bridge.reservations import command
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -183,7 +184,6 @@ def test_doctor_releases_deleted_lease(tmp_path, monkeypatch):
 
 
 def test_account_change_names_leftovers_without_remote_lookup(tmp_path):
-    from types import SimpleNamespace
     from dot_bridge import compute_machine, mcp_compute
     from dot_bridge.env_access import doctor_environments
 
@@ -244,7 +244,6 @@ def test_dead_session_draft_admission(tmp_path, monkeypatch):
 
 
 def test_cli_review_previous_sign_in(tmp_path, monkeypatch, capsys):
-    from types import SimpleNamespace
     from contextlib import nullcontext
     from test_fix34_h3b import invoke
     from dot_bridge import cli
@@ -267,8 +266,6 @@ def test_cli_review_previous_sign_in(tmp_path, monkeypatch, capsys):
 
 
 def test_resume_old_account_release_without_new_service_probe(tmp_path, monkeypatch):
-    import pytest
-    from types import SimpleNamespace
     from dot_bridge.reservations import command
 
     identity = SimpleNamespace(account_id="earlier")
@@ -290,7 +287,6 @@ def test_resume_old_account_release_without_new_service_probe(tmp_path, monkeypa
 
 
 def test_atomic_claim_refusal_has_inspection_step(tmp_path):
-    import pytest
     from dot_bridge.errors import CloudEnvBusyError
 
     slot, held, _ = registered(tmp_path)
@@ -326,7 +322,6 @@ def test_starting_worker_cannot_release(tmp_path, monkeypatch):
 
 
 def test_account_or_holder_changed_during_observation(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from dot_bridge.reservations import reconcile
 
     identity = SimpleNamespace(account_id="initial")
@@ -353,3 +348,50 @@ def test_account_or_holder_changed_during_observation(tmp_path, monkeypatch):
     monkeypatch.setattr(manager.service, "status", changed_holder)
     reconcile(manager, root)
     assert slot.holder() == next_holder
+
+
+def unreadable_rows():
+    """A lease of 0.1.x without the field `mode`, which each release wrote, and other damage of the same file."""
+    old = dict(account="offline", environment_config_id="other", environment_id="e", state="running", created=1.0)
+    yield "no mode", old
+    yield "unknown mode", dict(old, mode="later")
+    yield "no object", ["damaged"]
+    yield "compute is no object", dict(old, mode="draft", compute="damaged")
+    yield "configuration is a number", dict(old, mode="draft", environment_config_id=7)
+    yield "earlier account and a number", dict(old, mode="draft", account="e" * 64, environment_config_id=7)
+
+
+@pytest.mark.parametrize("damaged", [pytest.param(row, id=name) for name, row in unreadable_rows()])
+def test_an_unreadable_record_breaks_no_list_and_hides_no_other(tmp_path, monkeypatch, damaged):
+    from dot_bridge.reservations import command, reconcile
+
+    manager = Environments(tmp_path, None, SimpleNamespace(read_thread=lambda _: {}))
+    handle, other = "env-" + "c" * 32, "env-" + "d" * 32
+    root = compute_root(tmp_path, manager.asb)
+    row = dict(account=root.name, mode="draft", environment_config_id="cfg", environment_id="gone", state="running")
+    slot, second = ContainerLock.compute(root, "cfg"), ContainerLock.compute(root, "other")
+    slot.acquire(client="env", session=handle, worker=handle)
+    second.acquire(client="env", session=other, worker=other)
+    manager._save({other: damaged, handle: dict(row, created=1.0)})
+    monkeypatch.setattr(worker_plane.EnvService, "status", lambda *a, **kw: {"phase": "running"})
+    report = owned_compute.inventory(tmp_path, None, manager.asb)
+    assert handle in {item["name"] for item in report["resources"]}
+    shown, code = command(manager)
+    assert code == 0 and [item["holder"]["handle"] for item in shown["reservations"]] == [handle]
+    if isinstance(damaged, list) or damaged.get("mode") != "draft" or "compute" in damaged:
+        assert list(shown["errors"]) == ["lease " + other]
+    monkeypatch.setattr(worker_plane.EnvService, "status", lambda *a, **kw: {"phase": "deleted"})
+    reconcile(manager, root)
+    assert not slot.holder() and second.holder()["worker"] == other
+
+
+def test_a_row_without_a_mode_is_passed_over(tmp_path):
+    """A caller can hand over rows that nobody checked."""
+    from dot_bridge.reservations import claims
+
+    manager = Environments(tmp_path, None, None)
+    handle = "env-" + "c" * 32
+    root = compute_root(tmp_path, None)
+    ContainerLock.compute(root, "cfg").acquire(client="env", session=handle, worker=handle)
+    row = dict(account=root.name, environment_config_id="cfg", state="running")
+    assert list(claims(manager, root, leases={handle: row})) == []

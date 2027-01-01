@@ -166,18 +166,21 @@ def claims(manager, root, *, workers_only=False, leases=None):
             yield Claim(manager, slot, held, row, "worker")
     if workers_only:
         return
-    for key, row in (manager.records() if leases is None else leases).items():
+    # An unreadable record keeps its slot, and hides no other one.
+    for key, row in (manager.records(errors={}) if leases is None else leases).items():
         if row.get("account") != root.name or row.get("identity_conflict") or row.get("approval_conflict"):
             continue
-        config = row.get("environment_config_id") if row["mode"] == "draft" else None
-        if row["mode"] == "draft" and not config:
+        mode, config = row.get("mode"), row.get("environment_config_id")
+        if mode == "fork":
+            config = None
+        elif mode != "draft" or not isinstance(config, str) or not config:
             continue
         slot = ContainerLock.compute(root, config)
         held = slot.holder()
         if held and held.get("session") == key == held.get("worker"):
             receipt = (row.get("compute") or {}).get("reservation")
             if receipt is None or receipt == held:
-                yield Claim(manager, slot, held, row, row["mode"])
+                yield Claim(manager, slot, held, row, mode)
 
 
 def reconcile(manager, root, *, configs=None, workers_only=False, leases=None):
@@ -245,7 +248,7 @@ def previous_claims(manager, root, leases=None, workers=None):
     # Draft slots live directly under the workspace. A change of member alone
     # needs a warning too, but ordinary listings need no rescan of all drafts.
     if leases is None:
-        leases = manager.records()
+        leases = manager.records(errors={})
     for row in leases.values():
         if (not row.get("reservation_released") or row.get("slot_release")) and (
             row.get("account") != root.name
@@ -299,19 +302,19 @@ def account_warnings(manager, root, leases=None, workers=None):
     return dict(previous_reservations=previous) if previous else {}
 
 
-def inspections(manager, root):
-    for claim in claims(manager, root):
+def inspections(manager, root, leases=None):
+    for claim in claims(manager, root, leases=leases):
         member = claim.row.get("member_digest")
         if not member or member == root.parent.name:
             yield claim, False
-    for claim in previous_claims(manager, root):
+    for claim in previous_claims(manager, root, leases):
         yield claim, True
 
 
 def command(manager, release=None, *, yes=False):
     root = compute_root(manager.home, manager.asb)
-    result = []
-    for claim, changed in inspections(manager, root):
+    result, errors = [], {}
+    for claim, changed in inspections(manager, root, manager.records(errors=errors)):
         info = dict(claim.describe(), account_changed=changed)
         if release and info["ref"] != release:
             continue
@@ -351,4 +354,4 @@ def command(manager, release=None, *, yes=False):
         result.append(info)
     if release:
         return dict(status="refused", detail=f"Reservation changed or still in use. Run {COMMAND}."), 1
-    return dict(reservations=result), 0
+    return dict(reservations=result, **({"errors": errors} if errors else {})), 0
