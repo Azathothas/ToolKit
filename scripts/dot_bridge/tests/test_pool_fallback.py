@@ -396,6 +396,10 @@ def limit_over_attach():
     )
 
 
+# The whole list of a real turn that met the limit at once. A turn that had worked before the limit showed 50 items more.
+SEEN = {"userMessage": {"content": []}, "startedAtMs": 1, "completedAtMs": 2}
+
+
 def service_shows(r, *, limited="ab", turns=None, items=None, events=()):
     """Dot ends each message of these accounts with the limit. The list of turns shows that, or what `turns` says."""
     asb, answer, script = r.h.asb, r.h.asb.script, r.h.asb.script
@@ -412,7 +416,7 @@ def service_shows(r, *, limited="ab", turns=None, items=None, events=()):
         return [*events, limit_over_attach()]
 
     asb.script = ended
-    asb.list_items = lambda thread, turn_id=None, **kw: {"items": items or [{"userMessage": {"content": []}}]}
+    asb.list_items = lambda thread, turn_id=None, **kw: {"items": items or [SEEN]}
     return script
 
 
@@ -470,6 +474,7 @@ def proof(**change):
 
 def test_the_proof_holds_for_a_turn_that_did_nothing():
     assert proof() is None
+    assert proof(items=[SEEN]) is None
     assert proof(turns=[dict(id="t2", status="TURN_STATUS_FAILED")], receipt={"baseline": None}) is None
 
 
@@ -507,6 +512,8 @@ OLD = dict(id="t1", status="TURN_STATUS_COMPLETED")
         dict(items=[{"userMessage": {}}, {"reasoning": {}}]),
         dict(items=[{"userMessage": {}}, {"commandExecution": {}}]),
         dict(items=[{"agentMessage": {"text": ""}}]),
+        dict(items=[SEEN, {"reasoning": {}, "startedAtMs": 3, "completedAtMs": 4}]),
+        dict(items=[dict(SEEN, reasoning={})]),
         dict(items=None),
         dict(items=[]),
         dict(receipt=dict(rebuilt=True)),

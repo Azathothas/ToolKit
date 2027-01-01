@@ -162,15 +162,14 @@ def missing_proof(exchange, receipt):
     except (BridgeError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return f"the list cannot be read ({type(exc).__name__})"
     # An empty list does not even show the message, so it can be too early to show the rest.
-    if items and all(
-        isinstance(item.get("userMessage"), dict) and not item.keys() - {"userMessage", "id", "turnId", "threadId"}
-        for item in items
-    ):
+    if items and all(isinstance(item.get("userMessage"), dict) and not item.keys() - MESSAGE_KEYS for item in items):
         return None
     return "the turn has items" if items else "the list does not show the message"
 
 
 PROOF_S = 10.0
+# All that the service lists for the message itself. Seen on 1 January 2027: `userMessage` with both times.
+MESSAGE_KEYS = {"userMessage", "id", "turnId", "threadId", "startedAtMs", "completedAtMs"}
 # Signs of life that a stream sends before the turn did anything.
 OPENING = ("response.created", "response.in_progress")
 
