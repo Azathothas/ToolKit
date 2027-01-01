@@ -27,6 +27,7 @@ KEPT_JOBS = 50
 STOP_S = 10
 BEAT_S = 15  # A quiet connection still says that it lives.
 END_BYTES = 512  # The end of a job has its place on the disk from the start: a full disk must not cost the exit code.
+STREAM = "stream"  # The pipe of a running job, in its folder.
 SUBREAPER = 36  # PR_SET_CHILD_SUBREAPER of prctl.
 
 
@@ -253,6 +254,18 @@ def stop_requested(job, meta):
     return (job / "stop").exists() or (meta.get("stop_reserved") and not (job / "stop.pending").exists())
 
 
+def output_pipe():
+    """The pipe for the output of the job. It has a name in the folder of the job, so that `stop` can later see whose
+    program writes into it, also without the keeper and without the environment."""
+    with suppress(OSError):
+        os.mkfifo(STREAM, 0o600)
+        source = os.open(STREAM, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)  # Else it waits for a writer.
+        sink = os.open(STREAM, os.O_WRONLY | os.O_CLOEXEC)
+        os.set_blocking(source, True)
+        return source, sink
+    return os.pipe()
+
+
 def adopted_children():
     parent = str(os.getpid()).encode()
     children = []
@@ -297,7 +310,7 @@ def keep(job, meta, ready, lock, setup_limit=None):
     os.chdir(job)  # Not the folder of the login: it can go away.
     job = Path(".")  # Keep final writes in this directory if a new run takes the original name.
     began = time.monotonic()
-    source, sink = os.pipe()
+    source, sink = output_pipe()
     log = Log(job)
     (job / "stop.pending").touch(mode=0o600, exist_ok=False)
     meta["stop_reserved"] = True
@@ -408,6 +421,8 @@ def keep(job, meta, ready, lock, setup_limit=None):
         end["output_lost"] = log.lost
     if stop_requested(job, meta):
         end["stopped"] = True
+    with suppress(OSError):
+        (job / STREAM).unlink(missing_ok=True)
     write_end(job, end)
 
 
@@ -648,6 +663,27 @@ def selected(action):
     return call
 
 
+def as_root(*argv):
+    """A lease allows its user sudo without a password. Where it does not, this fails at once."""
+    return subprocess.run(["sudo", "-n", *argv], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+
+def belongs(job, pid):
+    """Whether this program has the mark of the job in its environment or writes into the pipe of the job."""
+    environment, streams = f"/proc/{pid}/environ", [f"/proc/{pid}/fd/{number}" for number in (1, 2)]
+    mark = "DOT_BRIDGE_JOB=" + job.resolve().name
+    try:
+        if os.fsencode(mark) in Path(environment).read_bytes().split(b"\0"):
+            return True
+        pipe = (job / STREAM).stat()
+        return any(os.path.samestat(os.stat(path), pipe) for path in streams if os.path.exists(path))
+    except PermissionError:  # A program of root, for example sudo itself.
+        if as_root("grep", "-qszxF", "-e", mark, environment).returncode == 0:
+            return True
+        pipe = (job / STREAM).stat()
+        return f"{pipe.st_dev}:{pipe.st_ino}" in as_root("stat", "-Lc", "%d:%i", *streams).stdout.split()
+
+
 def owns_job_group(job, meta):
     pid = meta["pid"]
     proc = Path("/proc") / str(pid)
@@ -662,8 +698,7 @@ def owns_job_group(job, meta):
             and (Path(f"/proc/{parent}/cwd")).samefile(job)
         ):
             return True
-        mark = os.fsencode("DOT_BRIDGE_JOB=" + job.resolve().name)
-        return mark in (proc / "environ").read_bytes().split(b"\0")
+        return belongs(job, pid)
     except (OSError, ValueError, TypeError, OverflowError):
         return False
 
@@ -694,8 +729,11 @@ def stop(spec, job, found):
                 raise Refused(
                     "still_runs", "Cannot verify process group ownership. Inspect the machine's process list."
                 )
-            if runs(meta["pid"], meta["pid_birth"]):
-                group(meta["pid"], number)
+            sent = not runs(meta["pid"], meta["pid_birth"]) or group(meta["pid"], number)
+            if not sent and runs(meta["pid"], meta["pid_birth"]):
+                with suppress(OSError):  # The whole group is of root.
+                    code = "import os, sys; os.killpg(int(sys.argv[1]), int(sys.argv[2]))"
+                    as_root(sys.executable, "-IB", "-c", code, str(meta["pid"]), str(int(number)))
         until = time.monotonic() + wait
         while time.monotonic() < until:
             found = state(job)

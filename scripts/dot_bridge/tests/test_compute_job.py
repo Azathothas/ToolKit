@@ -1789,3 +1789,89 @@ def test_stop_rejects_an_unmarked_process_named_in_job_metadata(tmp_path, monkey
     monkeypatch.setattr(remote, "group", lambda *_: pytest.fail("unrelated process group selected"))
     with pytest.raises(remote.Refused, match="ownership"):
         remote.stop({"name": job.name})
+
+
+def without_keeper(machine, *argv):
+    """A job whose keeper was killed, with the process that leads it."""
+    from dot_bridge.job_remote import birth
+
+    machine("start", argv=list(argv), name="alone")
+    meta = json.loads((machine.folder("alone") / "job.json").read_text())
+    command = Path(f"/proc/{meta['pid']}/cmdline")
+    until(lambda: b"300" in command.read_bytes().split(b"\0"))
+    os.kill(meta["keeper"], signal.SIGKILL)
+    until(lambda: birth(meta["keeper"]) is None)
+    return lambda: birth(meta["pid"]) == meta["pid_birth"]
+
+
+@LINUX
+@pytest.mark.parametrize("streams", ["", ">/dev/null", "2>/dev/null", ">&-"])
+def test_stop_after_keeper_loss_knows_a_job_without_its_environment(machine, streams):
+    lives = without_keeper(machine, "sh", "-c", f"exec env -i sleep 300 {streams}")
+    lost = machine("stop", name="alone")
+    assert lost.get("stop_unconfirmed") and not lives()
+
+
+@LINUX
+def test_stop_after_keeper_loss_refuses_a_job_that_nothing_proves(machine):
+    lives = without_keeper(machine, "sh", "-c", "exec env -i sleep 300 >/dev/null 2>&1")
+    try:
+        refused = machine("stop", name="alone")
+        assert refused["code"] == "still_runs" and "ownership" in refused["error"] and lives()
+    finally:
+        os.kill(json.loads((machine.folder("alone") / "job.json").read_text())["pid"], signal.SIGKILL)
+
+
+# What the system answers a user about a program of root.
+OF_ROOT = """
+def refusing(real):
+    def asked(path, *args, **kwargs):
+        if re.search(r"/proc/[0-9]+/(environ|fd/[12])$", str(path)):
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+    return asked
+def killpg(pid, number):
+    raise PermissionError(1, "Operation not permitted")
+Path.read_bytes, os.stat, os.killpg = refusing(Path.read_bytes), refusing(os.stat), killpg
+
+
+def main():"""
+
+
+@LINUX
+@pytest.mark.parametrize("command", ["exec sleep 300", "exec env -i sleep 300"])
+def test_stop_after_keeper_loss_asks_sudo_about_a_program_of_root(machine, command):
+    programs = machine.home / "programs"
+    programs.mkdir()
+    (programs / "sudo").write_text('#!/bin/sh\n[ "$1" = -n ] && shift && exec "$@"\n')
+    (programs / "sudo").chmod(0o700)
+    lives = without_keeper(machine, "sh", "-c", command)
+    machine.change = [("def main():", OF_ROOT)]
+    machine.env["PATH"] = f"{programs}:{machine.env['PATH']}"
+    lost = machine("stop", name="alone")
+    assert lost.get("stop_unconfirmed") and not lives()
+
+
+SUDO = (
+    sys.platform.startswith("linux")
+    and subprocess.run(["sh", "-c", "sudo -n true"], capture_output=True).returncode == 0
+)
+
+
+@LINUX
+@pytest.mark.skipif(not SUDO, reason="Needs sudo without a password.")
+@pytest.mark.parametrize("keeper", [True, False])
+def test_stop_ends_a_job_that_sudo_leads(machine, keeper):
+    if keeper:
+        machine("start", argv=["sudo", "-n", "sleep", "300"], name="alone")
+        assert machine("stop", name="alone")["state"] == "stopped"
+    else:
+        lives = without_keeper(machine, "sudo", "-n", "sleep", "300")
+        assert machine("stop", name="alone").get("stop_unconfirmed") and not lives()
+
+
+@LINUX
+def test_an_ended_job_keeps_no_pipe_in_its_folder(machine):
+    machine.sh("read -r _; echo out; echo err >&2; test -p /dev/stdout", name="done")
+    assert machine.ended("done")["exit_code"] == 0 and sorted(machine.text("done").split()) == ["err", "out"]
+    assert not any(path.is_fifo() for path in machine.folder("done").iterdir())

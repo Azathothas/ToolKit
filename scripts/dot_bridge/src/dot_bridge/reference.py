@@ -2937,6 +2937,7 @@ Each run directory contains `job.json` (command, directory, process identities a
 `end.json` (reserved at startup for the exit result), `log-*` (combined output, named by starting byte
 offset), and a reserved `stop.pending` entry. An explicit stop removes that entry. Older jobs use a `stop`
 marker created on request. Temporary dot-prefixed files stage record updates.
+While a job runs, the named pipe `stream` carries its output to the keeper.
 The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
 records can lose output and the ability to stop a job by name.
 
@@ -2960,6 +2961,8 @@ For separate limits inside the script, prefix individual commands with `timeout 
 a running job and its descendants, including processes that create a new session. When the job ends on its own,
 a detached server in a separate session stays. If the keeper dies, stop can report `stop_unconfirmed`
 with exit 70. Inspect the process list on the lease for surviving descendants.
+If the keeper dies, stop can refuse with `still_runs` when it cannot prove that the running program is the job's.
+Inspect the process list on the lease and end it there.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
 stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait
