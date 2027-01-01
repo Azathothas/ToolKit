@@ -611,13 +611,17 @@ def check_guest(network, config, observed=None):
     if network == "warp" and not config.get("fallback", True):
         argv[-1] = "warp"
     try:
-        ssh(
+        done = ssh(
             shlex.join([*argv, engine, *allowed]),
             input=cert,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             timeout=120,
         )
+        said = getattr(done, "stderr", None)
+        for line in said.decode(errors="replace").splitlines() if isinstance(said, bytes) else ():
+            if line.startswith("guest-up: warning:"):
+                print(scrubbed(line), file=sys.stderr)
     except subprocess.CalledProcessError as exc:
         if exc.returncode != 127:
             raise

@@ -280,7 +280,12 @@ def main():
     if net == "warp":
         # Keep a diagnostic copy outside the system and Docker trust stores.
         if fingerprint in digests(bundle):
-            raise ValueError("Proxy CA already trusted. Start a new guest with --via warp --no-fallback.")
+            if first:
+                raise ValueError("Proxy CA already trusted. Start a new guest with --via warp --no-fallback.")
+            # Later the guest is its user's: what he trusts is his choice.
+            print(
+                "guest-up: warning: this strict guest trusts the certificate of the platform's proxy", file=sys.stderr
+            )
         if digests(target) != {fingerprint}:
             install(target, anchor(sys.stdin.buffer.read(), fingerprint))
     else:
