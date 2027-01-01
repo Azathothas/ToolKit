@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import history
 import pytest
@@ -20,7 +21,7 @@ from test_steady_start import first, stored  # noqa: F401
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_guest as guest
 from dot_bridge import compute_lifecycle as lifecycle
-from dot_bridge import compute_record, env_access
+from dot_bridge import compute_maintenance, compute_record, env_access
 from dot_bridge.errors import BridgeError
 
 
@@ -170,22 +171,95 @@ def test_status_calls_no_start_unfinished_while_its_pass_runs(first):  # noqa: F
     assert admission.unfinished(row, "box") is None
 
 
-def test_a_refusal_of_this_version_leaves_its_reason_and_an_unknown_kit_does_not(lease):  # noqa: F811
+@pytest.mark.parametrize("reason", ["guest_kit_changed", "guest_listener_changed"])
+def test_a_refusal_of_this_version_leaves_its_reason(lease, reason):  # noqa: F811
     from test_compute_routes import admitted_row
 
-    for reason, noted in (("guest_kit_changed", False), ("guest_listener_changed", True)):
-        row = admitted_row(lease, guest_options={})
-        row["compute"].pop("refusal", None)
-        exc = BridgeError("refused", code="environment_unverified", details={"reason": reason})
-        before = row["compute"].get("admission_revision", 0)
-        admission.record_failure(lease.m, HANDLE, row, exc)
-        saved = lease.m.record(HANDLE)["compute"]
-        assert saved["admission_revision"] == before + 1 and ("refusal" in saved) is noted
-    assert saved["refusal"]["reason"] == reason and saved["refusal"]["revision"] == before + 1
+    row = admitted_row(lease, guest_options={})
+    exc = BridgeError("refused", code="environment_unverified", details={"reason": reason})
+    admission.record_failure(lease.m, HANDLE, row, exc)
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved["admission_revision"] == 1
+    assert (saved["refusal"]["reason"], saved["refusal"]["revision"]) == (reason, 1)
+
+
+def test_a_replaced_machine_is_called_replaced_also_after_a_foreign_visit(first, monkeypatch):  # noqa: F811
+    def replaced(row):
+        visit_of_024(row)
+        row["compute"]["replaced"] = {"at": time.time(), "changed": ["host_key"]}
+
+    left = stored(first, monkeypatch, replaced)
+    out, code = first.up()
+    assert not left and code == 1 and out["next_argv"][-2:] == ["down", HANDLE], out
+    assert out["reason"] == "environment_replaced" and out.get("cause") != "admission_changed"
+
+
+# --- a lease timer of an older version -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def running_guest(lease, monkeypatch):  # noqa: F811
+    return Guest(lease, monkeypatch)
+
+
+@pytest.fixture
+def old_timer(running_guest, monkeypatch):
+    """A guest before its first admission. The timer of 0.2.4 holds the lock of this home."""
+    f = running_guest
+    row = f.m.record(HANDLE)
+    row["compute"].update(admission="allocating", checks={}, routes={}, checks_completed_at=0, timer={})
+    for key in ("proof", "admitted_at", "checkpoint", "checkpoint_required"):
+        row["compute"].pop(key, None)
+    f.m._store(HANDLE, row)
+    f.takes = 0
+    f.up = lambda: admission.launch(f.m, SimpleNamespace(resume=HANDLE, config_name=None, progress=lambda text: None))
+    for name in ("HAND_OVER_S", "SUCCESSOR_S", "PASS_S"):
+        monkeypatch.setattr(compute_maintenance, name, 0)
+    lock = compute_maintenance.timer_lock(f.m.home)
+    with lock, compute_record.noted(lock.lock_file, "lease timer", schema=2, version="0.2.4", build="old"):
+        yield f
+
+
+def test_up_resume_beside_an_older_timer_names_it_before_it_checks_anything(old_timer):
+    out, code = old_timer.up()
+    assert code == 1 and out["cause"] == "lease_timer_incompatible" and old_timer.passes == 0, out
+    assert "has not handed this profile to" in out["detail"] and "did not begin" in out["detail"]
+    assert f"process {os.getpid()}" in out["detail"] and out["next_argv"][-3:] == ["compute", "autostart", "stop"]
+
+
+def test_a_start_that_an_older_timer_refuses_says_who_and_what_to_do(old_timer, monkeypatch):
+    """That timer came while the checks ran, so the look before them found none (seen live on 1 January)."""
+
+    def refused(manager, worker, timer):
+        row = manager.record(worker)
+        visit_of_024(row)
+        manager._store(worker, row)
+        return row
+
+    monkeypatch.setattr(compute_maintenance, "before_purchase", lambda *a, **k: None)
+    monkeypatch.setattr(admission, "wait_for_timer", refused)
+    out, code = old_timer.up()
+    assert code == 1 and out["cause"] == "lease_timer_incompatible", out
+    assert f"(process {os.getpid()}) runs dot_bridge 0.2.4" in out["detail"] and "autostart stop" in out["detail"]
+    assert out["detail"].index(f"up --resume {HANDLE}") < out["detail"].index("compute down")
+    assert out["next_argv"][-3:] == ["compute", "autostart", "stop"]
+    assert old_timer.m.record(HANDLE)["compute"]["admission"] == "incomplete"  # The next timer finishes it.
+
+
+def test_our_own_timer_is_in_nobodys_way(tmp_path, monkeypatch):
+    from dot_bridge import __version__, distribution
+
+    monkeypatch.setattr(distribution, "running_build", lambda: "ours")
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    assert compute_maintenance.in_the_way(tmp_path, "box") is None
+    lock = compute_maintenance.timer_lock(tmp_path)
+    with lock, compute_record.noted(lock.lock_file, "lease timer", schema=2, version=__version__, build="ours"):
+        assert compute_maintenance.in_the_way(tmp_path, "box") is None
 
 
 # --- a kit that this version does not know -----------------------------------------------------------------------
 
+ANOTHER, UNCONFIRMED = 78, 79  # compute_guest.KIT_ANOTHER_EXIT and KIT_UNCONFIRMED_EXIT
 NEWER_FILES = {"guest_up.py": b"def main(receipt): print('{}')", "one_more_file.py": b"new"}
 
 
@@ -208,8 +282,8 @@ def newer_kit():
 @pytest.mark.skipif(os.name != "posix", reason="it runs on the machine")
 def test_the_kit_that_this_pc_wrote_down_is_no_changed_guest(tmp_path):
     noted = {"kit": newer_kit(), "files": list(NEWER_FILES)}
-    assert verify(tmp_path, noted).returncode == guest.KIT_ANOTHER_EXIT
-    assert verify(tmp_path, {**noted, "kit": "unconfirmed"}).returncode == guest.KIT_UNCONFIRMED_EXIT
+    assert verify(tmp_path, noted).returncode == ANOTHER
+    assert verify(tmp_path, {**noted, "kit": "unconfirmed"}).returncode == UNCONFIRMED
     for other in ({**noted, "kit": "b" * 64}, {**noted, "files": ["guest_up.py"]}, {**noted, "files": ["gone"]}, {}):
         assert verify(tmp_path, other).returncode == guest.KIT_CHANGED_EXIT, other
     escaped = {**noted, "files": ["../kit/guest_up.py", "one_more_file.py"]}
@@ -218,12 +292,7 @@ def test_the_kit_that_this_pc_wrote_down_is_no_changed_guest(tmp_path):
     assert verify(tmp_path, {"kit": "unconfirmed", "files": []}, kits=(known,)).returncode == 0
 
 
-@pytest.fixture
-def running_guest(lease, monkeypatch):  # noqa: F811
-    return Guest(lease, monkeypatch)
-
-
-def of_newer(f, kit="e" * 64, status=guest.KIT_ANOTHER_EXIT):
+def of_newer(f, kit="e" * 64, status=ANOTHER):
     """A newer program put its kit into the guest, and its timer has proven it two minutes ago."""
     row = f.m.record(HANDLE)
     row["compute"].update(guest_kit=kit, guest_kit_files=["guest_up.py", "one_more_file.py"])
@@ -259,7 +328,7 @@ def test_an_open_app_leaves_the_guest_of_a_newer_version_alone(running_guest, mo
 
 @pytest.mark.parametrize(
     ("kit", "status"),
-    [("e" * 64, guest.KIT_ANOTHER_EXIT), ("unconfirmed", guest.KIT_UNCONFIRMED_EXIT)],
+    [("e" * 64, ANOTHER), ("unconfirmed", UNCONFIRMED)],
     ids=["newer", "unconfirmed"],
 )
 def test_a_timer_that_does_not_know_the_kit_deletes_nothing(running_guest, monkeypatch, kit, status):
@@ -297,6 +366,30 @@ def test_staging_under_a_guest_of_a_newer_version_keeps_what_was_written_down(ru
     with pytest.raises(BridgeError, match="Looked after by a newer version") as refused:
         guest.stage_inputs(running_guest.m, HANDLE, running_guest.m.record(HANDLE), "podnet")
     assert admission.not_ours(refused.value) and running_guest.member["guest_kit"] == before["guest_kit"]
+
+
+def test_a_newer_guest_that_was_really_changed_is_not_called_well_looked_after(running_guest):
+    of_newer(running_guest, status=guest.KIT_CHANGED_EXIT)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(compute_record, "in_timer", True)
+        running_guest.visit()
+    row = running_guest.m.record(HANDLE)
+    assert "proof" not in row["compute"] and not guest.of_another_version(row["compute"])
+    shown = lifecycle.projection(running_guest.m.home, HANDLE, row)
+    assert "newer version" not in (shown.get("warning") or "")
+    row["compute"]["admission_revision"] += 1  # The newer program worked on it since.
+    assert guest.of_another_version(row["compute"])
+
+
+def test_a_machine_of_a_newer_version_that_ended_gives_its_name_free(lease):  # noqa: F811
+    from test_compute_routes import admitted_row
+
+    admitted_row(lease, clock=time.time() - 9100, guest_options={}, guest_kit="e" * 64)
+    lease.m.service.status.return_value = {"phase": "deleted"}
+    lease.m._check_lease(HANDLE, lease.m.record(HANDLE))
+    assert lease.m.record(HANDLE)  # An open app leaves it alone.
+    env_access.free_ended(lease.m, only=HANDLE)
+    assert lease.m.record(HANDLE) is None
 
 
 def test_known_kits_belong_to_no_newer_version():

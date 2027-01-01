@@ -1021,8 +1021,7 @@ class AdmissionEvidence:
                 kept |= certifying
             else:
                 member["admission_revision"] = revision + 1
-                if reason_of(exc) != "guest_kit_changed":  # That one can only mean that this program is too old.
-                    member["refusal"] = {"revision": revision + 1, "reason": reason_of(exc), "at": time.time()}
+                member["refusal"] = {"revision": revision + 1, "reason": reason_of(exc), "at": time.time()}
             member.pop("tickets", None)
             if kept:
                 member["tickets"] = kept
@@ -1892,6 +1891,8 @@ def commit(manager, worker, before):
     row = current_observation(manager, worker, before, beside=OF_ANOTHER_LOOK)
     member = row["compute"]
     same = member.get("admission_revision", 0) == before["compute"].get("admission_revision", 0)
+    if not same and member.get("replaced"):
+        raise replaced_error(member)
     if not same and not still_passed(member, before["compute"]):
         raise StartOvertaken("Compute admission changed.", code="environment_unverified")
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
@@ -2447,13 +2448,14 @@ def launched(manager, args):
                     request["tailscale_credential_file"] = str(path)
                 request["direct_tailnet"] = True
             announce = getattr(args, "announce", None) or say
+            guest = "guest_options" in request
             if adding:  # Building another configuration can itself take several minutes.
-                compute_maintenance.before_purchase(manager.home, announce)
+                compute_maintenance.before_purchase(manager.home, announce, guest=guest)
             say("allocating the machine")
             from .compute_configurations import allocate
 
             def begin(config):
-                compute_maintenance.before_purchase(manager.home, announce)
+                compute_maintenance.before_purchase(manager.home, announce, guest=guest)
                 compute_repeat.phase("starting the machine", start_time("guest_options" in request))
                 options = {"on_compute_claim": args.on_compute_claim} if getattr(args, "on_compute_claim", None) else {}
                 return manager.start(draft=True, compute_config=config, compute_request=request, **options)
@@ -2511,6 +2513,10 @@ def launched(manager, args):
                 if group and not joined[1]:
                     arrive(manager, worker, group, say, joined[0])
                 return joined
+            member = (manager.record(worker) or {}).get("compute") or {}
+            if "guest_options" in member:
+                called = compute_session.alias_of(member) or worker
+                compute_maintenance.before_purchase(manager.home, say, resumed=called)
         with (
             compute_lifecycle.warn_during_command(manager, worker),
             operation(manager, worker, ADMISSION_WAIT_S, compute_lifecycle.ADMISSION_WORK),
@@ -2563,6 +2569,8 @@ def launched(manager, args):
             before = manager.record(worker)
         if checked:
             say("checks passed; waiting for the first visit of the lease timer")
+            if "guest_options" in before["compute"] and compute_maintenance.in_the_way(manager.home, worker):
+                say("The lease timer that runs is of an older version. Waiting for it to hand over.")
             if wait_for_timer(manager, worker, timer) is None:
                 return fenced(manager, worker), 1
             row = commit_beside_others(manager, worker, before, timer)
@@ -2572,6 +2580,11 @@ def launched(manager, args):
                 return fenced(manager, worker), 1
         publish_names(manager)
         out = derive(manager, worker, row)
+        refuses = None
+        if "guest_options" in row["compute"] and not session_admitted(row["compute"]):
+            refuses = compute_maintenance.in_the_way(manager.home, out.get("name") or worker)
+        if refuses:
+            out.update(detail=refuses[0], next_argv=refuses[1], cause="lease_timer_incompatible")
         if out["state"] != "ready" and not out["ssh_argv"] and (stays := what_stays(manager, worker, added)):
             out["detail"] = f"{out.get('detail') or 'The checks did not pass.'} {stays}"
         if checked and (group := group or (row["compute"].get("group") or {}).get("name")):
