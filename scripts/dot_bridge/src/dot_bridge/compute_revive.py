@@ -129,28 +129,36 @@ def identities(row):
     return {**{key: row[key] for key in IDENTITY}, "name": alias_of(member)}
 
 
-def receipt(home, worker):
+def receipt(home, worker, *, strict=False):
     try:
         found = json.loads(read_shared(home / ".dot_bridge" / "env" / "released" / worker))
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
+        return {}
+    except OSError:
+        if strict:
+            raise
         return {}
     return found if isinstance(found, dict) else {}
 
 
-def machine(home, worker):
+def machine(home, worker, *, strict=False):
     """The identities in the receipt, or None: releases before 0.2.5 stored none."""
-    found = receipt(home, worker).get("machine")
+    found = receipt(home, worker, strict=strict).get("machine")
     return found if isinstance(found, dict) and all(identity(found.get(key)) for key in IDENTITY) else None
 
 
-def entry(home, worker):
+def entry(home, worker, *, strict=False):
     """The open looks at this machine, or None."""
     try:
         found = json.loads(read_shared(folder(home) / worker))
         return found if isinstance(found, dict) else {}
     except (FileNotFoundError, NotADirectoryError):
         return None
-    except (OSError, ValueError):
+    except OSError:
+        if strict:
+            raise
+        return {}
+    except ValueError:
         return {}
 
 
@@ -239,7 +247,7 @@ def look(manager, worker):
     What keeps the discard from the machine is raised. The look stays open then."""
     with side_lock(manager, worker, "ended"):
         home, now = manager.home, time.time()
-        known, found = machine(home, worker), entry(home, worker) or {}
+        known, found = machine(home, worker, strict=True), entry(home, worker, strict=True) or {}
         row = manager.record(worker)
         if known and row and row.get("release_pending"):
             return None  # The release armed these checks before removing the active row.

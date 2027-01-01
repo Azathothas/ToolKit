@@ -428,3 +428,24 @@ def test_timer_visit_between_release_receipt_and_registry_removal(service, monke
     assert s.down(skip_copy=True)[1] == 0
     s.arrive()
     assert s.visit(31) and s.phase == "deleted"
+
+
+@pytest.mark.parametrize("directory", ["released", "ended"])
+def test_transient_read_error_does_not_consume_the_remaining_looks(service, monkeypatch, directory):
+    import errno
+    from dot_bridge import compute_revive
+
+    s = service
+    assert s.down(skip_copy=True)[1] == 0
+    read = compute_revive.read_shared
+
+    def fault(path):
+        if path.parent.name == directory:
+            raise OSError(errno.EIO, "read failed")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_revive, "read_shared", fault)
+        assert s.visit(5)
+    s.arrive()
+    assert s.visit(61) and s.phase == "deleted"
