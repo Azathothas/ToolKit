@@ -183,7 +183,11 @@ def sync(manager, worker):
             if is_open(entry, now)
         }
         argv = ["/usr/bin/python3", "-IB", "-c", PROGRAM.read_text(encoding="utf8"), "apply"]
-        answer = json.loads(on_machine(manager, row, [*argv, json.dumps({"revision": revision, "shares": wanted})]))
+        ending = [
+            entry["id"] for entry in shares(member).values() if entry["id"] not in wanted and not entry.get("cleared")
+        ]
+        spec = {"revision": revision, "shares": wanted, "ending": ending}
+        answer = json.loads(on_machine(manager, row, [*argv, json.dumps(spec)]))
         if answer.get("older"):
             # Somebody changed the list meanwhile, or this PC has an old copy of its record. Its next list is newer. A
             # number without an end would keep every later change out of the record, also the one that ends a share.

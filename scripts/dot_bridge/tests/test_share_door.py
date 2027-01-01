@@ -785,3 +785,25 @@ def test_first_share_writers_keep_the_same_lock_inode(tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "is_file", first_writer)
         share_door.sync(tmp_path, {"revision": 1, "shares": {}})
         assert os.path.samestat(os.fstat(other.fileno()), path.stat())
+
+
+def test_revocation_checks_processes_when_the_share_directory_is_missing(owner, machine, monkeypatch):  # noqa: F811
+    def on_machine(manager, row, argv):
+        return subprocess.check_output(argv, env=machine.env, text=True, timeout=30)
+
+    monkeypatch.setattr(compute_share, "on_machine", on_machine)
+    assert owner.run("dev", "--to", "bob")[1] == 0
+    ident = owner.entry()["id"]
+    shutil.rmtree(machine.top / ident)
+    with subprocess.Popen(
+        [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
+        env={**machine.env, share_door.MARK: ident},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as job:
+        try:
+            assert job.stdout.readline() == b"ready\n"
+            assert owner.run("dev", "--off")[1] == 0
+            assert job.poll() is not None
+        finally:
+            job.communicate()

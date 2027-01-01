@@ -478,14 +478,17 @@ def open_share(folder, ident, share):
 
 def close(path):
     """First no new login, then the end of everything that runs, then the folder."""
-    with directory(path) as folder:
-        for name in ("until", "authorized_keys"):
-            clear(folder / name)
-        close_listener(folder, path.name)
+    present = os.path.lexists(path)
+    if present:
+        with directory(path) as folder:
+            for name in ("until", "authorized_keys"):
+                clear(folder / name)
+            close_listener(folder, path.name)
     ended, left = finish(path.name)
     if left:
         raise OSError(f"{len(left)} of its programs did not end")
-    shutil.rmtree(path)
+    if present:
+        shutil.rmtree(path)
     return ended
 
 
@@ -546,14 +549,18 @@ def sync(top, spec):
         write(top / "revision", str(spec["revision"]))
         write(top / "door.py", source())
         out = {"ended": 0, "shares": {}, "failed": {}}
-        for folder in top.iterdir():
-            if folder.is_dir() and folder.name not in spec["shares"]:
-                try:
-                    out["ended"] += close(folder)
-                except Exception as exc:  # noqa: BLE001 - one that cannot be removed holds back no other
-                    out["failed"][folder.name] = f"{type(exc).__name__}: {exc}"[:200]
+        closing = {p.name for p in top.iterdir() if re.fullmatch(r"[0-9a-f]{16}", p.name)} | set(spec.get("ending", ()))
+        for ident in closing - spec["shares"].keys():
+            try:
+                if not re.fullmatch(r"[0-9a-f]{16}", ident):
+                    raise ValueError("Invalid share ID. Check the share record and retry.")
+                out["ended"] += close(top / ident)
+            except Exception as exc:  # noqa: BLE001 - one that cannot be removed holds back no other
+                out["failed"][ident] = f"{type(exc).__name__}: {exc}"[:200]
         for ident, share in spec["shares"].items():
             try:
+                if not re.fullmatch(r"[0-9a-f]{16}", ident):
+                    raise ValueError("Invalid share ID. Check the share record and retry.")
                 path = top / ident
                 path.mkdir(mode=0o700, exist_ok=True)
                 with directory(path) as folder:
