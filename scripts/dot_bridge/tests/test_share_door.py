@@ -729,6 +729,21 @@ def test_a_home_with_a_slash_at_its_end_leaves_no_job_of_a_share(machine):
     assert machine.apply({})["ended"] >= 1 and until(lambda: not running(job), 5)
 
 
+def test_a_keeper_without_notes_is_found_also_if_home_ends_with_a_slash(machine):
+    machine.env["HOME"] += "/"
+    machine.apply({A: machine.door("bob")})
+    job = int(machine.ssh(A, "bob", LOST["clean"]).stdout)
+
+    def keepers():
+        ends = f"{machine.home}//.local/state/dot-bridge-shares/door.py\0serve\0{A}\0".encode()
+        return [line for line in commands() if line.endswith(ends)]
+
+    assert running(job) and keepers()
+    shutil.rmtree(machine.top / A / "run")
+    assert machine.apply({})["ended"] >= 1
+    assert until(lambda: not running(job) and not keepers(), 5)
+
+
 def test_pid_reassigned_during_membership_scan_is_never_signalled(monkeypatch):
     target = 9000
     selections = iter([{target}, set()])

@@ -140,7 +140,9 @@ def plain(path):
 def door_words(pid, program):
     proc = Path(f"/proc/{pid}")
     argv = (proc / "cmdline").read_bytes().removesuffix(b"\0").split(b"\0")
-    if [*argv[1:2], *map(plain, argv[2:3])] != [b"-IB", plain(program)] or not re.fullmatch(rb"python[0-9.]*", os.path.basename(argv[0])):
+    if [*argv[1:2], *map(plain, argv[2:3])] != [b"-IB", plain(program)] or not re.fullmatch(
+        rb"python[0-9.]*", os.path.basename(argv[0])
+    ):
         return []
     return argv[3:] if proc.stat().st_uid == os.getuid() else []
 
