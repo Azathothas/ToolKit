@@ -37,6 +37,7 @@ CONNECTIONS = 32
 LARGEST = 2**20  # No file that is read here is as large.
 AHEAD = 10**6  # So far can another list of the owner be ahead. More is a number that a receiver wrote.
 SUBREAPER = 36  # PR_SET_CHILD_SUBREAPER of prctl.
+TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 LOOK_S = 30  # The owner can move the end of a share also to an earlier time.
 CONFIG = """HostKey "{folder}/host"
 AuthorizedKeysFile "{folder}/authorized_keys"
@@ -235,6 +236,9 @@ def end(find, spared=set):
     seen, running, mine = set(), {}, set()
     for attempt in range(30):
         # What was found once stays on the list: a keeper can end before the jobs that only it could name.
+        # Procfs dates births in whole ticks on CLOCK_BOOTTIME. A process born in or after this
+        # tick may have replaced a candidate during discovery. Only a fresh scan can select it.
+        scan_tick = time.clock_gettime_ns(time.CLOCK_BOOTTIME) * TICKS_PER_SECOND // 1_000_000_000
         before = [pid for pid, born in running.items() if birth(pid) == born]
         found = find() | descendants(before)
         if found:
@@ -242,9 +246,12 @@ def end(find, spared=set):
                 mine = ancestors()
             found -= mine | spared()
         running = {pid: born for pid in found if (born := birth(pid))}
-        seen.update(running.items())
+        deferred = [pid for pid, born in running.items() if int(born) >= scan_tick]
         if not running:
             break
+        for pid in deferred:
+            del running[pid]
+        seen.update(running.items())
         refused = []
         for pid, born in running.items():
             try:
@@ -261,9 +268,9 @@ def end(find, spared=set):
     # A process from the last scan can exit during the final signal or wait.
     left = {pid for pid, born in running.items() if birth(pid) == born}
     ended = len(seen) - len(left)
-    if running and not left:
+    if deferred or (running and not left):
         # The last targets ended. One of them may have left a child during that wait.
-        left = {pid for pid in find() - mine - spared() if birth(pid)}
+        left |= {pid for pid in find() - mine - spared() if birth(pid)}
     return ended, left
 
 

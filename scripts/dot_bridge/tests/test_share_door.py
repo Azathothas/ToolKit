@@ -306,14 +306,14 @@ def test_a_number_that_went_to_another_process_is_not_hit(monkeypatch, roots):
 def test_a_job_that_exits_after_the_last_signal_is_not_reported(monkeypatch):
     # One job cannot be killed. Its keeper can have a short-lived helper on any scan.
     held = max(os.getpid(), os.getppid()) + 1
-    births = {held: "held"}
+    births = {held: "1"}
     helpers = 0
 
     def find():
         nonlocal helpers
         helpers += 1
         helper = held + helpers
-        births[helper] = "helper"
+        births[helper] = "2"
         return set(births)
 
     def strike(pid, born, number):
@@ -336,7 +336,7 @@ def test_a_new_child_is_found_before_cleanup_reports_success(monkeypatch):
         assert pid == current
         current += 1
 
-    monkeypatch.setattr(share_door, "birth", lambda pid: "running" if pid == current else None)
+    monkeypatch.setattr(share_door, "birth", lambda pid: "1" if pid == current else None)
     monkeypatch.setattr(share_door, "descendants", set)
     monkeypatch.setattr(share_door, "strike", leave_child)
     monkeypatch.setattr(share_door.time, "sleep", lambda seconds: None)
@@ -663,6 +663,9 @@ def test_protected_roots_do_not_open_their_subtrees(monkeypatch):
     monkeypatch.setattr(share_door.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=""))
     monkeypatch.setattr(share_door.time, "sleep", lambda _: None)
     try:
+        # The mocked waits do not advance a kernel tick. This child already existed before discovery.
+        after_birth = (int(share_door.birth(child.pid)) + 1) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+        monkeypatch.setattr(share_door.time, "clock_gettime_ns", lambda clock: after_birth)
         assert share_door.descendants(roots) == set()
         share_door.end(lambda: roots | {child.pid})
         assert sent == {child.pid}
@@ -724,3 +727,17 @@ def test_a_home_with_a_slash_at_its_end_leaves_no_job_of_a_share(machine):
     job = int(machine.ssh(A, "bob", LOST["clean"]).stdout)
     assert running(job)
     assert machine.apply({})["ended"] >= 1 and until(lambda: not running(job), 5)
+
+
+def test_pid_reassigned_during_membership_scan_is_never_signalled(monkeypatch):
+    target = 9000
+    selections = iter([{target}, set()])
+    monkeypatch.setattr(share_door, "ancestors", set)
+    monkeypatch.setattr(share_door, "descendants", set)
+    monkeypatch.setattr(share_door.time, "clock_gettime_ns", lambda clock: 20_000_000_000)
+    monkeypatch.setattr(share_door.time, "sleep", lambda delay: None)
+    monkeypatch.setattr(share_door, "birth", lambda pid: str(20 * os.sysconf("SC_CLK_TCK")))
+    sent = []
+    monkeypatch.setattr(share_door, "strike", lambda *target: sent.append(target))
+    assert share_door.end(lambda: next(selections, set())) == (0, set())
+    assert sent == []
