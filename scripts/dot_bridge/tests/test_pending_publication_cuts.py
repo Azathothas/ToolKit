@@ -130,3 +130,23 @@ def test_released_watcher_finishes_after_preparing_process_dies(pending, monkeyp
     bootstrap.retire(root, bins, uninstall=True)
     bootstrap.retire(root, bins, uninstall=True)
     assert not abandoned.exists() and not bootstrap.aside_dir(bins, draft).exists()
+
+
+def test_released_guard_finishes_a_superseding_publication(pending, tmp_path, monkeypatch):
+    import history
+
+    root, bins, _, stage, held, install = pending
+    history.unpack(tmp_path, "dot-bridge-v0.2.4", "src/dot_bridge/upgrade_install.py")
+    released = runpy.run_path(str(tmp_path / "src/dot_bridge/upgrade_install.py"))
+    first = json.loads((stage / "plan.json").read_bytes())["new"]
+    with pytest.raises(bootstrap.PublicationDeferred):
+        bootstrap.replace(root, bins, lambda p, b: install(p, b, "successor"), lambda *_: None, finish=True)
+    # A guard loaded before the installer took the lock can acquire it after selection.
+    held.clear()
+    released["recover"](root, bins, immediate=True)
+    monkeypatch.setattr(bootstrap, "folder_busy", lambda *_: [])
+    for _ in range(2):
+        bootstrap.retire(root, bins, uninstall=True)
+    assert not root.exists()
+    assert not bootstrap.aside_dir(bins, first).exists()
+    assert all((bins / n).read_text() == "successor" for n in bootstrap.NAMES)

@@ -487,6 +487,12 @@ def retire(root, bins, *, uninstall=False):
         generation(root, plan["new"])
         aside = aside_dir(bins, plan["new"])
         resolve_preparation(root, bins, stage, plan["new"])
+        # A released guard may have moved the whole journal into retirement.
+        for ancestor in plan.get("superseded", []):
+            generation(root, ancestor)
+            receipt = stage / (".dot-bridge-retire-" + ancestor)
+            if receipt.exists():
+                rename(receipt, stage.parent / receipt.name)
         obsolete = plan["old"] if (stage / "committed").exists() else plan["new"]
         if current(root)[0] == obsolete:
             raise ValueError("Refusing to retire the current installation.")
