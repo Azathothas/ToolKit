@@ -259,6 +259,43 @@ def old_release_runs(f):
 
 
 @linux
+@pytest.mark.parametrize("fault", ["the fetch", "the stop"])
+def test_a_restart_that_fails_leaves_the_record_as_the_guest_is(machine, monkeypatch, fault):
+    """A failure before the stop changes nothing, so the timer goes on. After it the guest counts as stopped."""
+    from dot_bridge import compute_draft
+
+    f = machine
+    old_release_runs(f)
+    member = f.row["compute"]
+    f.cfg["name"] = member["publication"]["name"] = NAME
+    member.update(admission="admitted", admitted_at=1, routes={"portal": {"ok": True}}, guest_kit="0" * 64)
+    f.m._store(HANDLE, f.row)
+    before = f.m.record(HANDLE)["compute"]
+    monkeypatch.setattr(compute_draft, "access", lambda *a: None)
+    if fault == "the fetch":
+        for path in (f.root / "fetched").iterdir():
+            path.unlink()
+        (f.curl / "uml-inproc-linux").unlink()
+    else:
+        control = guest.control
+
+        def refused(manager, worker, row, action, *options, **more):
+            if action == "stop":
+                raise BridgeError("The guest did not confirm.", code="environment_unverified")
+            return control(manager, worker, row, action, *options, **more)
+
+        monkeypatch.setattr(guest, "control", refused)
+    args = SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, size=None, ram_percent=None)
+    with guest_runs(f), pytest.raises(BridgeError, match="goes on as it is" if fault == "the fetch" else "confirm"):
+        guest.command(f.m, args)
+    after = f.m.record(HANDLE)["compute"]
+    if fault == "the fetch":
+        assert after == before and after["admission"] == "admitted" and not (f.root / "actions").exists()
+    else:
+        assert after["guest_stopped"] and after["admission"] == "incomplete" and "routes" not in after
+
+
+@linux
 def test_the_user_learns_that_a_guest_still_runs_the_old_kernel(machine, monkeypatch):
     from dot_bridge import compute_top
 

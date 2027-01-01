@@ -535,14 +535,19 @@ def old_kernels(home):
     return old_kernel_text(sorted(names)) if names else None
 
 
+def fetch_before_stop(manager, worker, row):
+    """What a restart needs beside the image, while the guest still runs. A failure changes nothing."""
+    files, _ = read_kit()
+    _, seen = look_at_image(manager, worker, row, files)
+    if seen:
+        fetch_files(manager, worker, row, seen, own_inputs(files), runs=True)
+
+
 def start_current(manager, worker, row, action, *options, **environment):
     """The next start of a guest takes the files of this program, whoever asks for it: a command or the lease timer. A
     restart fetches first, so that a fetch that fails leaves the guest as it is."""
     if action == "restart":
-        files, _ = read_kit()
-        _, seen = look_at_image(manager, worker, row, files)
-        if seen:
-            fetch_files(manager, worker, row, seen, own_inputs(files), runs=True)
+        fetch_before_stop(manager, worker, row)
         control(manager, worker, row, "stop")
     prepare(manager, worker, row, row["compute"]["guest_options"]["net"])
     return control(manager, worker, row, "up", *options, staged=True, **environment)
@@ -637,6 +642,8 @@ def command(manager, args):
                     member.pop(key, None)
                 manager._store(worker, row)
 
+            if args.guest_action == "restart" and member.get("guest_kit") != KIT_DIGEST:
+                fetch_before_stop(manager, worker, row)  # Until here the guest and its record stay as they are.
             if args.guest_action in ("stop", "kill", "restart"):
                 mark_stopped()
             if args.guest_action == "up":
