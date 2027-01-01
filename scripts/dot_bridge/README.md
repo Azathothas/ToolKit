@@ -1935,7 +1935,7 @@ uv run --frozen --no-sync ruff check --no-cache src tests
 
 Run `pytest --collect-only -q` for the current test count.
 
-For `pytest tests/test_portal_relay.py -k release_relay`, download the podportal asset from the URL in each pin row, verify its `PINNED_SHA256` with `sha256sum`, and set `DOT_BRIDGE_TEST_PODPORTAL` to the file pinned in `cloud_worker/pins.tsv` and `DOT_BRIDGE_TEST_PODPORTAL_PREVIOUS` to the file pinned in `git show dot-bridge-v0.2.4:scripts/dot_bridge/cloud_worker/pins.tsv`.
+For `pytest tests/test_portal_relay.py -k release_relay`, set `DOT_BRIDGE_TEST_PODPORTAL` to the file pinned in the podportal row of `cloud_worker/pins.tsv` and `DOT_BRIDGE_TEST_PODPORTAL_OTHER` to the podportal asset of podcrates v0.101.0. Verify both with `sha256sum`, against `PINNED_SHA256` and the `SHA256SUMS` of that release.
 
 <!-- bridge-docs:begin commands -->
 ## Command reference

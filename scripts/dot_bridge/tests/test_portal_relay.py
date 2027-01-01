@@ -218,21 +218,23 @@ def test_podportal_gets_its_settings_and_nothing_of_the_platform(machine, router
 
 
 @LINUX
-@pytest.mark.parametrize("baked", [False, True], ids=["current", "previous-bake"])
+@pytest.mark.parametrize("baked", [False, True], ids=["current", "another-bake"])
 def test_release_relay_checks_the_live_owner(machine, monkeypatch, baked):
-    """Run with local copies of the current release and the previous bake's pinned binary."""
+    """Run with the release that the containers have and with v0.101.0, which another bake can have.
+
+    The pin stays with the one of dot-bridge 0.2.4: pins.tsv is a part of the setup, and the releases before refuse a
+    configuration with another setup."""
     from websockets.exceptions import InvalidStatus
     from websockets.sync.client import connect
 
-    variable = "DOT_BRIDGE_TEST_PODPORTAL_PREVIOUS" if baked else "DOT_BRIDGE_TEST_PODPORTAL"
+    variable = "DOT_BRIDGE_TEST_PODPORTAL_OTHER" if baked else "DOT_BRIDGE_TEST_PODPORTAL"
     if not (program := os.environ.get(variable)):
-        pins = (
-            "git show dot-bridge-v0.2.4:scripts/dot_bridge/cloud_worker/pins.tsv" if baked else "cloud_worker/pins.tsv"
+        source = (
+            "podportal of podcrates v0.101.0, verify it against the SHA256SUMS of that release"
+            if baked
+            else "podportal URL in the podportal row of cloud_worker/pins.tsv, verify its PINNED_SHA256"
         )
-        pytest.skip(
-            f"Download the podportal URL in the podportal row of {pins}, verify its PINNED_SHA256 "
-            f"with sha256sum, and set {variable} to the downloaded file's path"
-        )
+        pytest.skip(f"Download the {source} with sha256sum, and set {variable} to the downloaded file's path")
     monkeypatch.setenv("DOT_BRIDGE_TEST_PODPORTAL", program)
     m = machine()
     if baked:
