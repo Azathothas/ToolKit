@@ -132,12 +132,13 @@ def input_failure(argv, exc):
         out = result(Path.cwd(), state="refused", reason=exc.code)
         out.update(profile=None, next_argv=[launcher_command(), "compute", "--help"])
     out.update(
+        code=exc.code,
         error=redact_text(str(exc)),
         detail=redact_text(str(exc)),
         error_class=classify_failure(exc).value,
         **{
             key: exc.details[key]
-            for key in ("argument", "expected", "pre_admission", "rejected_value")
+            for key in ("argument", "expected", "pre_admission", "rejected_value", "next")
             if key in exc.details
         },
     )

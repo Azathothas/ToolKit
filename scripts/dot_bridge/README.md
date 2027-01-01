@@ -134,6 +134,16 @@ Every command accepts `--json`. Checkout launchers can use installed packages if
 
 Run `dot_bridge --help` for the command list. See [headless Local Work](#local-work) for Linux setup. See [replay](#replay) for pending provider requests. See the generated reference below for private controls and parser defaults.
 
+### Answers for programs
+
+With `--json`, a refused command prints one JSON object on stdout. Decide by its `code` and the exit code, never by the words in `error`.
+
+- A command line that the parser refuses exits with 2. It has `code`, `error`, `argument`, `expected` and `pre_admission: true`. `next.command` shows the help of that command. Nothing was started.
+- A value that a later check refuses exits with 1 and has the same `code` and `next`.
+- `--json` behind `--` belongs to the command that you run on the other machine.
+- `events --json` writes one event on each line. A refused argument is one line with `code` on stdout. An expired cursor or an unreadable journal leaves stdout empty and puts `code` on stderr.
+- `--help` prints text, also with `--json`.
+
 ---
 
 ## Routes

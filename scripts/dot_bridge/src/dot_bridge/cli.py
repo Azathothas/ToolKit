@@ -82,7 +82,7 @@ from .runtime_env import (
     resolve_iana_timezone,
 )
 from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager, cli_window, parse_context_window_arg
-from .status import add_profile_arguments, add_status_arguments, cli_failure, first_setup
+from .status import add_profile_arguments, add_status_arguments, cli_failure, first_setup, step_after, wants_json
 from .usage_report import (
     DEFAULT_SESSION_LIMIT,
     GROUP_BY_CHOICES,
@@ -243,6 +243,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
         def parse_known_args(self, args=None, namespace=None):
             self.issue = None
+            parser.named = self.prog  # The parser of a subcommand comes after the one above it.
             self._tokens = list(sys.argv[1:] if args is None else args)
             if self is parser:
                 parser.old_names = []
@@ -358,7 +359,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                     issue["argument"] = "handle, --ttl"
                     text = "Supply a lease and either --ttl DURATION or --to-most. No work was admitted."
             if json_errors:
-                raise ValidationError(text, details=dict(issue, pre_admission=True))
+                raise ValidationError(
+                    text, details=dict(issue, pre_admission=True, next={"command": f"{self.prog} --help"})
+                )
             super().error(text)
 
     class UseHelp(argparse._HelpAction):
@@ -3562,6 +3565,20 @@ def supervised_serve():
         _SUPERVISED.reset(token)
 
 
+def refuse_line(parser, argv, exc):
+    """The one answer to a command line with --json that the parser refused, for every command and entry point."""
+    if getattr(parser, "compute_request", False):
+        from .compute_lifecycle import input_failure
+
+        failure = input_failure(argv, exc)
+        if parser.fleet_request:
+            failure.update(schema="compute-fleet/1", machines=[], given_out=[])
+    else:
+        failure = cli_failure(exc, **exc.details)
+    _emit(failure, as_json=True)
+    return 2
+
+
 @client_context("dot_bridge")
 def main(argv: list[str] | None = None) -> int:
     # Direct argv[0] dispatch when invoked via a `dot_executor` / `dot-executor` symlink or shim.
@@ -3576,7 +3593,7 @@ def main(argv: list[str] | None = None) -> int:
     from .compute_replace_gate import NotOffered
 
     raw_args = sys.argv[1:] if argv is None else argv
-    parser = _build_parser(json_errors="--json" in raw_args)
+    parser = _build_parser(json_errors=wants_json(raw_args))
     try:
         args = parser.parse_args(raw_args)
         # The process that a supervised gateway starts gets the same words again.
@@ -3585,22 +3602,13 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"dot_bridge: {'. '.join(parser.old_names)}. The old name still works.\n")
             sys.stderr.flush()
     except NotOffered as exc:
-        if "--json" in raw_args:
+        if wants_json(raw_args):
             _emit(cli_failure(exc, **exc.details), as_json=True)
         else:
             sys.stderr.write(f"dot_bridge: {exc}\n")
         return 2
     except ValidationError as exc:
-        if getattr(parser, "compute_request", False):
-            from .compute_lifecycle import input_failure
-
-            failure = input_failure(raw_args, exc)
-            if parser.fleet_request:
-                failure.update(schema="compute-fleet/1", machines=[], given_out=[])
-            _emit(failure, as_json=True)
-            return 2
-        _emit(cli_failure(exc, **exc.details), as_json=True)
-        return 2
+        return refuse_line(parser, raw_args, exc)
 
     if args.command == "dot":
         args.command = f"dot {args.dot_action}"
@@ -5675,6 +5683,8 @@ def main(argv: list[str] | None = None) -> int:
             from .compute_lifecycle import input_failure
 
             failure = input_failure(raw_args, exc)
+            if step := step_after(exc, parser.named):
+                failure.setdefault("next", step)
             if args.compute_action == "ssh-config" and exc.details.get("argument") == "--route":
                 failure.update(error_class="local_precondition", next_argv=exc.details["next_argv"])
             if isinstance(exc, ValidationError) and exc.details.get("argument") == "--setup":
@@ -5706,6 +5716,8 @@ def main(argv: list[str] | None = None) -> int:
             payload.update(limit_times(dot_limits.retry_fields(exc), dot_limits.time.time()))
         if fault:
             payload.update(ok=False, **fault)
+        elif step := step_after(exc, parser.named):
+            payload["next"] = step
         if exc.details.get("pre_admission"):
             payload.update(
                 {
