@@ -12,7 +12,7 @@ const MiB = 1 << 20;
 
 test("healthz shows the build marker", async () => {
   const r = await worker.fetch({ url: "https://h/healthz", headers: { get: () => null } }, env());
-  assert.equal(r.body, "dbr-rendezvous 0.10.1 build 4\n");
+  assert.equal(r.body, "dbr-rendezvous 0.10.1 build 5\n");
 });
 
 test("fresh pairing: signed 48-hex sid, the lease window, the park deadline", async () => {
@@ -401,7 +401,7 @@ test("park deadline: 4002 to the survivor; status counters", async () => {
   const st = await L.status({ admin: true });
   assert.equal(st.park_expiries, 1);
   assert.equal(st.parks, 1);
-  assert.equal(st.build, "0.10.1 build 4");
+  assert.equal(st.build, "0.10.1 build 5");
 });
 
 test("revoke closes protocol-3 legs with 1001 and a 'lease' reason (final for endpoints)", async () => {

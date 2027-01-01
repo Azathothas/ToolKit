@@ -73,7 +73,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 const VERSION = "dbr-rendezvous 0.10.1";
-const BUILD = "0.10.1 build 4"; // shown by /healthz and status, so a deploy can be confirmed
+const BUILD = "0.10.1 build 5"; // shown by /healthz and status, so a deploy can be confirmed
 // Build 4 (SPEC-0.10.1-b4): pairing liveness. A container leg that sends "X-DBR-Caps: ready" (ws-dial build 4) must
 // prove it is alive after "go": its "ready" (sent once its target is dialed), or any other frame. Until then the PC's
 // bytes are held here (at most W: the PC never has more unacked); then they are flushed in order. Without proof

@@ -208,7 +208,7 @@ The PC supplies credentials in headers and rejects HTTP redirects for management
 
 | Operation | Request | Reply |
 | --- | --- | --- |
-| Identify build | `GET /healthz` | Plain text `dbr-rendezvous 0.10.1 build 4\n`. `Worker:75`, `Worker:334` |
+| Identify build | `GET /healthz` | Plain text `dbr-rendezvous 0.10.1 build 5\n`. `Worker:75`, `Worker:334` |
 | Mint | `POST /v1/lease`, `Authorization: Bearer <mint key>`, JSON body, for example `{"ttl_s":3600,"max_legs":2,"max_clients":2}` | HTTP 200 and the object below. Empty body takes defaults. Invalid JSON or hint returns 400, excessive length 413, collision 409, temporary service failure 503. `Worker:245`, `Worker:251`, `Worker:297` |
 | Inspect | `GET /v1/lease/<lease>`, client token or mint authorization | HTTP 200 JSON includes `expires_at,container_legs,idle_legs,pairs,waiting`, version, build, limits and counters. Example fields `{"pairs":1,"waiting":0}`. See `Worker:563` for the full field list. |
 | Revoke | `DELETE /v1/lease/<lease>`, same authorization | HTTP 200 `{"revoked":true}`. With a valid handle, admin can see a missing record as 404. Client authorization can instead receive 403. Expired or unauthentic handles get 403. An unmatched path gets 404. `Worker:343`, `Worker:352`, `Worker:671` |
