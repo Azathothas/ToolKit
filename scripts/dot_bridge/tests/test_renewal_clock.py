@@ -4,6 +4,7 @@
 import threading
 import time
 from collections import Counter
+from concurrent import futures
 from contextlib import nullcontext
 from copy import deepcopy
 from types import SimpleNamespace
@@ -19,12 +20,21 @@ ROW = {"environment_id": "env-id"}
 
 
 @pytest.mark.parametrize("answer", ["dated", "dated refusal", "no answer"])
-def test_threads_share_the_request_for_the_time(answer):
+def test_threads_share_the_request_for_the_time(monkeypatch, answer):
     asked, ready = [], threading.Barrier(20)
+    others, all_wait = threading.Semaphore(18), threading.Event()
+
+    class Shared(futures.Future):
+        def exception(self, timeout=None):
+            if not others.acquire(blocking=False):
+                all_wait.set()
+            return super().exception(timeout)
+
+    monkeypatch.setattr(futures, "Future", Shared)
 
     def status(env):
         asked.append(env)
-        time.sleep(0.5)  # All the others need the time meanwhile.
+        assert all_wait.wait(20)  # All the 19 others need the time meanwhile.
         if answer == "no answer":
             raise TimeoutError("offline")
         runtime_env.note_clock_offset(0, "date_header")

@@ -154,18 +154,19 @@ def test_the_journal_of_a_killed_renewal_is_waited_for(service, monkeypatch):
 
 
 OTHER_PROCESS = """
-import sys, time
+import sys
 from pathlib import Path
 from dot_bridge.compute_record import LeaseFileLock
 with LeaseFileLock(sys.argv[1], timeout=5, mode=0o600):
     print("held", flush=True)
     sys.stdin.readline()
-    time.sleep(1)
     Path(sys.argv[2]).touch()
 """
 
 
-def test_the_end_waits_for_the_renewal_of_another_process(service, tmp_path):
+def test_the_end_waits_for_the_renewal_of_another_process(service, tmp_path, monkeypatch):
+    from dot_bridge import compute_revive
+
     s, mark = service, tmp_path / "answered"
     path = s.m.path.parent / f"{HANDLE}.renewal.lock"
     with subprocess.Popen(
@@ -175,9 +176,16 @@ def test_the_end_waits_for_the_renewal_of_another_process(service, tmp_path):
         text=True,
     ) as other:
         assert other.stdout.readline().strip() == "held"
-        other.stdin.write("go\n")
-        other.stdin.flush()
-        seen = []
+        seen, waits = [], []
+
+        def waiting(text):
+            """The other process gets its answer only when the end waits for it."""
+            if not waits:
+                other.stdin.write("go\n")
+                other.stdin.flush()
+            waits.append(text)
+
+        monkeypatch.setattr(compute_revive, "step", waiting)
         real = s.lease.service._call.side_effect
 
         def call(name, request):
@@ -187,14 +195,15 @@ def test_the_end_waits_for_the_renewal_of_another_process(service, tmp_path):
 
         s.lease.service._call.side_effect = call
         assert s.down(skip_copy=True)[1] == 0
-    assert seen == [True]
+    assert seen == [True] and waits
 
 
-def test_an_end_without_a_renewal_costs_no_time_and_no_read(service):
-    s = service
-    begun = time.monotonic()
-    assert s.down(skip_copy=True)[1] == 0
-    assert time.monotonic() - begun < 4
+def test_an_end_without_a_renewal_costs_no_time_and_no_read(service, monkeypatch):
+    from dot_bridge import compute_revive
+
+    s, waits = service, []
+    monkeypatch.setattr(compute_revive, "step", waits.append)  # Said before each pause.
+    assert s.down(skip_copy=True)[1] == 0 and not waits
     asked = [call.args[0].rsplit("/", 1)[1] for call in s.m.asb.unary.call_args_list]
     assert "ReadEnvironmentSpec" not in asked and s.log == ["discard"]
 
@@ -326,7 +335,11 @@ def test_a_renewal_that_outlives_its_lease_asks_for_another_look(service, monkey
     """Its PC slept in the middle of the request, and all looks are over."""
     from dot_bridge import compute_revive
 
-    monkeypatch.setattr(compute_revive, "SENT_S", 0)
+    passed = [time.monotonic()]
+    clock = SimpleNamespace(
+        time=time.time, monotonic=lambda: passed[0], sleep=lambda s: passed.__setitem__(0, passed[0] + s)
+    )
+    monkeypatch.setattr(compute_revive, "time", clock)
     s = service
     sent = renewal(s)
     s.down(skip_copy=True)
