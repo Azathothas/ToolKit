@@ -409,6 +409,7 @@ test_compute_notify.py	109	test_timer_renews_again_while_receiver_runs	PASS_S	0.
 test_compute_notify.py	110	test_timer_renews_again_while_receiver_runs	CALM_GAP_S	0.0
 test_compute_notify.py	168	test_timed_out_receiver_cleans_up_child	embedded time.sleep	60.0
 test_compute_notify.py	168	test_timed_out_receiver_cleans_up_child	embedded time.sleep	60.0
+test_compute_notify.py	277	test_on_fault_tells_of_a_lost_a_short_and_an_unfit_lease	dict(ttl_seconds)	1.0
 test_compute_platform.py	357	Way.__init__	seconds	0.0
 test_compute_platform.py	358	Way.__init__	self.seconds	0.0
 test_compute_platform.py	364	Way.__call__	time.sleep	self.seconds

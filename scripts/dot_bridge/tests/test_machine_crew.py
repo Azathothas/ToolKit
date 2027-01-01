@@ -446,8 +446,13 @@ def test_run_without_a_machine_takes_the_idle_one(farm):
     assert first["placement"]["used"] == 0 and "load" in first["placement"]["why"]
     fourth = crew("m1", "run", "d", crew.order("m1", hold), "--light", *who)
     assert fourth["machine"] == third["machine"] and fourth["placement"]["used"] == 1
-    fifth = crew("m1", "run", "e", crew.order("m1", hold), *who)
-    assert fifth["placement"]["full"] and "one more" in fifth["placement"]["why"]
+    # One heavy worker for each four processors. All three names are this computer, which can have more than seven.
+    last = crew("m1", "run", "e", crew.order("m1", hold), *who)
+    for number in range(3 * (os.cpu_count() or 1) // 4):
+        if last["placement"]["full"]:
+            break
+        last = crew("m1", "run", f"more{number}", crew.order("m1", hold), *who)
+    assert last["placement"]["full"] and "one more" in last["placement"]["why"]
 
 
 def test_two_leads_at_once_do_not_choose_the_same_idle_machine(farm):
@@ -668,6 +673,30 @@ def test_the_line_of_a_handover_never_works_in_one_folder_together(crew):
     crew("m1", "send", "m2", "part", crew.order("m1", farm.count("old")), "--handover")
     given = [p.read_text() for p in crew.home("m2").rglob("0001-*/input.md") if "since then" in p.read_text()]
     assert given and "part-2 has worked in this folder since then" in given[0]
+
+
+def test_a_repeated_start_still_names_who_works_in_the_folder(crew, monkeypatch):
+    """The first answer was lost on the way. The repetition found the turn there and said nothing of the others."""
+    from dot_bridge import machines
+    from dot_bridge.errors import BridgeError
+
+    farm, call, starts = crew.farm, machines.call, []
+    work, hold = str(farm.folder / "project"), f"UNTIL {farm.folder / 'go'}"
+    crew("m1", "run", "m2", "guest", crew.order("m1", hold), "--dir", work, *model_of(crew))
+
+    def cut(home, name, op, *args, **options):
+        reply = call(home, name, op, *args, **options)
+        if op == "start":
+            starts.append(reply)
+            if len(starts) == 1:
+                raise BridgeError("The connection was cut.", code="machine_unreachable")
+        return reply
+
+    monkeypatch.setattr(machines, "call", cut)
+    row = farm.spawn("own", "m2", hold, workdir=work)
+    assert len(starts) == 2 and starts[1]["replayed"]
+    assert "guest" in row["warning"]
+    (farm.folder / "go").touch()
 
 
 def test_a_lead_reads_the_ends_of_the_workers_that_it_took_over(crew):
