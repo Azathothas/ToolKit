@@ -1619,7 +1619,6 @@ test_posix_install.py	150	test_killed_generation_waits_for_the_inherited_uv_leas
 test_power_cut.py	91	test_power_cut	time.sleep	int(delay)
 test_power_cut.py	123	test_resolve_renews_evidence_wait_without_repeating	MAX_UNCERTAIN_S	0.0
 test_power_cut.py	148	test_pooled_history_without_worker	MAX_UNCERTAIN_S	0.0
-test_power_cut.py	172	test_a_slow_list_of_turns_keeps_no_conversation_closed	one.patience	1.5
 test_power_cut.py	189	test_a_slow_list_of_turns_keeps_no_conversation_closed.slow	end - time.monotonic()	2.5
 test_power_cut.py	219	test_unlisted_acknowledged_turn_without_worker	MAX_UNCERTAIN_S	0.0
 test_process_watch.py	16	<module>	embedded time.sleep	600.0
