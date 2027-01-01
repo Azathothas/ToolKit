@@ -119,3 +119,19 @@ def test_an_end_that_stayed_below_the_most_is_a_failed_renewal(running, monkeypa
     grant = 10_000 + 12_000
     manager = arrange(running, monkeypatch, 12_000, renewal=answered_unchanged(9_990, grant))
     expect_no_promise(manager, monkeypatch, "the last renewal failed")
+
+
+def test_keep_says_that_no_timer_lives(running, monkeypatch):  # noqa: F811
+    manager = arrange(running, monkeypatch, 21_600, living=False)
+    report, code = life.keep(manager, HANDLE)
+    assert not code and "least_left_seconds" not in report
+    assert "no lease timer runs" in report["before_pause"], report["before_pause"]
+
+
+def test_keep_waits_for_the_timer_that_it_has_just_started(running, monkeypatch):  # noqa: F811
+    manager = arrange(running, monkeypatch, 21_600)
+    looks = iter([False, False])
+    monkeypatch.setattr(timer, "ensure", lambda home: "started")
+    monkeypatch.setattr(timer, "alive", lambda home: next(looks, True))
+    report, code = life.keep(manager, HANDLE)
+    assert not code and report["least_left_seconds"] == life.KEEP_LEAD_S, report["before_pause"]

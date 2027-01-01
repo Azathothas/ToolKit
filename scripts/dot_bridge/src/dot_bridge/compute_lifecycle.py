@@ -1144,6 +1144,19 @@ def quiet(manager, lease, until):
         return _refused(out, exc), 1
 
 
+TIMER_START_S = 5
+
+
+def timer_lives(home, ensured):
+    """Whether the lease timer runs. One that `ensure` has just started takes its lock a moment later."""
+    from .compute_maintenance import alive
+
+    end = time.monotonic() + (TIMER_START_S if ensured == "started" else 0)
+    while not (found := alive(home)) and time.monotonic() < end:
+        time.sleep(0.1)
+    return found
+
+
 def keep(manager, lease, *, duration=None, until=None, off=False, request=None, renew_below=None):
     """`compute keep`: the timer renews the service grant until the given time, or until --off."""
     from .compute_draft import state
@@ -1181,7 +1194,7 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None, 
             member["keep"] = request
             manager._store(worker, row)
         timer = ensure(manager.home)
-        out = projection(manager.home, worker, row, living=lambda: True)  # `ensure` has just seen to it.
+        out = projection(manager.home, worker, row, living=lambda: timer_lives(manager.home, timer))
         out.update(reason="keep_off" if off else "lease_kept", timer_process=timer)
         out.update(pause_summary([out], out.get("name") or worker))
         if off:
