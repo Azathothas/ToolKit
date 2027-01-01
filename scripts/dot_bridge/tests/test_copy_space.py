@@ -95,7 +95,7 @@ def test_external_destination_alias_keeps_its_permissions(tmp_path):
 
 
 @pytest.mark.parametrize("size", [4, 2 * files.PIECE])
-def test_changed_match_is_replaced_with_verified_source(tmp_path, monkeypatch, size):
+def test_changed_match_keeps_the_concurrent_edit(tmp_path, monkeypatch, size):
     src, dst = tmp_path / "from", tmp_path / "to"
     src.mkdir()
     dst.mkdir()
@@ -116,8 +116,9 @@ def test_changed_match_is_replaced_with_verified_source(tmp_path, monkeypatch, s
         return install(parent, name, *args)
 
     monkeypatch.setattr(files, "install_matching_metadata", change)
-    transfer(src, dst)
-    assert edits and target.read_bytes() == data
+    with pytest.raises(OSError, match="Destination changed"):
+        transfer(src, dst)
+    assert edits and target.read_bytes() == b"!" * size
 
 
 def test_existing_source_link_group_is_updated_together(tmp_path):

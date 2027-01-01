@@ -911,7 +911,9 @@ def update_matching_inode(parent, leaf, before, token, detail, link_count):
             fd = copy_windows.open_fd(parent.at(leaf), os.O_RDONLY, metadata=True)
         else:
             fd = parent.open(leaf, os.O_RDONLY)
-    except (FileNotFoundError, PermissionError):
+    except FileNotFoundError as exc:
+        raise OSError("Destination changed during copy. Check the destination and repeat the copy.") from exc
+    except PermissionError:
         return None
     try:
         info = os.fstat(fd)
@@ -920,12 +922,10 @@ def update_matching_inode(parent, leaf, before, token, detail, link_count):
             named is None
             or stamp(named) != stamp(before)
             or stamp(info) != stamp(before)
-            or info.st_nlink != link_count
-            or token is None
-            or change_token(fd, info) != token
+            or (token is not None and change_token(fd, info) != token)
         ):
-            return None
-        if not metadata_allowed(fd, info):
+            raise OSError("Destination changed during copy. Check the destination and repeat the copy.")
+        if info.st_nlink != link_count or token is None or not metadata_allowed(fd, info):
             return None
         mode = detail.get("mode", 0o600) & 0o777
         times = detail.get("times")
@@ -949,7 +949,7 @@ def update_matching_inode(parent, leaf, before, token, detail, link_count):
         after = os.fstat(fd)
         named = parent.existing(leaf)
         if named is None or stamp(named) != stamp(after):
-            return None
+            raise OSError("Destination changed during copy. Check the destination and repeat the copy.")
         return after
     except PermissionError:
         return None
