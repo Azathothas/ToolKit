@@ -97,7 +97,7 @@ jobs={k:v[1:] for k,v in ended+running[-20:]}
 """
 OBSERVE_RESULT = """print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*disk.f_frsize,disk_used_bytes=taken,
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
-    process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
+    process_limit=min(limits,default=0),kernel=os.uname().release,kernel_build=os.uname().version,portal=portal,load=os.getloadavg()[:2],
     memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
     boot=boot,grows=grows,jobs=jobs,jobs_running=len(running),cpu_model=chip, probes=globals().get("previous_probes", []), probe_ids=globals().get("previous_probe_ids"),
     download=globals().get("previous_download"))))
@@ -251,6 +251,7 @@ def look(manager, row, *, read_only=False):
     return {
         **facts,
         "kernel": printable(str(seen["kernel"])[:80]),
+        "kernel_build": printable(str(seen.get("kernel_build") or "")[:80]),
         "boot": printable(str(seen.get("boot") or "")[:36]),
         "grows": seen.get("grows") is True,
         "portal": seen["portal"] is True,

@@ -73,6 +73,7 @@ KEYS = [
     "shares",
     "group",
     "kernel_old",
+    "kernel_started_old",
     "tls",
     "warnings",
 ]

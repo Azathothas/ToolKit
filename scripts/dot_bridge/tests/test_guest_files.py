@@ -297,14 +297,14 @@ def test_a_restart_that_fails_leaves_the_record_as_the_guest_is(machine, monkeyp
 
 
 @linux
-def test_the_user_learns_that_a_guest_still_runs_the_old_kernel(machine, monkeypatch):
+def test_the_user_learns_that_a_guest_started_with_the_old_kernel(machine, monkeypatch):
     from dot_bridge import compute_top
 
     f = machine
     old_release_runs(f)
     line = updater.old_kernels_line(f.m.home)
-    assert line.startswith("1 guest runs a kernel that can show old memory in a mapped file. ")
-    assert "compute guest restart dev ends its programs" in line
+    assert line.startswith("1 guest started with a kernel that can show old memory in a mapped file. ")
+    assert "has not looked at the running one" in line and "compute guest restart dev ends its programs" in line
     monkeypatch.setattr(compute_top, "homes", lambda home: {home: "current"})
     with guest_runs(f):
         for action in ("ident", "up"):  # A look of the timer, and `compute guest up` of a guest that runs.
@@ -312,19 +312,70 @@ def test_the_user_learns_that_a_guest_still_runs_the_old_kernel(machine, monkeyp
         assert f.m.record(HANDLE)["compute"]["guest_kernel"] == OLD_KERNEL
         assert updater.old_kernels_line(f.m.home) == line
         answer = compute_top.look(f.m.home)
-        assert answer["machines"][0]["kernel_old"] and compute_top.table(answer).splitlines()[-1] == line
+        row = answer["machines"][0]
+        assert row["kernel_old"] is None and row["kernel_started_old"] is True
+        assert compute_top.table(answer).splitlines()[-1] == line
     guest.control(f.m, HANDLE, f.row, "restart")
     assert f.m.record(HANDLE)["compute"]["guest_kernel"] == sha(KERNEL)
     assert updater.old_kernels_line(f.m.home) is None
     assert "old memory" not in compute_top.table(compute_top.look(f.m.home))
 
 
+OLD_RUNS, NEW_RUNS = "#1.7a5171f6 SMP Sun Dec 20 20:38:16 UTC 2026", "#1.9e46e857 SMP Sun Dec 20 20:38:16 UTC 2026"
+
+
+@pytest.mark.parametrize(
+    "file, runs, seen, restart, expected",
+    [
+        (OLD_KERNEL, OLD_RUNS, 20, {"restarted": {"at": 10}}, "runs"),
+        (OLD_KERNEL, NEW_RUNS, 20, {"restarted": {"at": 10}}, None),
+        (None, NEW_RUNS, 20, {}, None),
+        (None, OLD_RUNS, 20, {}, "runs"),
+        ("new", OLD_RUNS, 20, {}, "runs"),
+        ("new", OLD_RUNS, 20, {"restart": {"at": 30}}, None),
+        (OLD_KERNEL, NEW_RUNS, 20, {"restarted": {"at": 30}}, "started with"),
+        (OLD_KERNEL, "", 20, {}, "started with"),
+        (OLD_KERNEL, "#45-Ubuntu SMP", 20, {}, None),
+    ],
+    ids=[
+        "reboot inside the guest keeps the file",
+        "file replaced by hand, then a reboot inside",
+        "the same without a note of the start",
+        "file replaced by hand, no reboot yet",
+        "new file, no restart yet",
+        "compute guest restart after the last look",
+        "restarted after the last look",
+        "looked at by the timer of 0.2.4",
+        "another kernel",
+    ],
+)
+def test_the_running_kernel_counts_and_not_the_file(file, runs, seen, restart, expected):
+    member = {
+        "guest_options": {},
+        "uml_identity": {"name": "g"},
+        "machine": {"at": seen, "kernel": "7.4.0-podos", "kernel_build": runs},
+        **restart,
+    }
+    if file:
+        member["guest_kernel"] = sha(KERNEL) if file == "new" else file
+    lines = guest.old_kernel_lines([("dev", guest.old_kernel({"state": "running", "compute": member}))])
+    assert [line.split(" a kernel")[0].removeprefix("1 guest ") for line in lines] == ([expected] if expected else [])
+
+
+def test_the_look_of_the_timer_reads_the_running_kernel():
+    from dot_bridge import compute_machine
+
+    assert "kernel_build=os.uname().version" in compute_machine.OBSERVE
+    assert set(guest.OLD_BUILDS) == {"b10c63f1", "646fc802", "7a5171f6"} and len(guest.OLD_KERNELS) == 3
+
+
 def test_several_guests_share_one_line():
-    text = guest.old_kernel_text(["a", "b"])
+    (text,) = guest.old_kernel_lines([("b", (True, True)), ("a", (True, False)), ("c", (False, True))])
     assert text.startswith("2 guests run a kernel") and text.endswith("NAME: a, b.") and "\n" not in text
+    assert len(guest.old_kernel_lines([("a", (True, True)), ("b", (None, True)), ("c", (None, False))])) == 2
     for member in ({"guest_engine": "smp"}, {"guest_kernel": "f" * 64}, {"guest_stopped": True}):
         row = {"state": "running", "compute": {"guest_options": {}, "uml_identity": {"name": "g"}, **member}}
-        assert not guest.runs_old_kernel(row)
+        assert not guest.old_kernel_lines([("a", guest.old_kernel(row))])
 
 
 @linux

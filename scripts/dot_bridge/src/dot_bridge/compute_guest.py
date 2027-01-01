@@ -576,8 +576,15 @@ OLD_KERNELS = frozenset(
 )
 
 
-def runs_old_kernel(row):
-    """Whether the guest of this lease runs a kernel of OLD_KERNELS, from the records of this PC."""
+# The same three in the `uname -v` of a guest. Its `uname -r` is the same for every kernel of this line.
+OLD_BUILDS = frozenset({"b10c63f1", "646fc802", "7a5171f6"})
+
+
+def old_kernel(row):
+    """(whether the running kernel is an old one, whether the last start had one). None: nobody looked since that start.
+
+    Only a look inside the guest knows the running kernel. A reboot inside keeps the file, and a file that somebody
+    replaced runs from the next start on."""
     member = row.get("compute")
     if (
         row.get("state") != "running"
@@ -587,32 +594,52 @@ def runs_old_kernel(row):
         or member.get("guest_stopped")
         or member.get("replaced")
     ):
-        return False
+        return False, False
     if (kernel := member.get("guest_kernel")) is not None:
-        return kernel in OLD_KERNELS
-    # Versions before this one did not note the kernel, and the usual engine had one of these.
-    return member.get("guest_engine") in (None, "inproc")
+        started = kernel in OLD_KERNELS
+    else:  # Versions before this one did not note the kernel, and the usual engine had one of these.
+        started = member.get("guest_engine") in (None, "inproc")
+    seen = member.get("machine") or {}
+    since = max((member.get(name) or {}).get("at", 0) for name in ("restart", "restarted"))
+    if not seen.get("kernel_build") or seen.get("at", 0) <= since:
+        return None, started
+    mark = re.match(r"#\d+\.([0-9a-f]{8})\b", seen["kernel_build"])
+    return bool(mark) and mark[1] in OLD_BUILDS, started
 
 
-def old_kernel_text(names):
-    """One calm line for `compute top`, `doctor` and the end of an update."""
-    count = f"{len(names)} guests run" if len(names) > 1 else "1 guest runs"
-    which = names[0] if len(names) == 1 else "NAME"
-    more = "" if len(names) == 1 else f" NAME: {', '.join(names[:8])}{' and more' if len(names) > 8 else ''}."
-    return (
-        f"{count} a kernel that can show old memory in a mapped file. dot_bridge compute guest restart {which} ends "
-        f"{'its' if len(names) == 1 else 'the'} programs in the guest and starts the new one.{more}"
-    )
+def old_kernel_lines(found):
+    """For pairs of a name and its old_kernel(): calm lines for `compute top`, `doctor` and the end of an update."""
+    found, lines = list(found), []
+    for names, verb, more in (
+        (sorted(name for name, (runs, _) in found if runs), "run", ""),
+        (
+            sorted(name for name, (runs, started) in found if runs is None and started),
+            "started with",
+            " The lease timer has not looked at the running one since. If this line stays:",
+        ),
+    ):
+        if not names:
+            continue
+        one = len(names) == 1
+        which = names[0] if one else "NAME"
+        list_ = "" if one else f" NAME: {', '.join(names[:8])}{' and more' if len(names) > 8 else ''}."
+        lines.append(
+            f"{'1 guest' if one else f'{len(names)} guests'} {'runs' if one and verb == 'run' else verb} a kernel that "
+            f"can show old memory in a mapped file.{more} dot_bridge compute guest restart {which} ends "
+            f"{'its' if one else 'the'} programs in the guest and starts the new one.{list_}"
+        )
+    return lines
 
 
 def old_kernels(home):
-    """That line for the leases of one profile, or None."""
+    """Those lines for the leases of one profile, as one text, or None."""
     from .compute_session import alias_of
     from .env_access import Environments
 
     rows = Environments(home, None, None).records(errors={})
-    names = [alias_of(row["compute"]) or handle for handle, row in rows.items() if runs_old_kernel(row)]
-    return old_kernel_text(sorted(names)) if names else None
+    found = [(handle, row, old_kernel(row)) for handle, row in rows.items()]
+    found = [(alias_of(row["compute"]) or handle, seen) for handle, row, seen in found if seen != (False, False)]
+    return " ".join(old_kernel_lines(found)) or None
 
 
 def fetch_before_stop(manager, worker, row):

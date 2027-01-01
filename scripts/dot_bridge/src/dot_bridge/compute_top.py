@@ -94,8 +94,9 @@ def workers_on(home):
 
 def machine(home, profile, handle, row, now, workers=None, setting=None, living=None):
     """One machine for the answer. Every key is always there, and null is a value that nobody knows."""
-    from .compute_guest import runs_old_kernel
+    from .compute_guest import old_kernel
 
+    kernel_old, kernel_started_old = old_kernel(row)
     lease = projection(home, handle, row, setting=setting, living=living)
     seen = lease["machine"] or {}
     name = lease["name"] or handle
@@ -163,7 +164,8 @@ def machine(home, profile, handle, row, now, workers=None, setting=None, living=
         "given_out": not row["compute"].get("fleet"),
         "shares": lease["shares"] or [],
         "group": lease["group"],
-        "kernel_old": runs_old_kernel(row),
+        "kernel_old": kernel_old,
+        "kernel_started_old": kernel_started_old,
         "tls": lease.get("tls") or compute_tls.report({}),
         "warnings": found,
     }
@@ -281,10 +283,11 @@ def table(answer):
         if isinstance(who := row.get("assigned_to"), str) and who.isprintable() and len(who) <= 80:
             told.append(f"Assigned to {who}.")
         lines += [f"{row['name'] or row['handle']}: {text}" for text in told]
-    if names := [row["name"] or row["handle"] for row in machines if row.get("kernel_old")]:
-        from .compute_guest import old_kernel_text
+    from .compute_guest import old_kernel_lines
 
-        lines.append(old_kernel_text(sorted(names)))
+    lines += old_kernel_lines(
+        (m["name"] or m["handle"], (m.get("kernel_old", False), m.get("kernel_started_old"))) for m in machines
+    )
     if pause := answer.get("before_pause"):
         lines.append(pause)
     lines += answer.get("setting_warnings", [])
