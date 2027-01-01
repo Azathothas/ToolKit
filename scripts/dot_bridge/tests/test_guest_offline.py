@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: 0BSD
+"""A running guest without fallback outlives its network: nothing ends or restarts it."""
+
+import base64
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from dot_bridge import compute_guest as guest
+from dot_bridge import compute_tls
+from dot_bridge.errors import BridgeError
+from dot_bridge.event_sources import lease_changes
+from dot_bridge.guest_kit import guest_up, verify
+
+posix = pytest.mark.skipif(os.name == "nt", reason="needs Unix sockets")
+HANDLE = "env-" + "a" * 32
+NAMES = ("host_key", "machine_id", "name")
+
+
+class Machine:
+    """The real lifecycle and supervisor over a program that stands for the guest. Its namespace ends with the
+    supervisor, as a PID namespace does."""
+
+    def __init__(self, root, monkeypatch):
+        self.root, self.way, self.reach, self.program, self.boots = root, True, True, None, 0
+        kit = Path(guest_up.__file__).parent
+
+        class Kit:
+            def __truediv__(self, name):
+                return kit / name
+
+            def __ne__(self, other):
+                return False  # The supervisor asks whether it runs from /kit.
+
+        class Os:
+            def getpid(self):
+                return 1
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+        for sub in ("in", "vm/run"):
+            (root / sub).mkdir(mode=0o700, parents=True)
+        key = "ssh-ed25519 " + base64.b64encode(b"k" * 51).decode()
+        for name in ("in/authorized_keys", "vm/key.pub"):
+            (root / name).write_text(key)
+        (root / "in/proxy-ca.pem").write_bytes(b"ca")
+        (root / "vm/run/passt.pid").write_text(str(os.getpid()))
+        config = dict(net="podnet", via="warp", fallback=False, size=None, ram_percent=80, ca_sha256="a" * 64)
+        (root / "settings.json").write_text(json.dumps(config))
+        (root / "allocation.json").write_text(json.dumps({"name": "g"}))
+        monkeypatch.chdir(root)
+        for name, value in dict(
+            LEASE=root,
+            VM=root / "vm",
+            INBOX=root / "in",
+            HERE=Kit(),
+            os=Os(),
+            spawn=self.spawn,
+            call=self.call,
+            reap_namespaces=lambda *a: self.end(),
+            boot=self.boot,
+            identity=self.identity,
+            guest_engine=lambda: "inproc",
+            check_capacity=lambda: None,
+            ssh=self.ssh,
+        ).items():
+            monkeypatch.setattr(guest_up, name, value)
+        monkeypatch.setattr(verify, "verify_kit", lambda *a, **kw: None)
+
+    def end(self):
+        if self.program:
+            self.program.kill()
+            self.program.wait()
+
+    def boot(self, network, config):
+        self.boots += 1
+        self.program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        return guest_up.check_guest(network, config)
+
+    def identity(self):
+        if not self.reach:
+            raise subprocess.CalledProcessError(255, ["ssh"], stderr="connection refused")
+        return {"host_key": "ssh-ed25519 x", "machine_id": "b" * 32, "name": "g"}
+
+    def ssh(self, command, *args, **kwargs):
+        if "pypi.org" in command and not self.way:
+            raise subprocess.CalledProcessError(1, ["ssh"], stderr=b"no route")
+
+    def spawn(self, root):
+        (root / guest_up.CONTROL).unlink(missing_ok=True)
+
+        def run():
+            guest_up.supervisor()
+            self.end()
+
+        threading.Thread(target=run, daemon=True).start()
+        until = time.monotonic() + 10
+        while not (root / guest_up.CONTROL).exists():
+            assert time.monotonic() < until
+            time.sleep(0.01)
+
+    def call(self, root, action):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(30)
+            client.connect(str(root / guest_up.CONTROL))
+            client.sendall(action.encode() + b"\n")
+            with client.makefile("rb") as response:
+                result = json.loads(response.readline(4096))
+        guest_up.raise_for(result)
+        return result
+
+    def visit(self, action="up"):
+        options = dict.fromkeys(("net", "size", "ram_percent", "ca_sha256", "via", "fallback"))
+        return guest_up.lifecycle(self.root, SimpleNamespace(action=action, **options))
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    root = Path(tempfile.mkdtemp(prefix="g", dir="/tmp")).resolve()  # A socket path has at most 107 bytes.
+    found = Machine(root, monkeypatch)
+    try:
+        yield found
+    finally:
+        if (root / guest_up.CONTROL).exists():
+            try:
+                found.call(root, "kill")
+            except OSError:
+                pass
+        found.end()
+        shutil.rmtree(root)
+
+
+@posix
+def test_a_way_that_fails_for_three_visits_ends_nothing(machine):
+    member = {"guest_options": {"net": "podnet", "via": "warp", "fallback": False}}
+    events, old = [], {}
+
+    def note(data):
+        nonlocal old
+        guest.record_network(member, data)
+        events.extend(kind for kind, _, _ in lease_changes(HANDLE, old, member, 1))
+        old = dict(member)
+
+    note(machine.visit())
+    program = machine.program
+    machine.way = False
+    for _ in range(3):
+        note(machine.visit())
+        assert program.poll() is None and machine.boots == 1
+    assert compute_tls.report(member)["way"] == "offline"
+    text = compute_tls.warning(member, "dev")
+    assert "keeps running" in text and "restart" not in text
+    note(machine.visit("status"))  # A look does not say that the network is back.
+    assert compute_tls.report(member)["way"] == "offline" and member["guest_net"] != "offline"
+    machine.way = True
+    note(machine.visit())
+    assert program.poll() is None and machine.boots == 1 and machine.program is program
+    assert events == ["machine.route_fallback", "machine.route_restored"]
+
+
+@posix
+def test_a_guest_that_the_router_no_longer_reaches_is_not_ended(machine):
+    machine.visit()
+    machine.reach = machine.way = False
+    for action in ("up", "up", "up"):
+        with pytest.raises(guest_up.NetworkOffline):
+            machine.visit(action)
+        assert machine.program.poll() is None and machine.boots == 1
+
+
+def test_an_offline_guest_that_runs_keeps_the_proof_of_its_lease(monkeypatch):
+    monkeypatch.setattr(guest, "local", lambda *a: None)
+    monkeypatch.setattr(guest, "execute", lambda *a, **kw: '{"error": "guest_network_offline", "running": true}')
+    member = {"guest_options": {"net": "podnet", "via": "warp", "fallback": False}}
+    manager = Mock()
+    with pytest.raises(BridgeError) as caught:
+        guest.control(manager, HANDLE, {"compute": member}, "up")
+    assert caught.value.code == "upstream_unavailable"
+    assert "keeps running" in str(caught.value) and compute_tls.report(member)["way"] == "offline"
