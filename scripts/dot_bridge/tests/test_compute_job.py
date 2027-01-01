@@ -552,8 +552,13 @@ def test_a_setup_script_is_sent_runs_and_is_waited_for(lease, monkeypatch, tmp_p
     out = compute_job.setup(lease.manager, "dev", file.name, data, lambda text, dropped: shown.append(text))
     assert out == {"state": "ended", "exit_code": 3} and shown == [b"hi\n"]
     assert sent[0][0] == data and sent[0][1].endswith("/my tools.sh")
-    assert lease.asked[0] == ("setup_history", {})
+    import hashlib
+
     verb, spec = lease.asked[1]
+    assert lease.asked[0] == (
+        "setup_history",
+        {"request_id": spec["request_id"], "digest": hashlib.sha256(data).hexdigest()},
+    )
     assert spec["expected_history"] == "1" * 32
     assert verb == "start" and spec["name"] == "setup" and spec["argv"][-1] == sent[0][1]
     assert spec["argv"][0] == "sh" and (len(spec["argv"]) == 2) == (first == "set -e")

@@ -829,6 +829,10 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 detail = f"Setup exited {job['exit_code']}." if ended else "The setup result was not confirmed."
                 if job.get("state") == "not_started":
                     detail = "Setup did not start."
+                if job.get("reason") == "setup_superseded" and job.get("current_digest"):
+                    detail = (
+                        f"Setup did not start. The machine accepted a newer setup (SHA-256 {job['current_digest']})."
+                    )
                 report.update(
                     reason=job.get("reason", "job_failed"),
                     detail=detail,

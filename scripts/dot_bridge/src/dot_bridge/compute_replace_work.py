@@ -266,6 +266,8 @@ def setup(manager, item):
         )
     before = inventory(manager, item, target) if not prior else None
     done = compute_job.setup(manager, target, name, data, once_on=expected)
+    if done.get("reason") == "setup_superseded":
+        raise BridgeError(done["detail"], code=done["reason"], details={"next_argv": done["next_argv"]})
     if done.get("exit_code") != 0:
         raise BridgeError(
             f"Setup has no successful exit. Inspect it with dot_bridge compute job log {target} setup.",

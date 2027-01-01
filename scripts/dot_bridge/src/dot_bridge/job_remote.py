@@ -488,16 +488,59 @@ def migrate_requests(root):
     return directory
 
 
+def check_disk(spec):
+    # A mark that is there and is another one: a different disk. One that cannot be read says nothing.
+    seen = disk() if (expected := spec.get("expected_disk")) else {}
+    if any(
+        (seen.get(key) if spec.get("require_disk") else seen.get(key) or value) != value
+        for key, value in (expected or {}).items()
+    ):
+        raise Refused("setup_disk_changed", "The disk changed before the setup could start. It did not run there.")
+
+
+def check_setup(history, request):
+    if request in history.get("superseded", ()):
+        raise Refused(
+            "setup_superseded",
+            f"This setup did not start. The machine accepted a newer setup "
+            f"(request {history['request_id']}, SHA-256 {history['digest']}). Inspect it with dot_bridge compute job list.",
+            current_request=history["request_id"],
+            current_digest=history["digest"],
+        )
+
+
 def setup_history(spec):
-    """Identify this directory of receipts before the PC records a possible dispatch."""
+    """Accept a setup before dispatch, in lock order. A retry never takes a new place."""
+    request, digest = spec.get("request_id"), spec.get("digest")
+    if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
+        raise Refused("invalid_request_id", "Invalid setup request ID.")
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise Refused("invalid_command", "Invalid setup digest. Check the setup file.")
     root = folder()
     with alone(root):
+        check_disk(spec)
         requests = migrate_requests(root)
         path = requests / ".history"
-        if not path.exists():
-            put(path, {"history": secrets.token_hex(16)})
+        history = load(path)
+        if path.exists() and not history.get("history"):
+            raise Refused("setup_history_changed", "The setup history is unreadable. Inspect the job directory.")
+        check_setup(history, request)
+        current = history.get("request_id")
+        # Published receipts (including older releases) already fence their own
+        # starts. Only displaced, unstarted requests need an additional record.
+        received = (requests / request).exists()
+        if not history or (current != request and not received):
+            superseded = history.get("superseded", [])
+            if current and not (requests / current).exists():
+                superseded.append(current)
+            # Rotate the token checked even by older starters. Publish the new
+            # owner and its fences together, before replying or launching.
+            history = {"history": secrets.token_hex(16)}
+            if not received:
+                history.update(request_id=request, digest=digest, superseded=superseded)
+            put(path, history)
             sync_directory(requests)
-        return load(path)
+        return {"history": history["history"]}
 
 
 def reserve_request(directory, request, supersedes=()):
@@ -530,11 +573,13 @@ def settle_starts(spec):
         raise Refused("invalid_request_id", "Invalid job request ID.")
     with alone(root):
         directory = migrate_requests(root)
+        superseded = load(directory / ".history").get("superseded", ())
         confirmed, running = set(), []
         for request in wanted:
-            if not (directory / request).exists():
-                if spec.get("cancel") is True:
-                    reserve_request(directory, request)
+            if request in superseded:
+                confirmed.add(request)
+            if (request in confirmed or spec.get("cancel") is True) and not (directory / request).exists():
+                reserve_request(directory, request)
         for record in root.glob("*/job.json"):
             if (request := load(record).get("request_id")) in wanted:
                 job = state(record.parent)
@@ -586,13 +631,7 @@ def start_job(spec, program=None):
             "no_such_folder", f"Choose an existing directory on the lease with --dir. Cannot use {str(place)!r}."
         )
     with alone(root) as lock:
-        # A mark that is there and is another one: a different disk. One that cannot be read says nothing.
-        seen = disk() if (expected := spec.get("expected_disk")) else {}
-        if any(
-            (seen.get(key) if spec.get("require_disk") else seen.get(key) or value) != value
-            for key, value in (expected or {}).items()
-        ):
-            raise Refused("setup_disk_changed", "The disk changed before the setup could start. It did not run there.")
+        check_disk(spec)
         name = spec.get("name")
         if name is None:
             used = [int(m[1]) for p in root.iterdir() if (m := re.fullmatch(r"job-(\d+)(\.\d+)?", p.name))]
@@ -609,7 +648,10 @@ def start_job(spec, program=None):
             fd = os.open(requests, os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 pinned = Path(f"/proc/self/fd/{fd}")
-                if "expected_history" in spec and load(pinned / ".history").get("history") != spec["expected_history"]:
+                history = load(pinned / ".history") if name == "setup" or "expected_history" in spec else {}
+                if name == "setup":
+                    check_setup(history, spec["request_id"])
+                if "expected_history" in spec and history.get("history") != spec["expected_history"]:
                     raise Refused("setup_history_changed", "The original job history is missing or has moved.")
                 reserve_request(pinned, spec["request_id"], spec.get("supersedes", ()))
             finally:
@@ -697,6 +739,7 @@ def setup_request(spec):
         saved = load(receipt)
         if saved.get("request_id") == request:
             return {**saved, "output_pruned": True}
+        check_setup(load(receipt.parent / ".history"), request)
         if receipt.exists():
             raise Refused("setup_result_missing", "The machine received the setup request but has no result.")
         raise Refused("setup_request_missing", "The machine has no record of receiving the setup request.", disk=disk())

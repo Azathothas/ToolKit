@@ -240,7 +240,7 @@ def test_a_late_first_start_after_a_different_setup(cloud, machine, cut_before_s
     assert setup(cloud.manager, handle, "second", b"echo second >> count")["exit_code"] == 0
     with pytest.raises(BridgeError) as refused:
         late()
-    assert refused.value.code == "request_used"
+    assert refused.value.code == "setup_superseded"
     assert (machine.home / "count").read_text() == "second\n"
 
 
@@ -1017,3 +1017,159 @@ def test_a_failed_supersession_can_retry_before_launch(tmp_path, monkeypatch):
     with pytest.raises(job_remote.Refused, match="already received"):
         job_remote.reserve_request(tmp_path, request, [later])
     assert not (tmp_path / later).exists()
+
+
+@LINUX
+@pytest.mark.parametrize("cut", ["start", "history_reply", "before_new_start", "lost_new_ack"])
+def test_guest_orders_independent_setups(cloud, machine, setup_transport, tmp_path, monkeypatch, cut):
+    import hashlib
+    from dot_bridge.env_access import Environments
+
+    handle = cloud.lease("box")
+    other = Environments(tmp_path / "independent", None, None)
+    other.path.parent.mkdir(parents=True)
+    other._store(handle, dict(cloud.manager.record(handle)))
+    old, new = b"echo first >> count", b"echo second >> count"
+    ask = compute_job.ask
+    delayed = []
+
+    # Keep each upload at its own path, just as on the guest.
+    def upload(manager, lease, name, data, digest):
+        path = machine.home / digest
+        path.write_bytes(data)
+        return ["sh", str(path)]
+
+    def send(manager, lease, verb, **spec):
+        if verb == "start":
+            if manager is cloud.manager and not delayed:
+                delayed.append(lambda: machine(verb, **spec))
+                raise Gone
+            if manager is other and cut == "before_new_start":
+                raise Gone
+            answer = machine(verb, **spec)
+            compute_job.refused(answer, manager, lease, False)
+            if manager is other and cut == "lost_new_ack":
+                machine.ended("setup")
+                raise Gone
+            return answer, 0
+        answer = ask(manager, lease, verb, **spec)
+        if manager is cloud.manager and verb == "setup_history" and cut == "history_reply" and not delayed:
+            delayed.append(None)
+            raise Gone
+        return answer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_job, "upload_setup", upload)
+        patch.setattr(compute_job, "ask", send)
+        with pytest.raises(Gone):
+            setup(cloud.manager, handle, "first", old)
+        if cut in ("before_new_start", "lost_new_ack"):
+            with pytest.raises(Gone):
+                setup(other, handle, "second", new)
+        else:
+            assert setup(other, handle, "second", new)["exit_code"] == 0
+
+        if late := delayed[0]:
+            reply = late()
+            if "started" in reply:
+                machine.ended("setup")
+            assert reply.get("code") == "setup_superseded", reply
+        result = setup(cloud.manager, handle, "first", old)
+        assert result["state"] == "not_started" and result["reason"] == "setup_superseded"
+        assert hashlib.sha256(new).hexdigest() in result["detail"]
+        assert result["next_argv"][-3:] == ["job", "list", handle]
+    assert setup(other, handle, "second", new)["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "second\n"
+    # Who was told and asks again wants the first script now. It runs once, and the late request still does not.
+    for _ in range(2):
+        assert setup(cloud.manager, handle, "first", old)["exit_code"] == 0
+    if late:
+        assert late()["code"] in ("setup_superseded", "request_used")
+    assert (machine.home / "count").read_text() == "second\nfirst\n"
+
+
+@LINUX
+def test_old_keeper_and_delayed_old_starter_share_setup_history(machine):
+    import subprocess
+
+    tag = "dot-bridge-v0.2.4"
+    project = Path(__file__).resolve().parents[3]
+    if subprocess.run(["git", "cat-file", "-e", tag], cwd=project, capture_output=True).returncode:
+        pytest.skip(f"The reference {tag} is unavailable.")
+    released = subprocess.check_output(
+        ["git", "show", tag + ":scripts/dot_bridge/src/dot_bridge/job_remote.py"], cwd=project, text=True
+    )
+    original = Path(compute_job.__file__).with_name("job_remote.py").read_text(encoding="utf8")
+    old = [(original, released)]
+    machine.change = old
+    history = machine("setup_history")["history"]
+    first = dict(name="setup", request_id="1" * 32, expected_history=history)
+    machine.sh("echo first >> count", **first)
+    machine.ended("setup")
+
+    machine.change = ()
+    assert machine("setup_request", request_id=first["request_id"])["exit_code"] == 0
+    request = "2" * 32
+    accepted = machine("setup_history", request_id=request, digest="a" * 64)
+    # A profile without local receipts asks about the completed setup again.
+    assert machine("setup_history", request_id=first["request_id"], digest="b" * 64) == accepted
+    assert (
+        machine.sh("echo second >> count", name="setup", request_id=request, expected_history=accepted["history"])[
+            "name"
+        ]
+        == "setup"
+    )
+    machine.ended("setup")
+    machine.change = old
+    delayed = machine.sh("echo late >> count", name="setup", request_id="3" * 32, expected_history=history)
+    assert delayed.get("code") == "setup_history_changed"
+    machine.change = ()
+    assert machine("setup_request", request_id=first["request_id"])["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "first\nsecond\n"
+
+
+@LINUX
+def test_setup_on_wrong_replacement_disk_cannot_displace_pending_start(
+    cloud, machine, setup_transport, cut_before_start
+):
+    handle = cloud.lease("box")
+    first = b"echo first >> count"
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "first", first)
+    setup_transport.mark.write_text("other")
+    answer = setup(cloud.manager, handle, "second", b"echo second >> count", once_on={"workspace": "w"})
+    assert answer["reason"] == "setup_disk_changed"
+    setup_transport.mark.write_text("w")
+    assert setup(cloud.manager, handle, "first", first)["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "first\n"
+
+
+@LINUX
+def test_retirement_knows_a_superseded_start_cannot_arrive(machine):
+    request = "1" * 32
+    machine("setup_history", request_id=request, digest="a" * 64)
+    machine("setup_history", request_id="2" * 32, digest="b" * 64)
+    assert machine("settle_starts", requests=[request], cancel=False)["missing"] == []
+
+
+@LINUX
+def test_displaced_attempt_stops_offering_resume_and_tracks_current_setup(cloud, machine, cut_before_start, tmp_path):
+    import hashlib
+    from dot_bridge.env_access import Environments, taken_name
+
+    handle = cloud.lease("box")
+    other = Environments(tmp_path / "other", None, None)
+    other.path.parent.mkdir(parents=True)
+    other._store(handle, dict(cloud.manager.record(handle)))
+    going_on = dict(once_on={"workspace": "w"})  # As a replacement does: it repeats its one request.
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "first", b"echo first >> count", **going_on)
+    for data in (b"echo second >> count", b"echo third >> count"):
+        assert setup(other, handle, "new", data)["exit_code"] == 0
+        refused = setup(cloud.manager, handle, "first", b"echo first >> count", **going_on)
+        assert refused["current_digest"] == hashlib.sha256(data).hexdigest()
+        assert "--resume" not in str(taken_name(cloud.home, "box", cloud.manager.records()))
+    jobs = machine.folder("setup").parent
+    jobs.rename(jobs.with_name("previous-jobs"))
+    assert setup(cloud.manager, handle, "first", b"echo first >> count", **going_on)["reason"] == "setup_superseded"
+    assert (machine.home / "count").read_text() == "second\nthird\n"

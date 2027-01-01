@@ -92,12 +92,25 @@ def refused(answer, manager, lease, mcp, *, verb=None):
                 )
             else:
                 message += " Check permissions and free space in the lease job directory, then run dot_bridge compute job list."
-        hinted = ("machine_error", "invalid_name", "no_such_job", "another_run", "still_runs", "request_used")
+        hinted = (
+            "machine_error",
+            "invalid_name",
+            "no_such_job",
+            "another_run",
+            "still_runs",
+            "request_used",
+            "setup_superseded",
+        )
         if answer.get("code") in hinted:
             if mcp:
                 message = message.replace("compute job list --json", "compute job list")
             message = message.replace("dot_bridge compute job list", _job_listing(manager, lease, mcp))
         error = BridgeError(message, code=printable(answer.get("code", "job_refused")))
+        if error.code == "setup_superseded":
+            digest = answer.get("current_digest")
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                invalid()
+            error.details["current_digest"] = digest
         error.disk = answer.get("disk")
         raise error
     return answer
@@ -298,6 +311,7 @@ def ask(manager, lease, verb, *, mcp=False, stdin_bytes=None, **spec):
             "not_started",
             "setup_disk_changed",
             "setup_history_changed",
+            "setup_superseded",
         }
     ):
         receipt.confirmed(manager)
@@ -794,24 +808,12 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             first = hashlib.sha256(f"setup:{lease}:{digest}".encode()).hexdigest()[:32]
             attempts[digest] = {"request_id": first, "phase": "prepared"}
         elif (
-            prior.get("failed")
+            # A refusal that was told ends its request. The same command after that asks anew, so it is the newest.
+            (prior.get("failed") or prior.get("result", {}).get("reason") == "setup_superseded" and once_on is None)
             and not pending
             and (once_on is None or retry_failed or prior.get("result", {}).get("state") == "not_started")
         ):
             attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
-        current = attempts[digest]
-        if current is not prior:
-            # Capture older attempts under the lease record lock. Keep the list across a lost dispatch.
-            supersedes = [
-                other["request_id"]
-                for key, other in attempts.items()
-                if key != digest
-                and other.get("request_id")
-                and other.get("phase") != "received"
-                and "result" not in other
-            ]
-            if supersedes:
-                current["supersedes"] = supersedes
         if limit and attempts[digest]["phase"] == "prepared":
             attempts[digest].update(phase="prepared_with_timeout", timeout_s=limit)
 
@@ -824,14 +826,41 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             "legacy_setup", "The older fleet list has no setup request ID or exit code."
         )
     request = attempt["request_id"]
+
+    def superseded(detail, current_digest=None):
+        from .compute_admission import prefix
+
+        # This request can never be dispatched again. A replacement goes on with its request and hears of each
+        # change. Any other call after this answer is a new request.
+        result = {"state": "not_started", "reason": "setup_superseded"}
+        if current_digest:
+            result["current_digest"] = current_digest
+
+            def finish(member):
+                current = member["setup_requests"][digest]
+                if current["request_id"] == request:
+                    current.update(phase="received", result=result)
+
+            if attempt.get("result") != result:
+                update(finish)
+        return {**result, "detail": detail, "next_argv": [*prefix(manager), "job", "list", lease]}
+
     if fleet:
         fleet.bind_setup(lease, digest, request)
+    disk_check = {"expected_disk": once_on, "require_disk": True} if once_on is not None else {}
     if attempt["phase"] in ("prepared", "prepared_with_timeout"):
         sent = upload_setup(manager, lease, name, data, digest)
         if isinstance(sent, dict):
             return sent
 
-        history, code = ask(manager, lease, "setup_history")
+        try:
+            history, code = ask(manager, lease, "setup_history", request_id=request, digest=digest, **disk_check)
+        except BridgeError as exc:
+            if exc.code == "setup_superseded":
+                return superseded(str(exc), exc.details["current_digest"])
+            if exc.code == "setup_disk_changed":
+                return uncertain(exc.code, str(exc), lost_disk=True)
+            raise
         if code:
             return {**history, "state": "not_started"}
 
@@ -869,11 +898,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         if current["request_id"] == request:
             current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
 
-    again = {"expected_history": attempt.get("history")}
-    if attempt.get("supersedes"):
-        again["supersedes"] = attempt["supersedes"]
-    if once_on is not None:
-        again.update(expected_disk=once_on, require_disk=True)
+    again = {"expected_history": attempt.get("history"), **disk_check}
     try:
         if not starting:
             try:
@@ -937,6 +962,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         if pruned:
             result["detail"] = "The machine pruned the output of this setup."
     except BridgeError as exc:
+        if exc.code == "setup_superseded":
+            return superseded(str(exc), exc.details["current_digest"])
         if exc.code == "setup_history_changed":
             return uncertain(exc.code, str(exc), request_id=request)
         if exc.code == "setup_disk_changed":
@@ -949,6 +976,10 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         if exc.code not in ("setup_result_missing", "setup_request_missing", "no_such_job", "another_run"):
             raise
         if known := attempt.get("result"):
+            if known.get("reason") == "setup_superseded":
+                return superseded(
+                    "A newer setup displaced this request. The machine no longer has the record. Inspect its jobs."
+                )
             if exc.code == "setup_request_missing":
                 member = (manager.record(lease) or {}).get("compute") or {}
                 if same_disk(member, exc.disk) is False:

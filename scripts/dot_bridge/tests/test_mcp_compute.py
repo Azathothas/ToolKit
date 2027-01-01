@@ -1414,3 +1414,22 @@ def test_compute_up_says_what_a_compute_configuration_is_named_by():
     found = [tool for _, tools in listings() for tool in tools if tool["name"] == "compute_up"]
     said = [tool["inputSchema"]["properties"]["compute_configuration"].get("description") for tool in found]
     assert found and said == ["Name."] * len(found)
+
+
+def test_superseded_setup_identifies_current_script(lease, monkeypatch):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    dispatcher = server(lease.m.home)
+    digest = "b" * 64
+
+    def superseded(*args, **kwargs):
+        return dict(state="not_started", reason="setup_superseded", current_digest=digest)
+
+    monkeypatch.setattr(mcp_compute.compute_job, "setup", superseded)
+    (lease.m.home / "files" / "init.sh").write_bytes(b"true")
+    try:
+        result, failed = call(dispatcher, "compute_up", plain=True, setup="init.sh")
+        assert failed and result["reason"] == "setup_superseded"
+        assert digest in result["detail"]
+        assert result["next"]["arguments"] == {"action": "list", "lease": HANDLE}
+    finally:
+        dispatcher.close()
