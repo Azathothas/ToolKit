@@ -440,7 +440,7 @@ def before_purchase(home, say):
     deadline = current_deadline()
     if deadline is not None:
         until = min(until, deadline)
-    child = None
+    child = ended = None
     announced = False
     while True:
         owner = holder(lock.lock_file)
@@ -468,8 +468,11 @@ def before_purchase(home, say):
                     child = spawn(home)
                 except OSError:
                     break
-            elif child.poll() is not None:
-                break
+            elif child.poll():
+                break  # It failed.
+            elif child.returncode == 0:
+                # It ended in order: a switch of the release replaced it, and its successor takes the lock in a moment.
+                until = min(until, (ended := ended or time.monotonic()) + SUCCESSOR_S)
         time.sleep(0.2)
 
     command = [launcher_command(), "--codex-home", str(home.resolve()), "compute", "autostart"]
