@@ -36,13 +36,16 @@ def cut_at_limit(h, client, monkeypatch):
         assert h.log(1)[0]["status"] == 499
     if not h.server.state.dot_pool:
         (marker,) = (h.home / ".dot_bridge" / "replay" / "detached").glob("?" * 64)
-        receipt = replay.Receipt(marker.parent.parent / (marker.read_text() + ".json"))
+        home, key = h.home, marker.read_text()
+    else:
+        (intent,) = intents(h).values()
+        home = next(m.profile.codex_home for m in h.members if m.account == intent["account"])
+        key = intent["receipt_key"]
+    # The 499 log precedes receipt release. Status intentionally skips a busy writer.
+    root = home / ".dot_bridge" / "replay"
+    with replay.owned(root, key, wait=replay.GUARD_WAIT_S):
+        receipt = replay.Receipt(root / (key + ".json"))
         assert receipt.detached()
-        return h.service.running()[0], h.home, receipt
-    (intent,) = intents(h).values()
-    home = next(m.profile.codex_home for m in h.members if m.account == intent["account"])
-    receipt = replay.Receipt(home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json"))
-    assert receipt.detached()
     return h.service.running()[0], home, receipt
 
 
