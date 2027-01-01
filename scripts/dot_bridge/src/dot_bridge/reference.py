@@ -220,6 +220,24 @@ The gateway holds a streaming request while the limit lasts. Protocol events kee
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
 After the limit ends, the waiting requests continue in order, one per second.
 
+For worker requests, start with `dot_bridge serve --credits dot,codex --allow-codex-credits` and your usual authentication options.
+Use `--credits-for MODEL=codex,dot` to reverse the order for one resolved model. Repeat for more models.
+A single credit (`dot` or `codex`) pins a model. To name a different model on the second credit,
+use `--credits-for MODEL=dot,codex:OTHERMODEL`. An unavailable target leaves the original credit selected.
+Managed gateways use `gateway start --credit-order dot,codex --allow-codex-credits`.
+An order containing `codex` requires fresh permission at startup. Pools also need open places from
+`gateway share set --codex --max N`. Keep legacy `--codex-model` assignments separate from ordered routing.
+
+The gateway tries eligible accounts on the first credit before the next credit. It can change after
+a typed usage refusal before output when the client supplied the complete portable history.
+Send the transcript with each turn. A previous response ID alone cannot move between accounts.
+When both credits are limited, a streaming request can wait for either one. The next turn checks the preferred credit again.
+
+Use `--codex-cap TOKENS` for a run. Completed turns report the tokens. Already admitted work can exceed the cap.
+With `--codex-cap PERCENT%`, either the five-hour or weekly usage reading can close admission.
+Missing measurements close capped admission. Check `credit_order` in `gateway status` and group usage with
+`usage --by payer`. A switch writes a `credit_change` access event and a `gateway.credit_change` journal event.
+
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
 Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request.
 Zero gives the refusal at once.
@@ -2210,7 +2228,7 @@ Consent shares instructions, history, tools, results and portable media.
 
 Pools reject caller routing overrides, projects, rooms and fallback.
 
-By default a pool spends only its members' Dot credits. Managed pools keep that rule.
+By default a pool spends only its members' Dot credits.
 For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
 Repeat `--codex-model` for more models. The gateway matches the resolved model name.
 

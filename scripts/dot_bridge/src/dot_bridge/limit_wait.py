@@ -53,6 +53,7 @@ class Wait:
         self.attempts = 0
         self.not_before = 0.0
         self.dot_members = None
+        self.ordered = False  # A request of a gateway with a credit order.
         self.codex_homes = None
         self.check_codex_share = False
         self.share_policies = {}
@@ -283,6 +284,7 @@ class LimitWaits:
         with self._changed:
             codex_waits = [(w, w.codex_homes()) for w in self._waiting if w.codex_homes]
             watching_shares = any(w.share_policies for w in self._waiting)
+            ordered = any(w.ordered for w in self._waiting)
         policies = self._policies() if watching_shares and self._policies else None
         codex_open = policies is None or policies.get(("codex", "all"), (0, None))[0] > 0
         # Read each member once per scheduler tick, however many requests are held.
@@ -291,6 +293,10 @@ class LimitWaits:
         states = {home: state for home in homes if (state := self._state(home))}
         ready = set()
         for home, state in states.items():
+            if ordered and state.get("probe_owner") and home in self._testing and home in self._tested:
+                # The probe reservation expires if its owner dies. It is not a new service reset.
+                states[home] = dict(state, retry_after=self._tested[home])
+                continue
             if state.get("probe_due"):
                 # Pool selection can already be probing this account. A reserved check
                 # time is not evidence that the probe has finished.

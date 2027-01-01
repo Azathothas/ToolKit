@@ -720,7 +720,7 @@ def member_evidence(home):
     return _state(home, key, WORKER, time.time()) | {"member": key[:16]} if key else {}
 
 
-def admit(home, *, claim=False, dispatch=False):
+def admit(home, *, claim=False, dispatch=False, test_due=None):
     """Reserve a due probe on acquisition and consume it once at turn dispatch."""
     key = scope(home)
     if not key or forced():
@@ -730,6 +730,9 @@ def admit(home, *, claim=False, dispatch=False):
     data = _state(home, key, WORKER, now, row=observed)
     if not blocked(data) and not data.get("probe_due"):
         return
+    if test_due and (data.get("probe_due") or data.get("probe_owner")):
+        test_due()
+        return admit(home)
     token = (_REQUEST.get() or (False, None))[1]
     dispatch_id = secrets.token_hex(16) if dispatch else None
     if dispatch and not token:
@@ -772,6 +775,12 @@ def finish_probe(home, key, dispatch_id):
             return {**row, "probe_finished": True, "probe_until": 0}
 
         _update(home, WORKER, key, finish)
+
+
+def remember_daily_worker(home):
+    """A typed daily refusal ended a worker turn. Test this member before returning to it."""
+    if key := scope(home):
+        _record(home, WORKER, key, time.time(), source="server_notice")
 
 
 def remember_worker(home, error, *, turn=None, key=None):

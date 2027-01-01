@@ -843,6 +843,9 @@ class ProviderRequest:
     shorten: bool | None = None
     admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
+    ordered_output: Callable | None = field(default=None, repr=False, compare=False)
+    credit_history_complete: bool = False
+    continue_only: bool = False
     account_use: Callable | None = field(default=None, repr=False, compare=False)
 
     # A pool member must confirm an automatically selected model in its service catalog.
@@ -1473,6 +1476,8 @@ class Binding:
     incomplete_call_history: bool = field(default=False, kw_only=True)
     # Only pause admission can append outputs from this offset onward.
     answer_prefix_start: int | None = field(default=None, kw_only=True)
+    # Origin and complete transcript tip at the last ordered reply. No response text is stored.
+    credit_history: tuple[str, str | None] | None = field(default=None, kw_only=True)
 
     def remember_answers(self, proofs: dict[str, str]) -> None:
         self.answer_proofs.update(proofs)
@@ -1557,6 +1562,7 @@ class Binding:
             "last_counted_turn": self.last_counted_turn,
             "answer_proofs": dict(self.answer_proofs),
             "answer_prefix_start": self.answer_prefix_start,
+            **({"credit_history": self.credit_history} if self.credit_history else {}),
             "incomplete_call_history": self.incomplete_call_history
             or any(
                 cid not in self.answer_proofs and cid not in self.paused.get("calls", {})
@@ -1590,6 +1596,14 @@ class Binding:
         pending = (data.get("paused") or {}).get("calls", {})
         incomplete = data.get("incomplete_call_history") is True
         start = data.get("answer_prefix_start")
+        history = data.get("credit_history")
+        if history is not None and not (
+            isinstance(history, (tuple, list))
+            and len(history) == 2
+            and history[0] in ("fork", "prewarm")
+            and (history[1] is None or isinstance(history[1], str) and re.fullmatch("[0-9a-f]{32}", history[1]))
+        ):
+            raise BridgeError("Malformed conversation history record.", code="invalid_binding")
         if "answer_proofs" in data:
             proofs = data["answer_proofs"]
             if (
@@ -1636,6 +1650,7 @@ class Binding:
             failed=failed,
             restarted=restarted,
             last_counted_turn=tuple(turn) if turn else None,
+            credit_history=tuple(history) if history else None,
             answer_prefix_start=start if type(start) is int and 0 <= start <= len(prefix) else None,
             answer_proofs=proofs,
             incomplete_call_history=incomplete,
@@ -2675,6 +2690,15 @@ class Exchange:
                 and not self.error_code
             ):
                 self.binding.suspected_submission = None
+            if self.req.ordered_output and self.final_status in ("completed", "tool_pause"):
+                output = self.req.ordered_output()
+                tip = None
+                if self.req.credit_history_complete and output is not None:
+                    chain = chain_hashes(self.binding.scope, [*self.hashes, *(item_hash(item) for item in output)])
+                    tip = chain[-1] if chain else None
+                self.binding.credit_history = (self.session.origin, tip)
+            elif not self.req.ordered_output or self._output_seen:
+                self.binding.credit_history = None
             self.binding.last_response_id = self.response_id if self.req.store else None
             if self.req.store:
                 self.state.store.note_response(self.response_id, self.binding)
@@ -3513,6 +3537,10 @@ class WorkerBridge:
                         # Each pass sent at least one previously unattempted result. Read new evidence for the rest.
                         pass
                 except TurnLost as lost:
+                    if req.continue_only:
+                        raise _conflict(
+                            "The original turn no longer accepts this tool result. Check its outcome.", "turn_lost"
+                        ) from lost
                     self._rebuild(st, binding, req, environment, hashes, lost)
                     resume_delivery = rebuild = True
                 except BridgeError as exc:
@@ -3619,6 +3647,10 @@ class WorkerBridge:
                 try:
                     exchange = admit(rebuild)
                 except TurnLost as lost:
+                    if req.continue_only:
+                        raise _conflict(
+                            "The original turn no longer accepts this tool result. Check its outcome.", "turn_lost"
+                        ) from lost
                     self._rebuild(st, binding, req, environment, hashes, lost)
                     exchange = admit(True)
                     if lost.failures:
@@ -3806,6 +3838,38 @@ class WorkerBridge:
                 response_id=receipt.response_id,
             )
             receipt.recovery = "isolated_rebuild"
+
+    def pending_credit(self, ctx, bundle, req, principal, account, calls):
+        owner = _sha(compact([principal, ctx.name, account]))
+        scope = binding_scope(owner, req.agent_name, req.lane)
+        state = self.state(ctx, bundle)
+        store = state.store
+        explicit = (
+            binding_key(owner, req.conv_id, req.agent_name, req.lane)
+            if req.conv_id and req.conv_source != "cache_key"
+            else None
+        )
+        if explicit:
+            candidates = (store.get(explicit),)
+        elif req.previous_response_id:
+            candidates = (store.by_response(req.previous_response_id),)
+        else:
+            candidates = (store.linked_binding(call) for call in calls)
+        for binding in candidates:
+            if not binding or binding.scope != scope or not calls.intersection(binding.paused.get("calls", {})):
+                continue
+            if req.previous_response_id and binding.last_response_id != req.previous_response_id:
+                continue
+            if not explicit and not req.previous_response_id and _whole_history(req):
+                if binding.prefix != [item_hash(i) for i in req.items[: len(binding.prefix)]]:
+                    continue
+            origin = (
+                binding.credit_history[0]
+                if binding.credit_history
+                else state.pool.bound_origin(binding.worker_key or binding.key)
+            )
+            return {"fork": "dot", "prewarm": "codex"}.get(origin)
+        return None
 
     def worker_window(self, pctx, bundle, req, principal_id) -> int | None:
         """The window that the present worker of a pooled conversation was made with."""
@@ -4388,6 +4452,37 @@ class WorkerBridge:
             suffix, full_hashes, state = list(req.items), hashes, "mismatch"
         else:
             suffix, full_hashes, state = list(req.items), hashes, "new"
+        moving_credit = False
+        if req.ordered_output:
+            req.credit_history_complete = state != "matched" and _whole_history(req)
+            if state == "matched":
+                prior = binding.credit_history
+                if prior:
+                    previous_origin, tip = prior
+                    req.credit_history_complete = bool(
+                        tip and _whole_history(req) and tip in chain_hashes(binding.scope, hashes)
+                    )
+                else:
+                    previous_origin = st.pool.bound_origin(binding.worker_key or binding.key)
+                    # Older bindings have no transcript tip. An empty refused first turn added no answer.
+                    req.credit_history_complete = bool(
+                        _whole_history(req)
+                        and not (
+                            binding.emitted_texts
+                            or binding.emitted_calls
+                            or binding.emitted_images
+                            or binding.incomplete_call_history
+                            or binding.answer_proofs
+                            or binding.paused
+                        )
+                    )
+                moving_credit = previous_origin != origin
+                if moving_credit and not req.credit_history_complete:
+                    raise _conflict(
+                        "The request does not establish the complete history on the original payer. "
+                        "Send the full conversation in a new thread.",
+                        "no_history",
+                    )
         # The first result of each waiting call answers it. An edited history abandons the pause:
         # its results are part of the transcript.
         outputs, accepted = [], {}
@@ -4634,6 +4729,8 @@ class WorkerBridge:
                 requested_effort=requested_effort,
             )
 
+        if req.continue_only:
+            raise _conflict("The original turn no longer accepts this tool result. Check its outcome.", "turn_lost")
         instructions = developer_instructions(req, environment)
 
         def bootstrap_chars(window):
@@ -4795,7 +4892,14 @@ class WorkerBridge:
             mode = "bootstrap"
             # The old worker may have compacted a history that is larger than its window. Then the newest part goes on,
             # with a note. A refusal would end the conversation for good.
-            text = newest("worker_replaced", window or session.confirmed.get("context_window"))
+            size = window or session.confirmed.get("context_window")
+            text = (
+                render_transcript(
+                    turn_items, reason="worker_replaced", max_chars=move_budget_chars(size), require_full=True
+                )
+                if moving_credit
+                else newest("worker_replaced", size)
+            )
         if req.tool_note and not environment.own_tools:
             text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")

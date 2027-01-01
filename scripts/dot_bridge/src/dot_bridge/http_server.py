@@ -13,8 +13,8 @@ See routes.ROUTES for the dispatch table. Unsupported responses subpaths return 
 Project turns share the selected room by default. Only a persistent subagent can reuse its own thread.
 
 Planes: `worker` (forked Dot worker, Dot credits; the default), `room` (Dot room text protocol, Dot
-credits) and `subagent` (Prewarm thread, Codex credits; only with --allow-codex-credits, never a
-fallback, see credits.py). Every generation reports its route and `billing: dot|codex`. See
+credits) and `subagent` (Prewarm thread, Codex credits; only with --allow-codex-credits,
+including explicit credit orders, see credits.py). Every generation reports its route and `billing: dot|codex`. See
 provider_bridge for binding, delta and the tool loop.
 
 SPDX-License-Identifier: 0BSD
@@ -97,6 +97,7 @@ from .catalog import (
     write_local_catalog,
 )
 from .cloud_env import WORKER_ENVIRONMENT_MODES
+from . import credit_order
 from .credits import billing_of, refuse_codex_fallback, require_codex_credits
 from .dot_limits import snapshot as dot_snapshot
 from .stream_log import StreamLog, attempt_id
@@ -256,6 +257,10 @@ def _accepts_sse(headers: Any) -> bool:
 
 class _PartialQuota(Exception):
     """The client received output before the worker exhausted its quota."""
+
+
+class _NextCredit(limit_wait.Held):
+    """Unwind the previous attempt and its receipt before changing payer."""
 
 
 class _RetryPoolMember(Exception):
@@ -608,6 +613,9 @@ class HttpGatewayConfig:
     fallback_plane: str = "none"  # none | room (a fallback never spends Codex credits)
     # Operator opt-in for the subagent plane (Codex credits): default/force plane, header and /mcp tools.
     allow_codex_credits: bool = False
+    codex_cap: str | None = None
+    credits: str | None = None
+    credits_for: tuple[str, ...] = ()
     dot_pool: str | None = None
     pool_slots: int = 8
     dot_model_members: tuple[str, ...] = ()
@@ -1549,6 +1557,12 @@ def create_http_server(
     listener: GatewayServer | None = None,
 ) -> ThreadingHTTPServer:
     """Create a hardened ThreadingHTTPServer without starting its serve_forever loop."""
+    orders = credit_order.parse(config.credits, config.credits_for, config.allow_codex_credits)
+    if config.codex_cap is not None and not orders:
+        raise ValidationError("Use --codex-cap with --credits or --credits-for.")
+    run_policy = credit_order.Run(orders, config.codex_cap)
+    if orders and (config.codex_models or config.dot_model_members):
+        raise ValidationError("Choose --credits-for instead of combining credit orders with --codex-model.")
     confirm_wait(config.confirm_wait_seconds)
     limit_wait_seconds(config.limit_wait_seconds)
     if config.hedge_first_output and not all(
@@ -1562,7 +1576,7 @@ def create_http_server(
     if config.dot_pool is not None or config.pool_profiles:
         if (
             config.allow_unauthenticated_loopback
-            or config.allow_codex_credits is not bool(config.codex_models)
+            or (not orders and config.allow_codex_credits is not bool(config.codex_models))
             or config.usage_passthrough
             or any(p.profile or not p.token_sha256 for p in config.principals)
         ):
@@ -1770,6 +1784,8 @@ def create_http_server(
             None  # The accounts at which this request waits for a place, its conversation, since when.
         )
         _queued_at = _queue_mark = 0.0
+        _order = ()
+        _pool_portable = False
         _router: pool.DotPool | None = None  # The one that chooses the account: for Dot credits or for Codex credits.
         _limit_request: tuple | None = None
         _refusals: hedge.RefusalHistory | None = None
@@ -2035,6 +2051,18 @@ def create_http_server(
             exc = _for_client(exc)
             if on_refusal is not None:
                 on_refusal(exc)
+            if (
+                self._order
+                and self._credit_index
+                and exc.code in ("model_not_found", "model_unavailable", "pool_unavailable")
+            ):
+                self._note_credit(
+                    self._order[0][0],
+                    f"{log.get('model')} unavailable on {log.get('billing')}. Set --credits-for with an available model.",
+                    paid=False,
+                )
+            if self._order and pool._refused(exc) and not getattr(exc, "unconfirmed_limit", False):
+                self._advance_credit(exc)
             self._hold_limit(exc)
             shown = _room_limit(exc, log.get("plane"))
             status = self._wire_status(_status_for(shown), shown)
@@ -2686,6 +2714,7 @@ def create_http_server(
             return self._producer
 
         def parse_request(self) -> bool:
+            self._order = ()
             self._messages = None
             self._pool_error = None
             self._rpc = None
@@ -2787,6 +2816,8 @@ def create_http_server(
                     from .gateway import STARTED_AT
 
                     health.update(version=__version__, started_at=STARTED_AT)
+                    if orders and not instance:
+                        health["credit_order"] = run_policy.snapshot()
                 if instance:
                     health["instance"] = instance
                 if instance:
@@ -2811,6 +2842,8 @@ def create_http_server(
                         from .worker_plane import fork_waiters
 
                         stats = activity.snapshot()
+                        if orders:
+                            stats["credit_order"] = run_policy.snapshot()
                         home = dispatcher.profile_ctx.codex_home
                         if waits := fork_waiters(home / ".dot_bridge" / "workers"):
                             stats["fork_queue"] = waits
@@ -3794,10 +3827,16 @@ def create_http_server(
 
         def _serve_generation(self, principal: TokenPrincipal, body: dict[str, Any], *, wire: str) -> None:
             active = stream_log.track(self._request_id(), wire) if stream_log and body.get("stream") else nullcontext()
-            with active:
+            with active, ExitStack() as self._order_stack:
+                self._ordered_owner = self._recover_credit = False
                 self._generate_with_limit_wait(principal, body, wire)
 
         def _generate_with_limit_wait(self, principal, body, wire):
+            self._order = ()
+            self._visit = None
+            self._order_exclusions = {}
+            self._credit_reason = "preferred"
+            self._credit_index = 0
             force = self.headers.get("x-dot-bridge-force") == "1"
             once = self.headers.get("x-dot-bridge-force-once")
             if once and re.fullmatch("[0-9a-f]{32}", once) and self._route != _Route.COUNT and not state.dot_pool:
@@ -3807,7 +3846,13 @@ def create_http_server(
                     try:
                         with dot_limits.request(force=force):
                             return self._generate(principal, body, wire=wire)
+                    except _NextCredit as switch:
+                        self._credit_reason = switch.args[0].code
+                        self._holding = False
+                        self._credit_index += 1
                     except limit_wait.Held as held:
+                        self._credit_reason = "preferred"
+                        self._credit_index = 0
                         if not self._await_limit(held.args[0], wire):
                             return
             finally:
@@ -3857,8 +3902,9 @@ def create_http_server(
                     with ask_once(), request_deadline(time.monotonic() + CODEX_WINDOWS_S):
                         ctx = profiles[home]
                         bundle = dispatcher._get_clients(ctx)
-                        member = next(m for m in pool_config.members if m.profile == ctx)
-                        member.verify_account(_account_id(bundle, member))
+                        if pool_config:
+                            member = next(m for m in pool_config.members if m.profile == ctx)
+                            member.verify_account(_account_id(bundle, member))
                         shares.require_usage_read(ctx.name)
                         bundle.backend.get_usage()
                 except Exception:
@@ -3891,8 +3937,292 @@ def create_http_server(
                 states.extend(state.limit_waits._state(ctx.codex_home) for ctx in self._credit_members(dot_limits))
             return codex_limits.pool_retry(states, fallback)
 
+        def _share_identity(self, conversation):
+            if self._visit is None:
+                self._visit = conversation
+            return self._visit
+
+        def _note_credit(self, credit, reason, *, paid=True):
+            # Request bodies can carry private text in the model field. Only publish verified or configured names.
+            model = (
+                self._credit_model if self._credit_model in orders or self._credit_model in self._known_models else None
+            )
+            if change := run_policy.note(model, credit, reason, paid=paid):
+                from .events import publish
+
+                state.emit_access_log(
+                    dict(
+                        event="credit_change",
+                        req_id=self._request_id(),
+                        model_digest=short_hash(self._credit_model),
+                        **change,
+                    )
+                )
+                publish(
+                    dispatcher.profile_ctx.codex_home, "gateway.credit_change", short_hash(self._credit_model), change
+                )
+
+        def _starts_anew(self, attempt):
+            ctx = attempt.member.profile
+            bundle = dispatcher._get_clients(ctx)
+            attempt.request.account_scope = _account_id(bundle, attempt.member)
+            attempt.member.verify_account(attempt.request.account_scope)
+            return state.bridge.starts_anew(ctx, bundle, attempt.request, attempt.principal_id)
+
+        def _tool_credit(self, principal, ctx, req, selected):
+            calls = {item["call_id"] for item in req.items if item.get("type") in pool.OUTPUT_TYPES}
+            if not calls or self._recover_credit:
+                return selected
+            if state.dot_pool:
+                owners = [
+                    credit
+                    for credit, router in (("dot", state.dot_pool), ("codex", state.codex_pool))
+                    if router is not None and router.owns_tool_result(req, principal.principal_id, calls)
+                ]
+                if len(owners) > 1:
+                    raise pool.PoolError("pool_replay_required")
+                payer = owners[0] if owners else None
+            else:
+                bundle = dispatcher._get_clients(ctx)
+                payer = state.bridge.pending_credit(
+                    ctx, bundle, req, principal.principal_id, _account_id(bundle), calls
+                )
+            for index, (credit, _) in enumerate(self._order):
+                if credit == payer:
+                    # Recheck under the binding lock. A stale lookup must never authorize a new turn.
+                    req.continue_only = True
+                    self._credit_reason = "tool_continuation"
+                    return index
+            if payer:
+                raise BridgeError(
+                    "The tool call belongs to a payer outside this order. Check the original turn.",
+                    code="conversation_conflict",
+                )
+            return selected
+
+        def _check_other_history(self, principal, req, body, order, selected):
+            if not state.dot_pool or len(order) != 2 or self._recover_credit:
+                return
+            if self._credit_reason not in ("preferred", "codex_cap"):
+                return  # This request already passed the other router's portability check.
+            credit, alternate = order[selected]
+            other = state.dot_pool if credit == "codex" else state.codex_pool
+            if not other.requires_history(req, principal.principal_id, self._starts_anew):
+                return
+            # Replaying a prior submission does not move the conversation or need a new transcript.
+            identity = replay.request_identity(req, self.headers)
+            if identity:
+                router = state.codex_pool if credit == "codex" else state.dot_pool
+                candidate = replace(req, model=alternate or req.model)
+                if router.has_request(
+                    candidate,
+                    principal.principal_id,
+                    identity,
+                    replay.payload_digest(candidate, body, messages=self._messages),
+                    state.bridge.environment_for(req).mode,
+                    self._artifact_account,
+                ):
+                    self._recover_credit = True
+                    return
+            raise pool.PoolError("pool_replay_required")
+
+        def _ordered_retry(self, req, principal, ctx, body, log, started, order, selected):
+            """Own one keyed request across payers. A prior receipt takes precedence over fresh admission."""
+            identity = replay.request_identity(req, self.headers)
+            keyed = len(order) == 2 and not self._ordered_owner and identity
+            if keyed:
+                account = state.dot_pool.config.id if state.dot_pool else _account_id(dispatcher._get_clients(ctx))
+                key = replay.fingerprint(
+                    req, body, self.headers, principal.principal_id, "worker", account=account, messages=self._messages
+                )
+                key = pool.digest("ordered_request", key)
+                environment = state.bridge.environment_for(req).mode
+                if not self._order_stack.enter_context(
+                    replay.live_stream(
+                        ctx.codex_home,
+                        key if req.stream else None,
+                        self,
+                        req=req if environment == "none" else None,
+                        principal=principal.principal_id,
+                        account=account,
+                        plane="ordered",
+                    )
+                ):
+                    self._log_join(log, started)
+                    raise _OwnerReplayed
+                waiting = partial(self._await_same_request, req, started, ctx, key, None, log)
+                self._order_stack.enter_context(replay.claim_after_same_request(ctx.codex_home, key, waiting))
+                self._ordered_owner = True
+            if run_policy.closed and selected == 0 and order[0][0] == "codex" and len(order) == 2:
+                selected = 1
+                self._credit_reason = "codex_cap"
+            if not keyed:
+                return selected
+            other = 1 - selected
+            credit, alternate = order[other]
+            candidate = replace(req, model=alternate or req.model)
+            if state.dot_pool:
+                router = state.codex_pool if credit == "codex" else state.dot_pool
+                prior = router.has_request(
+                    candidate,
+                    principal.principal_id,
+                    identity,
+                    replay.payload_digest(candidate, body, messages=self._messages),
+                    environment,
+                    self._artifact_account,
+                )
+            else:
+                key = replay.fingerprint(
+                    candidate,
+                    body,
+                    self.headers,
+                    principal.principal_id,
+                    "subagent" if credit == "codex" else "worker",
+                    account=account,
+                    messages=self._messages,
+                )
+                saved = replay.Receipt(ctx.codex_home / ".dot_bridge" / "replay" / (key + ".json")).data
+                prior = (
+                    saved
+                    and saved.get("state") != "frontier"
+                    and ("terminal_limit" not in saved or saved.get("partial_quota"))
+                )
+            if prior:
+                self._recover_credit = True
+                return other
+            return selected
+
+        def _check_credit_submission(self, codex, saved, req):
+            if codex and run_policy.closed and not req.continue_only:
+                raise CodexCreditsDisabledError("The gateway reached --codex-cap. Use a model on Dot credits.")
+            if self._recover_credit and not saved:
+                raise BridgeError(
+                    "The original turn could not be replayed. Check its result before starting new work.",
+                    code="conversation_conflict",
+                )
+
+        def _record_failed_credit(self, ex, usage):
+            if not self._order:
+                return
+            credit = billing_of(ex.route)
+            tokens = gateway_token_counts(usage).get("total_tokens")
+            produced = ex.handle.first_output_ms is not None
+            if credit == "codex" and (tokens is not None or produced):
+                run_policy.count(tokens)
+            if tokens or produced:
+                self._note_credit(credit, self._credit_reason, paid=self._credit_reason != "tool_continuation")
+
+        def _check_ordered_refusal(self, handle, code):
+            if (
+                self._order
+                and code in (dot_limits.WORKER, "out_of_credits", *_CODEX_QUOTA_CODES)
+                and getattr(getattr(handle, "upstream_error", None), "submission", None) == "started"
+            ):
+                raise BridgeError(
+                    "The service refused the reader of a submitted turn. Its outcome is unknown. Check the original result.",
+                    code="stream_lost",
+                )
+
+        @staticmethod
+        def _produced_output(handle):
+            # The meter can report generated tokens before the first item or delta reaches the reader.
+            return handle.first_output_ms is not None or bool(gateway_token_counts(handle.usage).get("output_tokens"))
+
+        def _advance_credit(self, exc, *, handle=None):
+            if (
+                self._recover_credit
+                or handle is not None
+                and self._produced_output(handle)
+                or not self._order
+                or not self._limit_request
+                or (self._stream_started and not self._limit)
+            ):
+                return
+            if exc.code not in {dot_limits.WORKER, dot_limits.DAILY, "out_of_credits", *_CODEX_QUOTA_CODES}:
+                return
+            if (
+                exc.details.get("unkeyed_submission")
+                or getattr(exc, "unconfirmed_limit", False)
+                or getattr(exc, "turn_closed", None) in ("dropped", "refused")
+                or getattr(exc, "submission", None) not in (None, "rejected")
+                or getattr(exc, "output_seen", False)
+            ):
+                return
+            req, contexts, log = self._limit_request
+            if req.continue_only or self._router and not self._pool_portable:
+                return
+            if self._artifact_account or not self._portable_worker(req) or not pool._portable(req):
+                return
+            codex = log.get("billing") == "codex"
+            if self._router:
+                # The alternate model can have a different set of eligible members.
+                self._order_exclusions[log["billing"]] = (
+                    self._turn_exclusions() if self._turn_exclusions else getattr(exc, "incompatible_homes", {})
+                )
+            if not codex and handle is not None and exc.code == dot_limits.DAILY:
+                dot_limits.remember_daily_worker(log.get("_home") or contexts[0].codex_home)
+            if isinstance(exc, codex_limits.RecordedLimit):
+                self._check_windows(contexts)
+            elif codex and self._codex_member:
+                if self._codex_quota is not None:
+                    self._codex_refusal(exc.code, exc)
+                else:
+                    codex_limits.remember(self._codex_member)
+            if handle is not None and self._router and self._pool_attempts_left:
+                limits = codex_limits if codex else dot_limits
+                readings = [limits.member_evidence(ctx.codex_home) for ctx in contexts]
+                if any(limits.blocked(row) for row in readings) and any(
+                    row and not limits.blocked(row) for row in readings
+                ):
+                    self._retrying_pool = True
+                    raise _RetryPoolMember
+            if self._credit_index + 1 < len(self._order):
+                self._holding = True
+                self._retrying_pool = True
+                raise _NextCredit(exc)
+            if not self._wait_enabled(req) or dot_limits.forced() or self.server.closing.is_set():
+                return
+            kinds = {credit for credit, _ in self._order}
+
+            def members(credit):
+                from .diagnostic_state import auth_stamp
+
+                if not state.dot_pool:
+                    return contexts
+                excluded = self._order_exclusions.get(credit, {})
+                return tuple(
+                    m.profile
+                    for m in state.dot_pool.config.members
+                    if m.profile.codex_home not in excluded
+                    or auth_stamp(m.profile.codex_home) != excluded[m.profile.codex_home]
+                )
+
+            dots = members("dot") if "dot" in kinds else ()
+            wait = self._limit or limit_wait.Wait(dots, config.limit_wait_seconds)
+            wait.ordered = True
+            if "dot" in kinds and state.dot_pool:
+                wait.dot_members = partial(members, "dot")
+            wait.codex_homes = None
+            if "codex" in kinds:
+                wait.codex_homes = lambda: tuple(ctx.codex_home for ctx in members("codex"))
+                if handle is None:
+                    self._check_windows(members("codex"))
+            if not state.limit_waits.accepts(wait):
+                return
+            wait.all_accounts = True
+            wait.reason = "limit"
+            if not self._limit:
+                wait.response_id = self._response_id(req)
+                self._limit = wait
+            self._holding = True
+            self._retrying_pool = True
+            raise limit_wait.Held(exc)
+
         def _hold_limit(self, exc, *, response_id=None, admitted=False):
             """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
+            if self._order and exc.code in (dot_limits.WORKER, dot_limits.DAILY, *_CODEX_QUOTA_CODES):
+                # Ordered requests already checked the dispatch verdict and output boundary.
+                return
             if not self._limit_request or dot_limits.forced() or isinstance(exc, gateway_share.AccountPaused):
                 return
             req, contexts, _ = self._limit_request
@@ -4100,7 +4430,10 @@ def create_http_server(
                             # Ask the router for the account refusal instead of waiting for an unrelated quota reset.
                             wait.go.set()
                     self._note_wait(exc)
-                    if isinstance(exc, codex_limits.RecordedLimit) and time.monotonic() >= check_at:
+                    if self._order and wait.codex_homes and time.monotonic() >= check_at:
+                        check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
+                        self._check_windows(contexts)
+                    elif isinstance(exc, codex_limits.RecordedLimit) and time.monotonic() >= check_at:
                         check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
                         self._check_windows(self._credit_members(codex_limits))
                     retry = wait.retry_at
@@ -4162,9 +4495,9 @@ def create_http_server(
                     facts = dict(facts, retry_at=retry)
                 credits = (
                     "dot_or_codex"
-                    if self._router and self._router.member_credits
+                    if len(self._order) > 1 or self._router and self._router.member_credits
                     else "codex"
-                    if self._codex_route()
+                    if self._codex_route() or self._order and self._order[0][0] == "codex"
                     else "dot"
                 )
                 now = time.time() if credits == "codex" else dot_limits.time.time()
@@ -4327,6 +4660,7 @@ def create_http_server(
                 if (
                     not (
                         state.dot_pool
+                        or orders
                         or count
                         or title is not None
                         or body.get("project_id")
@@ -4405,6 +4739,55 @@ def create_http_server(
                 return
             plane = self._plane_for(req)
             self._router = state.dot_pool
+            if orders and not (
+                count or title is not None or body.get("project_id") or plane == "room" or req.cloud_alias
+            ):
+                self._order = orders.get(req.model, orders.get("", (("dot", ""),)))
+                self._credit_model = req.model
+                if not state.dot_pool and len(self._order) == 2:
+                    req.ordered_output = lambda: self._output_items
+                if req.conv_id and req.conv_source != "cache_key":
+                    scope = pool.digest(
+                        principal.principal_id,
+                        state.dot_pool.config.id if state.dot_pool else pctx.name,
+                        req.agent_name,
+                        req.lane,
+                    )
+                    self._visit = pool.digest(scope, pool.digest(req.conv_id))
+                if req.admit_binding:
+                    admit = req.admit_binding
+                    req.admit_binding = lambda key: admit(self._share_identity(key))
+                credit, alternate = self._order[self._credit_index]
+                if credit == "codex" and run_policy.percent is not None and not run_policy.closed:
+                    for ctx in self._limit_request[1]:
+                        if run_policy.closed:
+                            break
+                        try:
+                            shares.require_usage_read(ctx.name)
+                            run_policy.check_window(dispatcher._get_clients(ctx).quota.preflight(use_cache=False))
+                        except (BridgeError, OSError):
+                            run_policy.check_window(None)
+                try:
+                    self._credit_index = self._ordered_retry(
+                        req, principal, pctx, body, log, started, self._order, self._credit_index
+                    )
+                    self._credit_index = self._tool_credit(principal, pctx, req, self._credit_index)
+                    self._check_other_history(principal, req, body, self._order, self._credit_index)
+                except _OwnerReplayed:
+                    return
+                except BridgeError as exc:
+                    self._generation_error(exc, log, started)
+                    return
+                credit, alternate = self._order[self._credit_index]
+                if run_policy.closed and credit == "dot":
+                    self._order = (("dot", alternate),)
+                    self._credit_index = 0
+                req.untrimmed = True
+                if alternate:
+                    req.model = alternate
+                    row_sets = None
+                plane = "subagent" if credit == "codex" else "worker"
+                self._router = state.codex_pool if credit == "codex" else state.dot_pool
             if state.codex_pool and req.model in config.codex_models:
                 plane, self._router = "subagent", state.credit_pools.get(req.model, state.codex_pool)
             log.update(
@@ -4425,6 +4808,12 @@ def create_http_server(
             if billing_of(plane) == "codex" and title is None:
                 try:
                     # A header asking for Codex credits is honoured only on an opted-in gateway.
+                    if (
+                        run_policy.closed
+                        and not req.continue_only
+                        and not (self._order and replay.request_identity(req, self.headers))
+                    ):
+                        raise CodexCreditsDisabledError("The gateway reached --codex-cap. Use a model on Dot credits.")
                     require_codex_credits(state.config.allow_codex_credits, f"The {plane} plane")
                 except CodexCreditsDisabledError as exc:
                     # Retain the requested billing policy for refused plane overrides.
@@ -4473,14 +4862,18 @@ def create_http_server(
                         account=self._router.config.id,
                         messages=self._messages,
                     )
-                    with replay.live_stream(
-                        pctx.codex_home,
-                        key if req.stream else None,
-                        self,
-                        req=req if environment.mode == "none" else None,
-                        principal=principal.principal_id,
-                        account=self._router.config.id,
-                        plane=plane,
+                    with (
+                        nullcontext(True)
+                        if self._ordered_owner
+                        else replay.live_stream(
+                            pctx.codex_home,
+                            key if req.stream else None,
+                            self,
+                            req=req if environment.mode == "none" else None,
+                            principal=principal.principal_id,
+                            account=self._router.config.id,
+                            plane=plane,
+                        )
                     ) as owner:
                         if not owner:
                             self._log_join(log, started)
@@ -4561,14 +4954,18 @@ def create_http_server(
                         messages=self._messages,
                         live=True,
                     )
-                with replay.live_stream(
-                    pctx.codex_home,
-                    live_key if req.stream else None,
-                    self,
-                    req=req if environment.mode == "none" else None,
-                    principal=principal.principal_id,
-                    account=req.account_scope,
-                    plane=plane,
+                with (
+                    nullcontext(True)
+                    if self._ordered_owner
+                    else replay.live_stream(
+                        pctx.codex_home,
+                        live_key if req.stream else None,
+                        self,
+                        req=req if environment.mode == "none" else None,
+                        principal=principal.principal_id,
+                        account=req.account_scope,
+                        plane=plane,
+                    )
                 ) as owner:
                     if not owner:
                         self._log_join(log, started)
@@ -4595,10 +4992,21 @@ def create_http_server(
                         if receipt and (receipt.data.get("state") == "complete" or "terminal_limit" in receipt.data):
                             self._replay(receipt, log, started)
                             return
+                        self._check_credit_submission(plane == "subagent", receipt and receipt.data, req)
                         if not self._admit_producer(wire):
                             return
+                        if self._order and plane == "subagent":
+                            self._codex_member = pctx.codex_home
+                            if not (receipt and receipt.data):
+                                self._codex_ticket = codex_limits.admit(pctx.codex_home)
                         if plane == "worker" and not (receipt and receipt.data):
-                            dot_limits.admit(pctx.codex_home)
+                            if self._order:
+                                dot_limits.admit(
+                                    pctx.codex_home,
+                                    test_due=partial(state.limit_waits.test, pctx, limit_wait.PROBE_TIMEOUT_S),
+                                )
+                            else:
+                                dot_limits.admit(pctx.codex_home)
                         self._serve_worker(
                             principal,
                             body,
@@ -4624,6 +5032,8 @@ def create_http_server(
                 raise PolicyRefusal(replayed=True)
             if (
                 receipt
+                and not self._recover_credit
+                and not (self._order and receipt.data.get("partial_quota"))
                 and "terminal_limit" in receipt.data
                 and (self._continuable(req) or receipt.data.get("partial_quota") and self._portable_worker(req))
             ):
@@ -4715,6 +5125,17 @@ def create_http_server(
                 # The original turn ran. Even a forced retry must use a fresh request identity.
                 fields = receipt.data["terminal_limit"]
                 headers = {"X-Should-Retry": "false"}
+                if (code := fields.get("code")) in _CODEX_QUOTA_CODES:
+                    self._log_generation(log, started, status=429, route="local", error_code=code)
+                    self._send_error(
+                        429,
+                        "The original turn reached a Codex usage limit. Use a new request key for new work.",
+                        err_type="rate_limit_error",
+                        err_code=code,
+                        extra_headers=headers,
+                        retryable=False,
+                    )
+                    return
                 remaining = dot_limits.refresh_age(fields).pop("retry_after_ms", 0)
                 if remaining:
                     headers["Retry-After"] = str(max(1, math.ceil(remaining / 1000)))
@@ -4866,6 +5287,10 @@ def create_http_server(
 
         def _serve_pool_attempt(self, principal, req, log, started, environment, body, response_id):
             router = self._router
+            self._pool_portable = False
+
+            def note_portability(can_move):
+                self._pool_portable = can_move
 
             def uses_codex(member):
                 return router.limits_for(member.profile.codex_home) is codex_limits
@@ -5029,7 +5454,7 @@ def create_http_server(
                     if window
                     else partial(member_window, ctx, bundle, request.model, request.effort, first)
                 )
-                request.full_history = attempt.failover or request.untrimmed
+                request.full_history = bool(self._order) or attempt.failover or request.untrimmed
                 # A repeat can read a saved answer without consulting a changed catalog.
                 if request.full_history and not resume:
                     from .provider_bridge import move_budget_chars, render_transcript
@@ -5101,6 +5526,7 @@ def create_http_server(
                         )
                     ):
                         raise pool.PoolError("pool_uncertain")
+                    self._check_credit_submission(codex, saved, request)
                     if not self._producer:
                         self._producer = state.concurrency_sem.acquire(False)
                         if not self._producer:
@@ -5217,6 +5643,8 @@ def create_http_server(
                         shares.admit(subjects, conversation, run=run if codex else None)
 
                 def leave(attempt, conversation):
+                    if req.continue_only:
+                        raise pool.PoolError("pool_replay_required")
                     ctx = attempt.member.profile
                     bundle = dispatcher._get_clients(ctx)
                     attempt.request.account_scope = _account_id(bundle, attempt.member)
@@ -5235,12 +5663,6 @@ def create_http_server(
                     bundle = dispatcher._get_clients(ctx)
                     attempt.request.account_scope = _account_id(bundle, attempt.member)
                     return state.bridge.worker_window(ctx, bundle, attempt.request, attempt.principal_id)
-
-                def starts_anew(attempt):
-                    ctx = attempt.member.profile
-                    bundle = dispatcher._get_clients(ctx)
-                    attempt.request.account_scope = _account_id(bundle, attempt.member)
-                    return state.bridge.starts_anew(ctx, bundle, attempt.request, attempt.principal_id)
 
                 def signed_out(member):
                     if revoked_sign_in(member.profile.codex_home):
@@ -5270,6 +5692,8 @@ def create_http_server(
 
                 with router.dispatch(
                     req,
+                    share_identity=self._share_identity if self._order else None,
+                    on_portability=note_portability if self._order else None,
                     admit_member=admit_member,
                     admit_continuation=admit_continuation,
                     admit_incoming=partial(admit_member, require_open_account=True),
@@ -5278,7 +5702,7 @@ def create_http_server(
                     client_home=self._client_home,
                     leave=leave,
                     windows=pool.Windows(first_window, largest_window, fits),
-                    starts_anew=starts_anew,
+                    starts_anew=self._starts_anew,
                     signed_out=signed_out,
                     refusal_history=self._refusals,
                     principal_id=principal.principal_id,
@@ -5307,7 +5731,9 @@ def create_http_server(
                     if isinstance(ex, replay.Receipt):
                         log.update(route="local", replay_outcome="invalid")
                         if "terminal_limit" in ex.data:
-                            turn.finish(error_code=dot_limits.WORKER, output_items=())
+                            turn.finish(
+                                error_code=ex.data["terminal_limit"].get("code", dot_limits.WORKER), output_items=()
+                            )
                             self._replay(ex, log, started)
                             return
                         items = ex.response_items()
@@ -5386,7 +5812,7 @@ def create_http_server(
             requested_window = req.context_window
             preferred = self.headers.get("x-dot-bridge-preferred-model")
             omitted = not body.get("model")
-            if plane == "worker" and (preferred == req.model or omitted):
+            if not self._order and plane == "worker" and (preferred == req.model or omitted):
                 from .model_health import refused_models, selected_default
 
                 preferred = req.model
@@ -5528,6 +5954,7 @@ def create_http_server(
                 target = state.config.fallback_plane
                 if (
                     reattaching
+                    or self._order
                     or target in ("none", plane)
                     or exc.code == dot_limits.WORKER
                     and (target == "subagent" or dot_limits.retry_fields(exc))
@@ -5620,7 +6047,10 @@ def create_http_server(
 
         def _attempt_id(self, name):
             """Attempts of one response need their own names, or the ledger keeps only the last one."""
-            return f"{name}-wait{self._limit.attempts}" if self._limit else name
+            if not self._limit:
+                return name
+            payer = f"-{self._order[self._credit_index][0]}" if self._order else ""
+            return f"{name}-wait{self._limit.attempts}{payer}"
 
         def _disconnected(self):
             try:
@@ -5655,7 +6085,8 @@ def create_http_server(
 
             def unrun_alternative(error):
                 if (
-                    error.code != "model_unavailable"
+                    self._order
+                    or error.code != "model_unavailable"
                     or self._stream_started
                     or (
                         not turn
@@ -5756,6 +6187,11 @@ def create_http_server(
                 # A terminal can arrive while collecting the confirmation fields, even with zero wait.
                 early = ex.early_failure()
                 if early is not None:
+                    if self._order and ex.mode not in ("continue", "resume"):
+                        # No earlier response accounted for calls on this new handle.
+                        usage = ex.handle.usage
+                        self._record_failed_credit(ex, usage)
+                    self._check_ordered_refusal(ex.handle, early.code)
                     if early.code == "turn_timeout":
                         early = BridgeError(worker_timeout_message(config.worker_turn_timeout_s), code=early.code)
                     self._rpc = _rpc_fields(early)
@@ -5765,6 +6201,8 @@ def create_http_server(
                         return candidate
                     if failure.code == dot_limits.WORKER:
                         limit_wait.recorded(ex.handle)
+                    if self._order and not ex._output_seen:
+                        self._advance_credit(failure, handle=ex.handle)
                     self._hold_limit(failure, response_id=response_id, admitted=True)
                     self._send_classified_error(
                         failure,
@@ -5845,11 +6283,30 @@ def create_http_server(
                     ex.error_code = failure.code
                     ex.final_status = ex.final_status or "failed"
                 # A stream that waits for a window begins a new turn afterwards. It must not join the refused one.
-                waits = self._holding and self._codex_route() and ex.error_code in _CODEX_QUOTA_CODES
-                limited = waits or ex.error_code == dot_limits.WORKER
+                # A keyed retry must not turn an ordered partial answer into a fresh admission.
+                ordered_output = bool(
+                    self._order and ex.error_code and (ex._output_seen or self._produced_output(ex.handle))
+                )
+                codex_limit = ex.error_code in _CODEX_QUOTA_CODES and (
+                    self._holding
+                    and self._codex_route()
+                    or self._order
+                    and billing_of(ex.route) == "codex"
+                    and (self._holding or ordered_output)
+                )
+                limited = codex_limit or ex.error_code == dot_limits.WORKER
                 if limited and req.receipt and req.receipt.data.get("state") == "active":
-                    fields = _limit_fields(getattr(ex.handle, "upstream_error", None), {})
-                    req.receipt.save(**(req.receipt.data | {"terminal_limit": fields, "partial_quota": partial_quota}))
+                    fields = (
+                        {"code": ex.error_code}
+                        if codex_limit
+                        else _limit_fields(getattr(ex.handle, "upstream_error", None), {})
+                    )
+                    req.receipt.save(
+                        **(
+                            req.receipt.data
+                            | {"terminal_limit": fields, "partial_quota": partial_quota or ordered_output}
+                        )
+                    )
                 self._finish_worker_log(ex, req, log, started, status, pctx, bundle, fallback, usage)
                 self.server.answered(self.connection)
                 if turn and not published:
@@ -5867,11 +6324,14 @@ def create_http_server(
                         if status == 200
                         else None,
                         error_code=ex.error_code or ("client_disconnected" if client_gone else None),
-                        repeatable=self._retrying_pool
-                        or spent
-                        and self._portable_worker(req)
-                        or ex.error_code == dot_limits.WORKER
-                        and (self._continuable(req) or partial_quota and self._portable_worker(req)),
+                        repeatable=not ordered_output
+                        and (
+                            self._retrying_pool
+                            or spent
+                            and self._portable_worker(req)
+                            or ex.error_code == dot_limits.WORKER
+                            and (self._continuable(req) or partial_quota and self._portable_worker(req))
+                        ),
                     )
 
         def _finish_worker_log(
@@ -5911,11 +6371,14 @@ def create_http_server(
             self._log_generation(
                 log, started, status=status, outcome=ex.final_status or "unknown", error_code=code, **fields
             )
+            attempt = hedge.attempt_fields(ex)
+            if self._order and (self._holding or self._router and self._retrying_pool):
+                attempt["winner"] = False
             self._record_ledger(
                 pctx,
                 bundle,
                 plane=fields["route"],
-                **hedge.attempt_fields(ex),
+                **attempt,
                 response_id=ex.response_id,
                 model_calls=ex.model_calls or None,
                 model_ms=ex.model_ms,
@@ -5957,6 +6420,9 @@ def create_http_server(
                         raise ConnectionAbortedError
                 if self.server.closing.is_set() and out.kind != "end":
                     raise _gateway_stops()
+                if out.kind == "end" and out.status == "failed":
+                    self._record_failed_credit(ex, out.usage)
+                    self._check_ordered_refusal(ex.handle, out.code)
                 if delivered and self._stream_started and out.kind == "end" and out.code in _WORKER_QUOTA_CODES:
                     # The one stream that ends without its last event, on purpose. A client asks again after such an
                     # end, and behind a pool the next account answers. A named limit would end its work for good.
@@ -5995,6 +6461,22 @@ def create_http_server(
                 if out.kind == "keepalive":
                     continue
                 if (
+                    self._order
+                    and out.kind == "end"
+                    and out.status == "failed"
+                    and not delivered
+                    and not ex._output_seen
+                ):
+                    if out.code == dot_limits.WORKER:
+                        limit_wait.recorded(ex.handle)
+                    cause = getattr(ex.handle, "upstream_error", None)
+                    self._advance_credit(
+                        cause
+                        if isinstance(cause, BridgeError) and cause.code == out.code
+                        else BridgeError(out.message or "Usage refused", code=out.code),
+                        handle=ex.handle,
+                    )
+                if (
                     out.kind == "end"
                     and out.status == "failed"
                     and ex.route != "subagent"
@@ -6004,6 +6486,11 @@ def create_http_server(
                     refusal = BridgeError(out.message or "Dot usage limit reached.", code=dot_limits.WORKER)
                     refusal.__cause__ = getattr(ex.handle, "upstream_error", None)
                     self._hold_limit(refusal, response_id=ex.response_id, admitted=True)
+                if self._order and out.kind == "end" and out.status == "completed":
+                    credit = billing_of(ex.route)
+                    if credit == "codex":
+                        run_policy.count(gateway_token_counts(out.usage).get("total_tokens"))
+                    self._note_credit(credit, self._credit_reason, paid=self._credit_reason != "tool_continuation")
                 if out.kind == "end" and out.status == "completed" and self._codex_ticket:
                     codex_limits.served(self._codex_ticket)
                 yield out
@@ -6231,7 +6718,7 @@ def create_http_server(
                 elif out.kind == "end":
                     usage = dict(out.usage)
                     if out.status == "completed":
-                        if not enc.artifacts and req.receipt:
+                        if not enc.artifacts and (req.receipt or req.ordered_output):
                             message = enc.result(usage)["choices"][0]["message"]
                             self._output_items = chat_to_responses({"messages": [message], "model": req.model})["input"]
                         chunks = enc.finish(usage, include_usage=include_usage)
@@ -6798,13 +7285,14 @@ def create_http_server(
         state.dot_pool = pool.DotPool(
             pool_config,
             capacity=config.pool_slots,
+            ordered_credits=bool(orders),
             prefer_expiring_windows=bool(config.pool_profiles),
             probe=probe,
             verify_login=verify_login,
             test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),
             closed=lambda member: shares.closed("account", member.profile.name),
         )
-        if config.codex_models:
+        if config.codex_models or any(c == "codex" for order in orders.values() for c, _ in order):
             state.codex_pool = pool.DotPool(
                 replace(
                     pool_config,
@@ -6819,6 +7307,11 @@ def create_http_server(
                 limits=codex_limits,
                 closed=lambda member: shares.paused(member.profile.name, "codex"),
             )
+
+            if orders:
+                # Both payers reserve the same member slots, including slots added by a grant refresh.
+                state.codex_pool._condition = state.dot_pool._condition
+                state.codex_pool._load = state.dot_pool._load
 
         if config.dot_model_members:
             from .pool_credits import MemberCredits, assignments

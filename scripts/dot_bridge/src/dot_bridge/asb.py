@@ -4675,6 +4675,9 @@ class AsbTurnDriver:
                 self._replay_spent()
                 refused = False
         if refused:
+            if self.turn_id:
+                # The read failed. No lookup confirmed a terminal refusal of the submitted turn.
+                exc.submission = "started"
             self.upstream_error = exc
             code, message = classify_turn_error(exc)
             self._finish(TURN_FAILED, code=code, message=message)

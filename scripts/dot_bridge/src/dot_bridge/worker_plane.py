@@ -2922,6 +2922,14 @@ class WorkerPool:
             # The in-memory session stays authoritative for this process; the row is healed on next write.
             session.confirmed.setdefault("registry_error", type(exc).__name__)
 
+    def bound_origin(self, key: str) -> str | None:
+        """Origin of a worker created before its binding recorded credit history."""
+        with self._lock:
+            session = self._sessions.get(key)
+        if session is not None:
+            return session.origin
+        return (self._row(key_hash(key)) or {}).get("origin")
+
     def requested_window(self, key: str) -> int | None:
         """The context window that the worker of this key was made with, also if it is archived."""
         with self._lock:

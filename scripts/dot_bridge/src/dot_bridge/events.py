@@ -70,6 +70,7 @@ MESSAGES = {
     "gateway.started": "gateway started",
     "gateway.stopped": "gateway stopped",
     "gateway.limited": "gateway refused a request at a limit",
+    "gateway.credit_change": "gateway changed the credit for a model",
     "gateway.open": "gateway accepts requests again",
     "signin.ending": "sign-in ends within 30 minutes",
     "signin.ended": "the service ended the sign-in",
@@ -168,13 +169,29 @@ def _decode(line):
     version = row.get("version", 1)
     if type(version) is not int or version != 1 or not isinstance(row.get("kind"), str) or row["kind"] not in MESSAGES:
         raise ValidationError("Unsupported event journal format. Check the bridge version.")
+    value = row.get("value")
+    if row["kind"] == "gateway.credit_change":
+        if not (
+            isinstance(value, dict)
+            and value.get("billing") in ("dot", "codex")
+            and value.get("fallback_from") in ("dot", "codex")
+            and isinstance(value.get("fallback_reason"), str)
+        ):
+            raise ValidationError("Invalid credit change in the event journal.")
+        reason = value["fallback_reason"]
+        row["value"] = {
+            "billing": value["billing"],
+            "fallback_from": value["fallback_from"],
+            "fallback_reason": reason if re.fullmatch(r"[a-z0-9_]{1,80}", reason) else "model_unavailable",
+        }
+    elif "value" in row and type(value) is not int:
+        raise ValidationError("Invalid event journal record.")
     if (
         type(row.get("seq")) is not int
         or row["seq"] < 1
         or not isinstance(row.get("subject"), str)
         or type(row.get("at")) not in (int, float)
         or not -62135596800 <= row["at"] < 253402300799
-        or ("value" in row and type(row["value"]) is not int)
     ):
         raise ValidationError("Invalid event journal record.")
     row["subject"] = _label(row["subject"])

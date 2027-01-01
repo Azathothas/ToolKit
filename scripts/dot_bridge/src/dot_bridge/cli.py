@@ -34,6 +34,7 @@ from .analytics import AnalyticsLedger, QuotaInspector, client_context, discover
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_effort
 from .auth import AuthManager, hide_identity, load_auth_file
 from .backend import DotsBackendClient, dot_display_label
+from . import credit_order
 from .credits import describe as describe_codex_credits
 from .credits import refuse_codex_fallback, require_codex_credits
 from .delegate import DelegationManager
@@ -2348,6 +2349,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     add_idle_refresh_argument(p_serve)
     add_confirm_wait_argument(p_serve, managed=False)
+    credit_order.add_arguments(p_serve)
     add_limit_wait_argument(p_serve, default=DEFAULT_LIMIT_WAIT)
     add_older_release_argument(p_serve)
     p_serve.add_argument("--pool-slots", type=int, default=8, help="Concurrent requests per Dot pool member.")
@@ -2439,7 +2441,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "--allow-codex-credits",
         action="store_true",
         help="Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the "
-        "x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.",
+        "x-dot-bridge-plane header, in explicit credit orders and in /mcp tools. Off by default.",
     )
     p_serve.add_argument(
         "--dots-only",
@@ -2452,7 +2454,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         choices=["none", "room", "subagent"],
         default="none",
         help="Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) "
-        "or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in "
+        "or room (Dot credits). Use --credits to order payers. Plane fallback is reported in "
         "the x-dot-bridge-route and x-dot-bridge-fallback-from headers.",
     )
     p_serve.add_argument("--default-model", help="Model for requests that name none.")
@@ -4493,6 +4495,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "serve":
             # Refuse a Codex-credit plane before anything starts (create_http_server checks again).
+            credit_order.parse(args.credits, args.credits_for, args.allow_codex_credits)
             refuse_codex_fallback(args.fallback_plane, "--fallback-plane")
             for flag, plane in (("--default-plane", args.default_plane), ("--force-plane", args.force_plane)):
                 if plane == "subagent":
@@ -4545,6 +4548,9 @@ def main(argv: list[str] | None = None) -> int:
                 force_plane=force_plane,
                 dot_pool=args.dot_pool,
                 pool_slots=args.pool_slots,
+                codex_cap=args.codex_cap,
+                credits=args.credits,
+                credits_for=tuple(args.credits_for or ()),
                 codex_models=tuple(args.codex_model),
                 dot_model_members=tuple(args.dot_model_member),
                 pool_profiles=tuple(s.strip() for s in args.pool_profiles.split(",")) if args.pool_profiles else (),

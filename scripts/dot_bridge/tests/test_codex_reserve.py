@@ -12,12 +12,17 @@ from test_limit_wait import PATH, clock, h, pooled, until  # noqa: F401
 from test_worker_plane import done, notif, tool_req
 
 from dot_bridge import cli, codex_limits, gateway, replay
-from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
+from dot_bridge.asb import RPC_METHODS
 from dot_bridge.errors import BridgeError
 from dot_bridge.gateway_share import CODEX, Shares
 from dot_bridge.machine_link import read_json
 
 CODEX_MODEL, DOT_MODEL = "gpt-6.3-astra", "gpt-6.2-sol"
+
+
+def quota_end(thread, turn):
+    error = {"codexErrorInfo": {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"}, "message": "limit"}
+    return [notif("turnCompleted", threadId=thread, turn={"id": turn, "status": "TURN_STATUS_FAILED", "error": error})]
 
 
 @pytest.fixture
@@ -53,8 +58,7 @@ def reserve(h, clock, monkeypatch, tmp_path):  # noqa: F811
         credits = "codex" if thread in started else "dot"
         turns.append((names[thread], credits))
         if credits == "codex" and names[thread] in full or credits == "dot" and limited[names[thread]]:
-            info = {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"}
-            return [_unwrap_asb_error(RPC_METHODS["ATTACH"], None, {"codexErrorInfo": info, "message": "limit"})]
+            return quota_end(thread, turn)
         return [
             notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="OK", itemId="m"),
             done(thread, turn),

@@ -49,6 +49,7 @@ from . import __version__
 from .analytics import _ensure_private_dir
 from .asb import DEFAULT_TURN_TIMEOUT_S, MIN_MODEL_CONTEXT_WINDOW, known_efforts
 from .auth import load_refresh_report
+from . import credit_order
 from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, require_codex_credits
 from .gateway_client import _valid_proof, verified_connection
 from .errors import AuthError, BridgeError, ValidationError
@@ -140,6 +141,9 @@ class GatewaySettings:
     worker_subagents: str | None = None
     # Operator opt-in for mode subagent (Codex credits); passed to serve as --allow-codex-credits.
     allow_codex_credits: bool = False
+    codex_cap: str | None = None
+    credits: str | None = None
+    credits_for: tuple[str, ...] = ()
     usage_passthrough: bool = False
     expose_max_models: bool = True
     idle_refresh_days: int = 0
@@ -158,6 +162,14 @@ class GatewaySettings:
         for key in ("address_family", "log_level", "diagnostic_log_file"):
             if out[key] is None:
                 out.pop(key)
+        if self.codex_cap is None:
+            out.pop("codex_cap")
+        if self.credits is None:
+            out.pop("credits")
+        if self.credits_for:
+            out["credits_for"] = list(self.credits_for)
+        else:
+            out.pop("credits_for")
         if self.dot_pool is None:
             out.pop("dot_pool")
         if self.limit_wait_s == DEFAULT_LIMIT_WAIT:
@@ -183,6 +195,9 @@ _SETTING_DEFAULTS = {
         "mode",
         "port",
         "codex_bin",
+        "credits",
+        "credits_for",
+        "codex_cap",
         "log_model_names",
         "limit_wait_s",
         "dot_pool",
@@ -270,6 +285,9 @@ def gateway_settings(
     diagnostic_log_file: str | None = None,
     worker_spares: Any = None,
     worker_subagents: str | None = None,
+    credits: str | None = None,
+    credits_for=None,
+    codex_cap=None,
     allow_codex_credits: Any = None,
     idle_refresh_days: int | None = None,
     confirm_wait_seconds: float | None = None,
@@ -289,6 +307,10 @@ def gateway_settings(
         raise ValidationError(f"Gateway mode must be one of {', '.join(GATEWAY_PLANES)}.")
     if allow_codex_credits is not None and not isinstance(allow_codex_credits, bool):
         raise ValidationError(f"Gateway {GATEWAY_OPT_IN_KEY} must be true or false.")
+    credit_order.cap_value(codex_cap)
+    orders = credit_order.parse(credits, credits_for, allow_codex_credits)
+    if codex_cap is not None and not orders:
+        raise ValidationError("Use --codex-cap with --credit-order or --credits-for.")
     if billing_of(mode) == "codex":
         require_codex_credits(
             bool(allow_codex_credits),
@@ -314,9 +336,9 @@ def gateway_settings(
         from .profiles import validate_pool_name
 
         validate_pool_name(dot_pool)
-        if mode != "worker" or fallback != "none" or usage_passthrough or allow_codex_credits:
+        if mode != "worker" or fallback != "none" or usage_passthrough or (allow_codex_credits and not orders):
             raise ValidationError(
-                "Dot pools require worker mode, fallback none, no usage passthrough and no Codex credits."
+                "Dot pools require worker mode, fallback none and no usage passthrough. Enable Codex credits only with an explicit credit order."
             )
     body = (
         DEFAULT_MAX_BODY_MIB if max_body_mib is None else _int_setting("maxBodyMiB", max_body_mib, MAX_BODY_MIB_LIMITS)
@@ -438,6 +460,9 @@ def gateway_settings(
         dot_pool=dot_pool,
         usage_passthrough=usage_passthrough and billing_of(mode) == "dot",
         expose_max_models=expose_max_models,
+        codex_cap=codex_cap,
+        credits=credits,
+        credits_for=tuple(credits_for or ()),
         allow_codex_credits=bool(allow_codex_credits),
         idle_refresh_days=idle_refresh_days or 0,
         confirm_wait_seconds=DEFAULT_CONFIRM_WAIT
@@ -497,6 +522,12 @@ def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
         argv.append("--no-max-models")
     if settings.usage_passthrough:
         argv.append("--usage-passthrough")
+    if settings.codex_cap is not None:
+        argv.extend(["--codex-cap", settings.codex_cap])
+    if settings.credits:
+        argv.extend(["--credits", settings.credits])
+    for entry in settings.credits_for:
+        argv.extend(["--credits-for", entry])
     if settings.allow_codex_credits:
         argv.append("--allow-codex-credits")
     if settings.idle_refresh_days:
@@ -608,15 +639,17 @@ def listener_started(home, port, *, managed):
 
 
 def _listener_ended(root):
-    from .events import publish
+    from .events import _append
 
     marker = root / "gateway-listening.port"
     try:
         port = int(read_shared(marker))
-        marker.unlink()
-    except (OSError, ValueError):
+        stat = marker.stat()
+        # The caller releases the supervisor lease next. Another process must already be able to read the stop.
+        if _append(root.parent, "gateway.stopped", port, once=f"{port}-{stat.st_ino}-{stat.st_mtime_ns}"):
+            marker.unlink()
+    except (BridgeError, OSError, ValueError):
         return
-    publish(root.parent, "gateway.stopped", port)
 
 
 def _supervise(root, instance, argv):
@@ -964,7 +997,7 @@ def _answers_healthz(port: int) -> bool:
         return False
 
 
-def served_release(port: int) -> dict[str, str]:
+def served_release(port: int) -> dict[str, Any]:
     """What the server on this port says about its release. A gateway up to 0.2.0 says nothing."""
     try:
         with httpx.Client(trust_env=False, timeout=1) as client:
@@ -974,9 +1007,12 @@ def served_release(port: int) -> dict[str, str]:
     if not isinstance(health, dict):
         return {}
     keys = {"version": r"[0-9][0-9A-Za-z.+-]{0,63}", "started_at": r"[0-9TZ:.+-]{1,40}"}
-    return {
+    result = {
         k: health[k] for k, form in keys.items() if isinstance(health.get(k), str) and re.fullmatch(form, health[k])
     }
+    if isinstance(health.get("credit_order"), dict):
+        result["credit_order"] = health["credit_order"]
+    return result
 
 
 def _release_number(version: Any) -> tuple[int, ...]:
@@ -1124,7 +1160,12 @@ def serving(home: Path, port: int, *, config=None, token_files=()):
     if (
         config
         and config.host in ("127.0.0.1", "localhost")
-        and (not config.allow_codex_credits or getattr(config, "codex_models", ()))
+        and (
+            not config.allow_codex_credits
+            or getattr(config, "codex_models", ())
+            or getattr(config, "credits", None)
+            or getattr(config, "credits_for", ())
+        )
         and (config.force_plane or config.default_plane) in ("worker", "room")
         and config.fallback_plane in ("none", "room")
         and len(config.principals) == 1
@@ -1139,6 +1180,8 @@ def serving(home: Path, port: int, *, config=None, token_files=()):
             token_sha256=config.principals[0].token_sha256,
             settings=dict(
                 worker_max=config.worker_max,
+                **({"credits": config.credits} if getattr(config, "credits", None) else {}),
+                **({"credits_for": list(config.credits_for)} if getattr(config, "credits_for", ()) else {}),
                 codex_models=list(getattr(config, "codex_models", ())),
                 **(
                     {"mixed_credit_models": sorted({s.partition("=")[0] for s in config.dot_model_members})}
@@ -1260,6 +1303,8 @@ def _warn_occupied(out, port, home):
         if listener.pop("own_serve", False):
             # "running" is only about the managed gateway. This field says who answers on the port.
             out.update(own_serve=listener, serving="serve")
+            if "credit_order" in listener:
+                out["credit_order"] = listener.pop("credit_order")
         else:
             out.update(foreign_listener=listener, error=listener["message"], error_code="port_in_use")
         out["advisories"].append(listener["message"])
@@ -1952,6 +1997,18 @@ def manage(
             if not match or profile["backend"] != "dots":
                 raise ValidationError("gateway token requires this home's managed loopback provider.")
             expected = int(match[1])
+            if _active(root):
+                running = _read_record(root / "managed.json")
+                if (
+                    credit_order.ordered_worker(running.get("settings", {}))
+                    and running["port"] == expected
+                    and port in (None, expected)
+                ):
+                    token = _reusable_token(root / "managed-token.txt")
+                    proof = _probe(expected, token, running["instance"])
+                    if token and isinstance(proof, dict) and proof.get("credit_order"):
+                        return {"token": token}
+                    raise ValidationError("The ordered gateway did not confirm its policy. Check gateway status.")
             options = _saved_settings(home)
             require_dot_settings(options)
             if options:
@@ -2117,6 +2174,8 @@ def manage(
                     out.update(fork_queue=waits, queue_scope="gateway")
                 if placement := proof.get("last_placement"):
                     out["last_placement"] = placement
+                if "credit_order" in proof:
+                    out["credit_order"] = proof["credit_order"]
                 if waits := proof.get("limit_wait"):
                     out["limit_wait"] = waits
                 if rejected := proof.get("refused_desktop_version"):
@@ -2453,14 +2512,13 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--fallback",
         choices=(*FALLBACK_PLANES, "subagent"),
-        help="Fallback turn route: none (default) or room (Dot credits). subagent is refused because Codex "
-        "credits are never a fallback.",
+        help="Fallback turn route: none (default) or room (Dot credits). Use --credit-order for usage refusals.",
     )
     parser.add_argument(
         "--allow-codex-credits",
         action="store_true",
         default=None,
-        help="Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.",
+        help="Allow Codex credits for --mode subagent or an explicit credit order at startup.",
     )
     parser.add_argument(
         "--max-body-mib", type=int, help="Bridge limit for request bodies in MiB (default 64, range 1-256)."
@@ -2470,6 +2528,7 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     )
     add_idle_refresh_argument(parser)
     add_confirm_wait_argument(parser, managed=True)
+    credit_order.add_arguments(parser, managed=True)
     add_limit_wait_argument(parser)
     parser.add_argument(
         "--worker-turn-timeout",
@@ -2655,6 +2714,9 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         expose_max_models=False if args.no_max_models else None,
         worker_spares=args.worker_spares,
         worker_subagents=args.worker_subagents,
+        **({"codex_cap": args.codex_cap} if getattr(args, "codex_cap", None) is not None else {}),
+        **({"credits": args.credit_order} if getattr(args, "credit_order", None) is not None else {}),
+        **({"credits_for": args.credits_for} if getattr(args, "credits_for", None) else {}),
         allow_codex_credits=args.allow_codex_credits,
         codex_cli_version=args.codex_cli_version,
         desktop_version=args.desktop_version,
