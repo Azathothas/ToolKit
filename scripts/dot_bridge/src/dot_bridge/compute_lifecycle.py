@@ -283,7 +283,7 @@ def profile_lead(home):
         return _file_lead(home, (info.st_ino, info.st_mtime_ns, info.st_size))
     except FileNotFoundError:
         return None, None
-    except OSError as exc:
+    except Exception as exc:  # noqa: BLE001 - a file can hold what no reader foresaw, such as 20,000 brackets
         return None, setting_warning(f"keep_lead cannot be read ({type(exc).__name__}).")
 
 

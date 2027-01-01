@@ -29,3 +29,16 @@ def test_bad_toml_warns_like_a_bad_value(tmp_path, text):
     warning = life.profile_lead(tmp_path)[1]
     for word in ("config.toml", "keep_lead", "30m to 330m"):
         assert word in (warning or ""), warning
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["0x" + "f" * 6000, "[" * 20_000 + "]" * 20_000, "{a=" * 20_000 + "1" + "}" * 20_000],
+    ids=["huge-number", "deep-array", "deep-table"],
+)
+def test_an_absurd_value_warns_and_takes_the_default(tmp_path, value):
+    (tmp_path / "config.toml").write_text(f"[dot_bridge.compute]\nkeep_lead = {value}\n")
+    lead, warning = life.profile_lead(tmp_path)
+    assert lead is None and life.keep_lead({}, tmp_path) == life.KEEP_LEAD_S
+    for word in ("config.toml", "keep_lead", "30m to 330m", "3 h"):
+        assert word in warning, warning
