@@ -356,3 +356,23 @@ def test_check_fails_only_for_a_way_that_someone_asked_for(monkeypatch, wish, wa
     report, code = fleet.check_command(manager, SimpleNamespace(leases=["dev"], tools=None, as_json=True))
     assert report["machines"][0]["ok"] is good and code == int(not good)
     assert report["machines"][0]["tls"]["fallback"] and tls.findings(member, "dev")  # It is said in both cases.
+
+
+def test_a_guest_out_of_reach_does_not_show_an_old_way_as_fine():
+    """Seen live on 1 January: a router that hung for four minutes was only called a busy guest."""
+    now = time.time()
+    member = {
+        "guest_options": {"net": "podnet", "via": "warp"},
+        "guest_route": {"way": "warp", "since": now - 900},
+        "tls": {"state": "whole", "at": now - 300},
+        "proof": {"wall": now - 250},
+        "timer": {"last_tick": now - 5, "failed": {"at": now - 4, "contact_lost": True, "detail": "busy"}},
+    }
+    (found,) = tls.findings(member, "dev")
+    assert found["reason"] == "guest_route_unseen" and "last seen 4 min ago" in found["text"]
+    assert not tls.faults(member, "dev")  # `compute check` asks the machine itself.
+    member["timer"]["last_tick"] = now  # The next full check was good.
+    assert not tls.findings(member, "dev")
+    member["timer"]["last_tick"] = now - 5
+    member["guest_options"]["via"] = member["guest_route"]["way"] = "out"
+    assert not tls.findings(member, "dev")

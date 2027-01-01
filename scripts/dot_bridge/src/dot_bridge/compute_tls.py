@@ -75,6 +75,8 @@ def findings(member, name):
     found = []
     if text := warning(member, name):
         found.append({"reason": "guest_route", "text": text})
+    elif text := unseen(member, time.time()):
+        found.append({"reason": "guest_route_unseen", "text": text})
     if member.get("guest_trusts_proxy"):
         found.append(
             {
@@ -98,7 +100,24 @@ def faults(member, name):
     """What makes `compute check` say that a machine is not good. A guest that asked for no other way than the default
     works as well on passt, and the proxy can read both: `compute top` and `compute status` say it."""
     usual = wish(member) == "out" and member.get("guest_route", {}).get("way") == "passt"
-    return [one for one in findings(member, name) if not (usual and one["reason"] == "guest_route")]
+    # The check asks the machine itself. What the timer did not see before does not count there.
+    skip = {"guest_route_unseen", *(["guest_route"] if usual else [])}
+    return [one for one in findings(member, name) if one["reason"] not in skip]
+
+
+def unseen(member, now):
+    """A router that hangs looks like a busy guest, and the way on record is then only the last one that was seen."""
+    timer = member.get("timer") or {}
+    failed = timer.get("failed") or {}
+    seen = (member.get("proof") or {}).get("wall")
+    if wish(member) != "warp" or member.get("guest_route", {}).get("way") != "warp" or not seen or now - seen < 60:
+        return None
+    if not failed.get("contact_lost") or failed.get("at", 0) <= (timer.get("last_tick") or 0):
+        return None
+    return (
+        f"The way of this guest was last seen {int((now - seen) // 60)} min ago. Until the guest answers, "
+        "nobody knows whether it still has its network."
+    )
 
 
 def warning(member, name):
