@@ -202,7 +202,10 @@ def test_the_ssh_settings_are_json_without_a_file_too(tmp_path):
     said = launch(tmp_path, "compute", "ssh-config", "--json")
     answer = json.loads(said.stdout)
     assert said.returncode == 0 and answer["hosts"] == [] and answer["route"] == "auto"
-    assert answer["config"].startswith("Host *.dbr") and answer["config"] == launch(tmp_path, "compute", "ssh-config").stdout
+    assert (
+        answer["config"].startswith("Host *.dbr")
+        and answer["config"] == launch(tmp_path, "compute", "ssh-config").stdout
+    )
 
 
 def test_a_list_of_answers_names_each_part_and_the_whole():
@@ -227,7 +230,9 @@ def test_a_code_never_takes_the_place_of_another_field():
     assert with_codes({"state": "ready", "reason": "ready"}, 0) == {"state": "ready", "reason": "ready"}
     # The command of the user failed on the machine. The bridge refused nothing.
     assert "code" not in with_codes({"job": {"state": "ended", "exit_code": 3}}, 3, "job")
-    assert "code" not in with_codes({"machines": [{"name": "a", "exit_code": 3, "stdout": ""}]}, 0, "each")["machines"][0]
+    assert (
+        "code" not in with_codes({"machines": [{"name": "a", "exit_code": 3, "stdout": ""}]}, 0, "each")["machines"][0]
+    )
     setup = {"state": "ready", "reason": "ready", "setup": {"state": "ended", "exit_code": 2}}
     assert with_codes(setup, 1, "up")["code"] == "setup_failed" and setup["reason"] == "ready"
     short = {"state": "degraded", "reason": "short_grant", "code": "short_grant"}
@@ -238,8 +243,8 @@ def test_a_code_never_takes_the_place_of_another_field():
 
 def test_a_copy_that_lost_its_line_says_so_in_json(monkeypatch):
     """It ended with 75 and an empty stdout."""
-    from types import SimpleNamespace
     from contextlib import nullcontext
+    from types import SimpleNamespace
 
     from dot_bridge import compute_copy
 
@@ -270,8 +275,16 @@ def test_a_preview_that_went_well_has_no_code():
     "line, code, said",
     [
         ("mcp --max-wait-seconds 0", "validation_error", "--max-wait-seconds must be from 1 to 120, not 0."),
-        ("mcp --max-result-chars 100001", "validation_error", "--max-result-chars must be from 1 to 100000, not 100001."),
-        ("mcp --result-root @file", "result_file_refused", "--result-root: @file is no folder. Name an existing folder."),
+        (
+            "mcp --max-result-chars 100001",
+            "validation_error",
+            "--max-result-chars must be from 1 to 100000, not 100001.",
+        ),
+        (
+            "mcp --result-root @file",
+            "result_file_refused",
+            "--result-root: @file is no folder. Name an existing folder.",
+        ),
         ("mcp --result-root @file-no", "result_file_refused", "--result-root: @file-no does not exist."),
         ("serve --token-file @folder", "validation_error", "The token file is a folder: "),
         ("mcp --profiles nobody", "validation_error", "dot_bridge profiles lists them."),
@@ -315,7 +328,9 @@ def test_a_server_tells_its_port_as_json(tmp_path, more):
     try:
         said = json.loads(server.stdout.readline())
         assert said["status"] == "listening" and said["url"].endswith(f":{said['port']}") and said["port"] > 0
-        ask = urllib.request.Request(said["url"] + "/healthz", headers={"Authorization": "Bearer made-up-for-this-test"})
+        ask = urllib.request.Request(
+            said["url"] + "/healthz", headers={"Authorization": "Bearer made-up-for-this-test"}
+        )
         with urllib.request.urlopen(ask, timeout=20) as answer:
             assert answer.status == 200
     finally:

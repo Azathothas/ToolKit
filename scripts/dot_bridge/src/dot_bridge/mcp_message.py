@@ -3,9 +3,10 @@
 
 Three things go further than the letter of the specification, because real clients do them:
 
-- A request before `initialize` is answered, and a second `initialize`, too. Up to revision 2025-11-25 only the client is
-  told that it SHOULD NOT send one early, and no revision speaks of a second. Revision 2026-07-28 has no handshake at
-  all: each request stands alone. Tools that need a session over HTTP refuse for themselves (mcp_compute.http_owner).
+- A request before `initialize` is answered, and a second `initialize` is, too. Up to revision 2025-11-25 only the
+  client is told that it SHOULD NOT send one early, and no revision speaks of a second. Revision 2026-07-28 has no
+  handshake at all: each request stands alone. Tools that need a session over HTTP refuse for themselves
+  (mcp_compute.http_owner).
 - A request without `jsonrpc` is answered. It is the form of JSON-RPC 1.0, and JSON-RPC 2.0 (section 3) says that
   implementations should try to handle it. Any other version than "2.0" is refused.
 - `arguments` and `cursor` can be null, and fields of `initialize` can be missing or null. Serializers write null for a
@@ -45,7 +46,7 @@ def refusal(message):
 
 
 def drop_output(stream):
-    """The client is gone. Else Python writes the rest of the buffer once more at its end: a traceback, exit code 120."""
+    """The client is gone. Else Python writes the rest of the buffer again at its end: a traceback, exit code 120."""
     try:
         nowhere = os.open(os.devnull, os.O_WRONLY)
         try:

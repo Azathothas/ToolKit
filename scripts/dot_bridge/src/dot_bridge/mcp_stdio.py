@@ -121,9 +121,7 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
     }
 )
 # They move files of the computer that runs the server, and only below one folder of it.
-FILE_TOOLS = frozenset(
-    {"dot_upload_file", "dot_download_file", "compute_push", "compute_pull", "env_push", "env_pull"}
-)
+FILE_TOOLS = frozenset({"dot_upload_file", "dot_download_file", "compute_push", "compute_pull", "env_push", "env_pull"})
 
 
 def files_off(http: bool) -> str:

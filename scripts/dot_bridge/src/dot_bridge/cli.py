@@ -374,9 +374,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                     issue["argument"] = "handle, --ttl"
                     text = "Supply a lease and either --ttl DURATION or --to-most. No work was admitted."
             if json_errors:
-                raise ValidationError(
-                    text, details=dict(issue, pre_admission=True, next={"command": help_line})
-                )
+                raise ValidationError(text, details=dict(issue, pre_admission=True, next={"command": help_line}))
             super().error(text)
 
     class UseHelp(argparse._HelpAction):
@@ -1394,7 +1392,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     keep.add_argument("--renew-below", metavar="DURATION", help="Renew this lease with 30m to 330m left (default: 3h).")
     span = keep.add_mutually_exclusive_group()
     span.add_argument("--for", dest="keep_for", metavar="DURATION", help="Keep it from now, for example 48h.")
-    span.add_argument("--until", metavar="TIME", help="Keep it until a time such as 2030-12-31T18:00 (local) or 2030-12-31T18:00Z (UTC).")
+    span.add_argument(
+        "--until",
+        metavar="TIME",
+        help="Keep it until a time such as 2030-12-31T18:00 (local) or 2030-12-31T18:00Z (UTC).",
+    )
     span.add_argument("--off", action="store_true", help="Stop renewing. The lease ends with its service grant.")
     p_models = _add(
         "models",
@@ -3636,7 +3638,9 @@ def _result_root(option, path):
 def _file_root(path):
     """A server with a wrong folder for files still does everything else, so it says so and starts."""
     if why := _no_folder(path):
-        sys.stderr.write(f"dot_bridge: --allowed-file-root: {path} {why}. The file tools refuse until it is a folder.\n")
+        sys.stderr.write(
+            f"dot_bridge: --allowed-file-root: {path} {why}. The file tools refuse until it is a folder.\n"
+        )
         sys.stderr.flush()
     return Path(path)
 

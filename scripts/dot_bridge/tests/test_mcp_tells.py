@@ -4,10 +4,10 @@
 import json
 
 import pytest
+from test_agent_answers import launch
 
 from dot_bridge.mcp_stdio import McpDispatcher
 from dot_bridge.profiles import resolve_profile
-from test_agent_answers import launch
 
 TRANSFERS = {
     "full": ("dot_upload_file", "dot_download_file", "compute_push", "compute_pull", "env_push", "env_pull"),

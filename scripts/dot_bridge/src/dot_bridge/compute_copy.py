@@ -965,7 +965,9 @@ def several(args, pairs, argv, forward, manager=None):
             stop.set()
             pool.shutdown(wait=True, cancel_futures=True)
             results = [
-                row if "exit_code" in row else {"destination": name, "exit_code": 130, "reason": STOPPED, "code": "interrupted"}
+                row
+                if "exit_code" in row
+                else {"destination": name, "exit_code": 130, "reason": STOPPED, "code": "interrupted"}
                 for name, row in state.items()
             ]
         else:

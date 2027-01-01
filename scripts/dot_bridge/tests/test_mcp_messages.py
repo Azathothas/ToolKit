@@ -10,13 +10,13 @@ import sys
 import time
 
 import pytest
-
-from dot_bridge.mcp_stdio import McpDispatcher
-from dot_bridge.profiles import resolve_profile
 from test_mcp_front import CALL, HELLO, LIST, READY, plain_environment
 from test_mcp_front import session as session
 from test_mcp_remote import remote as remote
 from test_mcp_remote import rpc
+
+from dot_bridge.mcp_stdio import McpDispatcher
+from dot_bridge.profiles import resolve_profile
 
 PING = {"jsonrpc": "2.0", "id": 7, "method": "ping"}
 
@@ -78,7 +78,8 @@ def test_a_handshake_with_a_wrong_type_names_the_field(ask, field, value):
 )
 def test_a_short_handshake_still_works(ask, params):
     """Small clients and health checks leave fields out. PHP writes an empty object as []."""
-    answer = ask(dict(HELLO, params=params) if params is not None else {k: v for k, v in HELLO.items() if k != "params"})
+    message = {k: v for k, v in HELLO.items() if k != "params"} | ({} if params is None else {"params": params})
+    answer = ask(message)
     assert answer["result"]["protocolVersion"] == "2025-06-18"
 
 
