@@ -41,11 +41,10 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "6d582c927d1404b395715e45f9f9e72e529c0ef8181d68898333d3ecc70f98bb"  # PinnedSha256
+KIT_DIGEST = "8377a73e162041a7f4003e9ab465e58c550f4da36f01c12c8c39b505280db207"  # PinnedSha256
 STAGE_DIGEST = "7f484187ca42eb156b988a63a54c2b76aaf879d7c25a014fc3dc166aa3e1d5b3"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
-    "944f5e178cc6894511b326a4ed92847a9e533ff9a49fa5436d2848d7463753a1",  # PinnedSha256, 85f12e2b
     "e7e809b42c2ed4e9238e701c53076323b67e49f83e482ea3e52bafaceaa8f194",  # PinnedSha256, e3b40b21
     "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314",  # PinnedSha256, release 0.2.3 and 0.2.4
     "4b9af05e97e9911565961117e510f26c14e855bc369eae6c15de346f8db588d1",  # PinnedSha256, 1c8386aa
@@ -317,7 +316,8 @@ def fetch_files(manager, worker, row, seen, own, net, *, runs=False):
     from .compute_repeat import tell
     from .guest_kit import release_cache
 
-    files = release_cache.wanted(own["kit.pin"].decode("ascii"))
+    manifest = own["kit.pin"].decode("ascii")
+    files = release_cache.wanted(manifest)
     if net != "podnet":
         files.pop("podnet", None)
     missing = {name: source for name, source in files.items() if not {name, source[0]} & set(seen["have"])}
@@ -333,6 +333,7 @@ def fetch_files(manager, worker, row, seen, own, net, *, runs=False):
     asked = {
         "missing": {digest: url for digest, url in missing.values()},
         "keep": [digest for digest, _ in files.values()],
+        "other": dict(release_cache.current_router(manifest)[1:]),
     }
     try:
         argv = ["python3", "-IB", "-c", program, "--fetch", worker, json.dumps(asked)]
@@ -631,6 +632,15 @@ def old_kernels(home):
     return " ".join(old_kernel_lines(found)) or None
 
 
+def older_programs(worker, row):
+    """The same line for one guest, for its status."""
+    from .compute_session import alias_of
+
+    name = alias_of(row["compute"]) or worker
+    lines = old_kernel_lines([(name, old_kernel(row), old_router(row))])
+    return {"older_programs": lines[0]} if lines else {}
+
+
 def fetch_before_stop(manager, worker, row):
     """What a restart needs beside the image, while the guest still runs. A failure changes nothing."""
     files, _ = read_kit()
@@ -902,6 +912,8 @@ def command(manager, args):
                 data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
                 data["host_fingerprint"] = compute_keys.fingerprint(observed["host_key"])
         out = {"handle": worker, **data}
+        if args.guest_action == "status":
+            out |= older_programs(worker, row)
         if args.guest_action == "restart" and (member.get("restart") or {}).get("requested"):
             from .compute_admission import GUEST_RESTARTS
 

@@ -296,6 +296,20 @@ def test_without_the_network_program_of_today_nothing_starts(machine):
 
 
 @linux
+@pytest.mark.parametrize("fault", ["absent", "another file"])
+def test_the_second_address_of_the_network_program_serves_a_start(machine, fault):
+    f = machine
+    f.earlier_router(f.program.own)
+    _, (_, second) = release_cache.current_router(f.program.own["kit.pin"].decode())
+    (f.curl / ROUTER_ASSET).rename(f.curl / second.rsplit("/", 1)[1])
+    if fault == "another file":
+        (f.curl / ROUTER_ASSET).write_bytes(EARLIER_ROUTER)
+    f.prepare()
+    assert (f.root / "in/podnet").read_bytes() == ROUTER
+    assert f.asked() == [ROUTER_ASSET, second.rsplit("/", 1)[1]] and len(list((f.root / "fetched").iterdir())) == 1
+
+
+@linux
 def test_a_restart_brings_the_network_program_and_a_running_guest_keeps_its_own(machine):
     f = machine
     f.earlier_router(f.program.own)
@@ -496,6 +510,32 @@ def test_an_outage_of_the_download_does_not_keep_a_guest_down(machine):
     member = f.m.record(HANDLE)["compute"]
     assert f.actions()[1:] == [("up", sha(KERNEL))] and "guest_fetch_failed" not in member
     assert updater.old_kernels_line(f.m.home) is None
+
+
+@linux
+def test_an_outage_leaves_the_earlier_network_program_until_the_next_start(machine, monkeypatch):
+    """As with the kernel: the timer brings the guest back, the lines name it, and the next start takes the new one."""
+    from dot_bridge import compute_machine
+
+    f = machine
+    f.earlier_router(f.old)
+    old_release_runs(f)
+    (f.root / "in/podnet").write_bytes(EARLIER_ROUTER)
+    for path in (f.root / "fetched").iterdir():
+        path.unlink()
+    (f.curl / ROUTER_ASSET).rename(f.curl / "away")
+    guest.control(f.m, HANDLE, f.row, "up")
+    assert f.actions() == [("up", OLD_KERNEL)] and (f.root / "in/podnet").read_bytes() == EARLIER_ROUTER
+    member = f.m.record(HANDLE)["compute"]
+    assert member["guest_router"] == sha(EARLIER_ROUTER) and "podnet" in member["guest_fetch_failed"]["detail"]
+    monkeypatch.setattr(compute_machine, "OLD_ROUTERS", {sha(EARLIER_ROUTER)})
+    assert "and runs an older network program" in guest.older_programs(HANDLE, f.row)["older_programs"]
+    (f.curl / "away").rename(f.curl / ROUTER_ASSET)
+    guest.control(f.m, HANDLE, f.row, "up")
+    member = f.m.record(HANDLE)["compute"]
+    assert (f.root / "in/podnet").read_bytes() == ROUTER and member["guest_router"] == sha(ROUTER)
+    assert f.actions()[1:] == [("up", sha(KERNEL))] and "guest_fetch_failed" not in member
+    assert "network program" not in str(guest.older_programs(HANDLE, f.row))
 
 
 @linux

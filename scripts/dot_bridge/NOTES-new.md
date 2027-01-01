@@ -2,7 +2,7 @@
 
 `dot_bridge` lets programs on your computer use a Dot, a personal assistant in ChatGPT. You need a ChatGPT account that has a Dot.
 
-**Update this if you use leased machines.** Guests get a new kernel. The old one could return old memory in place of a mapped file. After the update, restart each running guest: `dot_bridge compute guest restart NAME`.
+**Update this if you use leased machines.** Guests get a new kernel and a newer network program. The old kernel could return old memory in place of a mapped file. After the update, restart each running guest: `dot_bridge compute guest restart NAME`.
 
 - Updates finish while your apps are open, or say what still holds them.
 - Kept machines are renewed more reliably. A machine that a late renewal starts again within about a minute after its end is ended again.
@@ -79,11 +79,11 @@ Smaller faults of the command line, profiles, Windows and the relay are repaired
 
 The old guest kernel could return old memory in place of a mapped file without an error. Large builds could be wrong.
 
-- After the update, run `dot_bridge compute guest restart NAME`. It ends the guest's programs and starts the new kernel.
-- A reboot from inside the guest keeps the old kernel. `compute top`, `doctor` and the end of `update` name such guests.
+- After the update, run `dot_bridge compute guest restart NAME`. It ends the guest's programs and starts the new kernel and network program.
+- A reboot from inside the guest keeps the old kernel and network program. `compute top`, `doctor` and the end of `update` name such guests.
 - If you doubt a large build from such a guest, build it again.
 - A program with more than about 61,500 private memory areas now gets the error `ENOMEM`, as on any Linux.
-- A start on an older compute configuration image fetches about 50 MB more. `configuration verify` names the command that updates the image.
+- A start on an older compute configuration image fetches about 113 MB more, once. `configuration verify` names the command that updates the image.
 
 ### What behaves differently
 

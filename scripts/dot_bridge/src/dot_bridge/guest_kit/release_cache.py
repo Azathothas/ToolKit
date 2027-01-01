@@ -414,21 +414,27 @@ def bake(directory):
     os.sync()
 
 
-def obtain(url, digest, folder):
-    """One pinned release, checked, from its published address into this folder. Nothing unchecked gets its name."""
+def obtain(url, digest, folder, other=None):
+    """One pinned release, checked, from its published address into this folder. Nothing unchecked gets its name.
+
+    `other`: a second address of the same file, for the case that the first one does not serve it."""
     target = folder / digest
     if target.is_file() and binary_digest(target) == digest:
         return target
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    partial = folder / (digest + ".part")
-    try:
-        fetch_release(url, partial)
-        if binary_digest(partial) != digest:
-            raise ReleaseUnavailable(f"{url.rsplit('/', 1)[-1]} does not have its pinned digest.")
-        partial.replace(target)
-    finally:
-        partial.unlink(missing_ok=True)
-    return target
+    partial, failures = folder / (digest + ".part"), []
+    for source in (url, other) if other else (url,):
+        try:
+            fetch_release(source, partial)
+            if binary_digest(partial) == digest:
+                partial.replace(target)
+                return target
+            failures.append(ReleaseUnavailable(f"{url.rsplit('/', 1)[-1]} does not have its pinned digest."))
+        except ReleaseUnavailable as exc:
+            failures.append(exc)
+        finally:
+            partial.unlink(missing_ok=True)
+    raise failures[0]
 
 
 def wanted(manifest):
@@ -439,7 +445,7 @@ def wanted(manifest):
     return files | {"podnet": source for source in current_router(manifest)[:1]}
 
 
-def fetch_missing(root, missing, keep):
+def fetch_missing(root, missing, keep, other):
     """Before the start of a guest whose image is older than the kit: what the cache of the image does not hold."""
     import fcntl
     import time
@@ -452,7 +458,7 @@ def fetch_missing(root, missing, keep):
             if path.name not in keep:
                 path.unlink()  # Of an earlier kit, or of a fetch that was cut off.
         for digest, url in missing.items():
-            size += obtain(url, digest, folder).stat().st_size
+            size += obtain(url, digest, folder, other.get(digest)).stat().st_size
     return {"bytes": size, "seconds": round(time.monotonic() - began, 1)}
 
 
@@ -493,7 +499,7 @@ if __name__ == "__main__":
         asked = json.loads(sys.argv[3])
         try:
             os.umask(0o077)
-            print(json.dumps(fetch_missing(Path("/workspace") / sys.argv[2], asked["missing"], asked["keep"])))
+            print(json.dumps(fetch_missing(Path("/workspace") / sys.argv[2], **asked)))
         except ReleaseUnavailable as exc:
             sys.exit(str(exc))
         except OSError as exc:
