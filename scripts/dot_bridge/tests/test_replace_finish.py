@@ -1032,3 +1032,17 @@ def test_retirement_refuses_an_unencodable_nested_copy_operand(swapped, disks):
     assert caught.value.code == "replacement_unverified"
     assert r"late-\udcff" in str(caught.value)
     assert OLD in swapped.rows and path.read_bytes() == b"late work"
+
+
+def test_expiry_guard_requires_the_handover_disk_identity(swapped, monkeypatch):
+    row = swapped.rows[OLD]
+    note = row["compute"]["replacement_old"]
+    note.pop("new_disk")
+    row["compute"]["grant"] = time.time() + 600
+    swapped.rows[NEW]["compute"]["workspace_id"] = "different"
+    swapped.seen, swapped.files, swapped.there = CLEAN, dict(note["files"]), []
+    monkeypatch.setattr(left, "has_copy", has_copy)
+    monkeypatch.setattr(left.compute_fleet_look, "on_machine", lambda *a: dict(exit_code=0, stdout="different"))
+    monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
+    finding = swap.compute_replace_old.check(swapped.manager, OLD, row, note)
+    assert finding == "no verified replacement disk with a grant beyond this one"

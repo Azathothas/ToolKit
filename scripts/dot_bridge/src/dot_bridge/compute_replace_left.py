@@ -53,7 +53,7 @@ def has_copy(manager, note, *, limit=60, through=None):
     kind, mark = disk_mark(member)
     if (
         not mark
-        or mark != (note.get("new_disk") or mark)
+        or mark != note.get("new_disk")
         or row.get("state") != "running"
         or member.get("replaced")
         or member.get("replacement_receipt") != note["id"]
