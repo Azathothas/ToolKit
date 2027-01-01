@@ -227,8 +227,16 @@ def end_group(find):
         raise OSError(f"{len(left)} group processes did not end. Check the remaining processes and retry.")
 
 
-def shut():
-    end_group(lambda: door.descendants([pid]) if (pid := running()) else set())
+def shut(*, keep_server=False):
+    def targets():
+        if not (pid := running()):
+            return set()
+        found = door.descendants([pid])
+        if keep_server:
+            found.discard(pid)
+        return found
+
+    end_group(targets)
 
 
 def run():
@@ -473,11 +481,13 @@ def leave():
                 if route:
                     with contextlib.suppress(OSError, subprocess.SubprocessError):
                         podnet("stop", route["name"])
+        service = SYSTEMD.is_dir()
+        shut(keep_server=service)  # Preserve ancestry until the login processes are gone.
         door.clear(TOP / "pair")
-        if SYSTEMD.is_dir():
+        if service:
             order = 'systemctl disable --now "$1"; rm -f "/etc/systemd/system/$1"; systemctl daemon-reload'
             subprocess.run(["sudo", "-n", "sh", "-c", order, "_", UNIT], stdin=subprocess.DEVNULL, capture_output=True)
-        shut()
+            shut()  # A machine with systemd may still be using a standalone door.
         end_group(lambda: door.descendants(dials()))
         ssh_config(None)
         shutil.rmtree(TOP)

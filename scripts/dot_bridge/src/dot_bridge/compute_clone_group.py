@@ -16,6 +16,15 @@ def park(group):
                 if route:
                     group.podnet("stop", route["name"])
         if group.SYSTEMD.is_dir() and (Path("/etc/systemd/system") / group.UNIT).is_file():
+            # The installed door can predate this client. Use the existing cleanup API
+            # while the service still parents its logins (its unit uses KillMode=process).
+            def sessions():
+                pid = group.running()
+                return group.door.descendants([pid]) - {pid} if pid else set()
+
+            _, left = group.door.end(sessions)
+            if left:
+                raise RuntimeError("Group sessions are still open. Check the remaining processes and retry.")
             subprocess.run(
                 ["sudo", "-n", "systemctl", "disable", "--now", group.UNIT], check=True, capture_output=True, timeout=90
             )

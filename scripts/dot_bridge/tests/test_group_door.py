@@ -582,3 +582,25 @@ def test_group_shutdown_reports_surviving_processes(monkeypatch):
     monkeypatch.setattr(group_door.door, "end", lambda find: (1, {45}))
     with pytest.raises(OSError, match="1 group process"):
         group_door.shut()
+
+
+@pytest.mark.parametrize("service", [True, False])
+def test_leave_drains_login_children_before_the_daemon_can_exit(tmp_path, monkeypatch, service):
+    from contextlib import nullcontext
+    from dot_bridge import group_door
+
+    top = tmp_path / "group"
+    top.mkdir()
+    (top / "pair").write_text("{}")
+    monkeypatch.setattr(group_door, "TOP", top)
+    monkeypatch.setattr(group_door, "SYSTEMD", tmp_path if service else tmp_path / "absent")
+    monkeypatch.setattr(group_door.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(group_door, "alone", nullcontext)
+    monkeypatch.setattr(group_door, "ssh_config", lambda text: None)
+    monkeypatch.setattr(group_door, "dials", set)
+    monkeypatch.setattr(group_door, "running", lambda: 15 if (top / "pair").exists() else None)
+    monkeypatch.setattr(group_door.door, "descendants", lambda roots: {15, 16} if list(roots) == [15] else set())
+    visits = []
+    monkeypatch.setattr(group_door.door, "end", lambda find: (visits.append(find()), set()))
+    assert group_door.leave() == {"left": True}
+    assert visits[0] == ({16} if service else {15, 16})
