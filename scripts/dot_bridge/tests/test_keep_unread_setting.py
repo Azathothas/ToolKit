@@ -42,3 +42,14 @@ def test_an_absurd_value_warns_and_takes_the_default(tmp_path, value):
     assert lead is None and life.keep_lead({}, tmp_path) == life.KEEP_LEAD_S
     for word in ("config.toml", "keep_lead", "30m to 330m", "3 h"):
         assert word in warning, warning
+
+
+def test_timer_ignores_a_nonregular_config(tmp_path, monkeypatch):
+    import os
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("requires a POSIX FIFO")
+    os.mkfifo(tmp_path / "config.toml")
+    monkeypatch.setattr(fileio, "read_shared", lambda *a, **kw: pytest.fail("a FIFO read waits for a writer"))
+    lead, warning = life.profile_lead(tmp_path)
+    assert lead is None and "regular file" in warning

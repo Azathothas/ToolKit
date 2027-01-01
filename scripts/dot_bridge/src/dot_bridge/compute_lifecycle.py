@@ -5,6 +5,7 @@ import functools
 import hashlib
 import math
 import re
+import stat
 import sys
 import threading
 import time
@@ -281,6 +282,8 @@ def profile_lead(home):
     """(the lead that config.toml sets, or None; a warning about it, or None). It never raises: the timer asks."""
     try:
         info = (home / "config.toml").stat()
+        if not stat.S_ISREG(info.st_mode):
+            return None, setting_warning("keep_lead needs a regular file.")
         return _file_lead(home, (info.st_ino, info.st_mtime_ns, info.st_size))
     except FileNotFoundError:
         return None, None
