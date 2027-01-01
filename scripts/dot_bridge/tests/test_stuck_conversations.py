@@ -420,6 +420,7 @@ def test_new_message_after_a_disconnect_stops_the_old_turn(h, monkeypatch, statu
         while not h.asb.added:
             time.sleep(0.01)
     old = h.asb.added[0]["thread"]
+    (reader,) = (stream for (home, _), stream in replay._streams.items() if home == h.home.resolve())
     if status:
         h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_" + status)]
     answer_with(h.asb, "next")
@@ -432,6 +433,7 @@ def test_new_message_after_a_disconnect_stops_the_old_turn(h, monkeypatch, statu
         time.sleep(int(reply.headers["retry-after"]))
     assert reply.status_code == 200, reply.text
     assert completed(reply)["output_text"] == "next"
+    assert reader.given_up  # Without that the answer comes too, but only after several refusals.
     assert len(h.asb.added) == 2
     assert h.asb.added[-1]["thread"] != old and "turn-1" in h.asb.interrupts
 
