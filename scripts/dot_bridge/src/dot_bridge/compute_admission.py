@@ -2298,6 +2298,13 @@ def launched(manager, args):
                 options = {"on_compute_claim": args.on_compute_claim} if getattr(args, "on_compute_claim", None) else {}
                 return manager.start(draft=True, compute_config=config, compute_request=request, **options)
 
+            # Somebody reads what this start waits for, and it is the only one that would take the place.
+            patient = getattr(args, "progress", None) is not None and not (
+                getattr(args, "more_names", None)
+                or getattr(args, "fleet", None)
+                or getattr(args, "replacement_id", None)
+                or getattr(args, "profile_routing", False)
+            )
             with compute_repeat.telling(say):
                 name, allocation = allocate(
                     manager,
@@ -2306,6 +2313,7 @@ def launched(manager, args):
                     named=args.config_name is not None,
                     adding=adding,
                     say=say,
+                    patient=patient,
                 )
             worker = allocation["worker"]
             added = name if allocation.get("configuration_added") else None
@@ -2479,6 +2487,8 @@ def launched(manager, args):
             details = getattr(exc, "details", {})
             holder = details.get("holder")
             out.update(next_argv=prefix(manager) + (["status", holder] if holder else ["list"]))
+            if cause == "publication_running":
+                out.update(next_argv=[*prefix(manager)[:-1], "configuration", "list"])
             if label := details.get("label"):
                 out["holder"] = label
         elif name is not None:
@@ -2486,7 +2496,10 @@ def launched(manager, args):
         else:
             out.update(next_argv=prefix(manager) + ["list"])
         if (
-            reason in ("compute_slot_held", "cloud_env_capacity") or reason == "cloud_env_busy" and not worker
+            reason in ("compute_slot_held", "cloud_env_capacity")
+            or reason == "cloud_env_busy"
+            and not worker
+            and cause != "publication_running"
         ) and not getattr(args, "session_bound", False):
             from .compute_capacity import explain
 

@@ -115,6 +115,17 @@ def held_by(path):
     return "build", f" (process {held['pid']}, since {datetime.fromtimestamp(held['since'], UTC):%H:%M} UTC)", held
 
 
+def is_held(path):
+    """Another holder has the lock at `path` now."""
+    if not path.exists():
+        return False
+    try:
+        with FileLock(str(path), timeout=0):
+            return False
+    except Timeout:
+        return True
+
+
 def _ahead(line, mine):
     """The tickets before `mine` whose owners still live. The caller holds the register lock of this line."""
     ahead = []

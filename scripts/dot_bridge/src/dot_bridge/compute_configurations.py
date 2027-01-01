@@ -25,6 +25,7 @@ from .cloud_worker_env import (
     COMPUTE_CONFIG_NAME,
     COMPUTE_IMAGE_MINUTES,
     ConfigService,
+    COMPUTE_IMAGE_S,
     _bind_pending,
     _desired_inbox,
     _pending_record,
@@ -36,10 +37,13 @@ from .cloud_worker_env import (
     build_stages,
     cloudenv_command,
     compute_config_name,
+    for_start,
+    publisher,
+    publishing_text,
 )
 from .compute_errors import ConfirmedRefusal, said
-from .compute_record import clock_text, waiting
-from .compute_repeat import phase, steady, take
+from .compute_record import clock_text, holder, waiting
+from .compute_repeat import is_held, phase, steady, take
 from .errors import BridgeError, CloudEnvBusyError, ValidationError
 
 ADD_WAIT_S = 2700
@@ -126,7 +130,8 @@ def is_taken(exc):
     """Another lease or a pause of the bridge stands in the way of this configuration, and of no other one."""
     code = getattr(exc, "code", None)
     return code == "compute_slot_held" or (
-        code == "cloud_env_busy" and (getattr(exc, "details", None) or {}).get("reason") == "local_cooldown"
+        code == "cloud_env_busy"
+        and (getattr(exc, "details", None) or {}).get("reason") in ("local_cooldown", "publication_running")
     )
 
 
@@ -220,16 +225,6 @@ def new_names(manager, names):
             yield name
 
 
-def _held(path):
-    if not path.exists():
-        return False
-    try:
-        with FileLock(str(path), timeout=0):
-            return False
-    except Timeout:
-        return True
-
-
 def _start_lock(manager, name):
     from .container_lock import compute_root, workspace_root
     from .fileio import _ensure_private_dir
@@ -240,7 +235,7 @@ def _start_lock(manager, name):
 
 
 def _reserved(manager, name):
-    return _held(_start_lock(manager, name))
+    return is_held(_start_lock(manager, name))
 
 
 @contextmanager
@@ -250,6 +245,8 @@ def reservation(manager, name):
     try:
         guard.acquire(timeout=0.1, poll_interval=0.02)  # A look of `places` takes a moment.
     except Timeout as exc:
+        if (note := publisher(manager.home, name)) is not None and not note.get("for_start"):
+            raise still_published(name, note) from exc
         raise ConfirmedRefusal(
             f"Configuration {name!r} is reserved for another start.", code="compute_slot_held"
         ) from exc
@@ -281,11 +278,11 @@ def claim(manager, count, reservations):
         spec = build_spec()
         names = steady("Reading the configurations", lambda: _listed(manager))
         for name in new_names(manager, names):
-            if _held(_publication_lock_path(manager.home, name)):  # Somebody makes this one now.
+            if is_held(_publication_lock_path(manager.home, name)):  # Somebody makes this one now.
                 continue
             try:
                 guard = reservations.enter_context(reservation(manager, name))
-            except ConfirmedRefusal:
+            except (ConfirmedRefusal, CloudEnvBusyError):
                 continue
             pending = _snapshot_pending(manager.home, name)
             fresh = name not in names and not _pending_record(pending).get("config")
@@ -335,11 +332,14 @@ def add(manager, say, *, none=False, reservations=None):
         why = "This profile has no compute configuration yet." if none else "No compute configuration is free."
         say(f"{why} Adding {name!r} and preparing its image, for at most {BAKE_S // 60} minutes. {STAYS}")
         phase("making the image", COMPUTE_IMAGE_MINUTES)
+        mine = for_start.set(True)
         try:
             build(manager, say, name)
         except Exception as exc:
             exc.compute_config, exc.build_failed = name, True
             raise
+        finally:
+            for_start.reset(mine)
     say(f"The configuration {name!r} is ready.")
     return name
 
@@ -460,10 +460,71 @@ def tell_unconfirmed(manager, say):
             )
 
 
-def allocate(manager, start, *, name, named, adding, say):
+def still_published(name, note):
+    """The refusal while another command makes the image of `name`."""
+    spent = time.time() - note["since"] if note else 0
+    return CloudEnvBusyError(
+        f"{publishing_text(name, note)} Repeat compute up then.",
+        retry_after=math.ceil(max(60, COMPUTE_IMAGE_S - spent)),
+        details={"reason": "publication_running"},
+    )
+
+
+def explained(manager, name, exc):
+    """A configuration without a finished image refuses a start. Say whether its image is being made now, or whether
+    the command that made it ended too early. Any other refusal stays as it is."""
+    if not getattr(exc, "before_dispatch", False) or getattr(exc, "code", None) not in (
+        "environment_unverified",
+        "cloud_env_config_error",
+    ):
+        return exc
+    try:
+        if (note := publisher(manager.home, name)) is not None:
+            return still_published(name, note)
+        if not _pending_record(_snapshot_pending(manager.home, name)):
+            return exc
+    except (BridgeError, OSError):  # An unreadable journal has its own message.
+        return exc
+    exc.args = (
+        f"The image of {name!r} is not finished: the command that published it ended too early, and none publishes it "
+        "now. Run the next command to finish it, then repeat compute up.",
+    )
+    return exc
+
+
+def being_published(manager, default):
+    """(name, note) of the compute configuration whose image is ready first, or None. One that another `compute up`
+    makes for its own machine does not count."""
+    found = {}
+    if (note := publisher(manager.home, default)) is not None:
+        found[default] = note
+    for path in (manager.home / ".dot_bridge").glob("cloud-snapshot.*.work"):
+        note = holder(path.with_suffix(".lock"))
+        if note and compute_config_name(note.get("name")):
+            found[note["name"]] = note
+    found = [(name, note) for name, note in found.items() if not note.get("for_start")]
+    return min(found, key=lambda item: item[1].get("since", math.inf), default=None)
+
+
+def await_image(manager, name):
+    """Wait until no command publishes `name`, with a line each minute. False: it took too long."""
+    try:
+        with take(_publication_lock_path(manager.home, name), BAKE_S, typical_s=COMPUTE_IMAGE_S):
+            pass
+    except Timeout:
+        return False
+    for _ in range(25):  # `configuration create --count` gives its reservation back a moment after the lock.
+        if not _reserved(manager, name):
+            break
+        time.sleep(0.2)
+    return True
+
+
+def allocate(manager, start, *, name, named, adding, say, patient=False):
     """Start a lease on `name`, or without a named configuration on the first free one: (configuration, allocation).
 
-    `start(name)` is one attempt. It refuses a configuration that another start took in the meantime."""
+    `start(name)` is one attempt. It refuses a configuration that another start took in the meantime. `patient`: if
+    none is free, wait for one whose image another command makes now."""
 
     blocked = {}
 
@@ -473,10 +534,11 @@ def allocate(manager, start, *, name, named, adding, say):
             try:
                 with reservation(manager, candidate):
                     return (candidate, start(candidate)), None
-            except BridgeError as exc:
+            except BridgeError as failure:
+                exc = explained(manager, candidate, failure)
                 exc.compute_config = candidate
                 if named or not (is_taken(exc) or is_gone(exc)):
-                    raise
+                    raise exc from (failure if exc is not failure else failure.__cause__)
                 blocked.setdefault(candidate, str(exc))
                 if refused is None or is_taken(exc) or is_gone(refused):
                     refused = exc
@@ -488,6 +550,17 @@ def allocate(manager, start, *, name, named, adding, say):
     done, refused = attempt(names)
     if done:
         return done
+    if not adding and (making := being_published(manager, name)):
+        ready, note = making
+        if patient and await_image(manager, ready):
+            names, count = candidates(manager, name, blocked := {})
+            done, refused = attempt(names)
+            if done:
+                return done
+        else:
+            refused = still_published(ready, note)
+            refused.compute_config = ready
+            blocked.setdefault(ready, str(refused))
     if not adding:
         error = none_free(refused, max(count, len(names)))
         error.configurations = blocked

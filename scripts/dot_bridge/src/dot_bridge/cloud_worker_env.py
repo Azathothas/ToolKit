@@ -698,6 +698,7 @@ _cleanup_context = ContextVar("cloud_cleanup_context", default=None)
 _admitted = ContextVar("cloud_admission", default=None)
 
 
+for_start = ContextVar("cloud_build_for_start", default=False)  # compute up makes this one for its own machine.
 build_stages = ContextVar("cloud_build_stages", default=None)  # A list of (stage, when it began), or nobody asks.
 
 
@@ -810,7 +811,7 @@ def publication_lock(path, timeout_s, name=CONFIG_NAME, *, image=True):
             retry_after=120,
             details={"reason": "build_line"},
         ) from exc
-    with turn, noted(path, "configuration"):
+    with turn, noted(path, "configuration", name=name, for_start=for_start.get()):
         usual = COMPUTE_IMAGE_MINUTES if compute else IMAGE_MINUTES
         phase("making the image" if image else None, usual)
         try:
@@ -1493,6 +1494,8 @@ def _require_publication(home):
     pending = _snapshot_pending(home)
     if pending.exists():
         action, call = _publication_exit(_pending_record(pending), home)
+        if (note := publisher(home, CONFIG_NAME)) is not None:
+            action, call = publishing_text(CONFIG_NAME, note) + " Try again then.", None
         raise CloudEnvConfigError(
             f"Snapshot publication pending. {action}",
             details={"state": "publication_pending", "suggested_action": action, "next_call": call},
@@ -1794,6 +1797,55 @@ def publication_journal(home, name, config_id):
     return scoped, {}, False
 
 
+def publisher(home, name):
+    """The note of the live command that publishes `name` now ({} while it has none), or None."""
+    from .compute_record import holder
+    from .compute_repeat import is_held
+
+    path = _publication_lock_path(home, name)
+    if not path.exists():
+        return None
+    note = holder(path)
+    if compute_config_name(name):
+        return {} if note is None and is_held(path) else note
+    return note if note and note.get("name", CONFIG_NAME) == name else None  # These names share one lock.
+
+
+def publishing_text(name, note):
+    """One sentence for everybody who finds a configuration whose image is still being made."""
+    who = "another command"
+    if note:
+        who = f"process {note['pid']} since {dt.datetime.fromtimestamp(note['since'], dt.UTC):%H:%M} UTC"
+    usual = COMPUTE_IMAGE_MINUTES if compute_config_name(name) else IMAGE_MINUTES
+    return f"{name!r} is still being published by {who}. That usually takes {usual} minutes."
+
+
+def publishing_facts(name, note):
+    usual = COMPUTE_IMAGE_MINUTES if compute_config_name(name) else IMAGE_MINUTES
+    since = dt.datetime.fromtimestamp(note["since"], dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if note else None
+    return {"process": note.get("pid"), "since": since, "usual_minutes": usual}
+
+
+def publication_state(asb, home, name, config_id, *, receipt):
+    """("publishing", note), ("unfinished", journal) or None for a configuration of this profile.
+
+    `receipt`: this profile has a receipt of its image."""
+    compute = compute_config_name(name)
+    if not (compute or numbered_config_name(name) or name == CONFIG_NAME):
+        return None
+    _, record, pending = publication_journal(home, name, config_id)
+    if not pending and (receipt or not compute):
+        return None
+    if (note := publisher(home, name)) is not None:
+        return "publishing", note
+    if pending or (_valid_id(config_id) and made_here(asb, home, config_id).exists()):
+        # It can have ended between the first look and this one.
+        if pending and not publication_journal(home, name, config_id)[2]:
+            return None
+        return "unfinished", record
+    return None
+
+
 def readiness_history(asb, home, observations=None):
     path = home / ".dot_bridge" / "cloud-readiness.json"
     if observations is None and not path.exists():
@@ -2011,6 +2063,8 @@ def _publication_view(home, live):
         state = "approval_requested" if record.get("generation") else "not_built"
     except CloudEnvConfigError as exc:
         record, state, action, call = {}, "unreadable", str(exc), None
+    if (note := publisher(home, CONFIG_NAME)) is not None:
+        state, action, call = "publishing", publishing_text(CONFIG_NAME, note), None
     effect = (
         "dot_bridge configuration update builds the snapshot in a container. Then it publishes the snapshot to this "
         "private "
@@ -2919,13 +2973,17 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
         return out
 
 
+def publication_way(name):
+    """The words after `configuration` that go on with an unfinished publication of `name`."""
+    if name == CONFIG_NAME:
+        return ["update"]
+    return ["pool", "update", name] if numbered_config_name(name) else ["update", "--compute-configuration", name]
+
+
 def bake_recovery(home, name, record):
     from .owned_compute import _display_command
 
-    way = ["pool", "update", name] if numbered_config_name(name) else ["update", "--compute-configuration", name]
-    if name == CONFIG_NAME:
-        way = ["update"]
-    argv = [launcher_command(), "--codex-home", str(home.resolve()), "configuration", *way]
+    argv = [launcher_command(), "--codex-home", str(home.resolve()), "configuration", *publication_way(name)]
     return dict(
         cause="guest_bake_failed" if record.get("bake_failure") else "publication_pending",
         blocking_cause=record.get("bake_failure") or "Snapshot bake has not published.",
@@ -3258,6 +3316,12 @@ def _cloudenv_command(
             else:
                 rebake = True
                 report["ok"] = False
+        if not report["ok"] and (note := publisher(home, spec.name)) is not None:
+            # An update offered now would only wait behind this one, or change what it publishes.
+            action = publishing_text(spec.name, note) + " Run dot_bridge configuration verify again then."
+            report.update(status="publishing", publishing=publishing_facts(spec.name, note), next_call=None)
+            report.update(action=action, suggested_action=action)
+            return report, 1
         if report["ok"]:
             if config_name is None:
                 report["resolves_to"] = resolve(asb, home, use_cache=False).public()

@@ -18,10 +18,15 @@ from .cloud_worker_env import (
     ConfigService,
     _field,
     _pending_record,
+    _publication_exit,
     _snapshot_pending,
     compute_journals,
     configured_uses,
     is_ready,
+    publication_state,
+    publication_way,
+    publishing_facts,
+    publishing_text,
     read_selection,
 )
 from .compute_errors import ConfirmedRefusal
@@ -206,8 +211,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         }
         from .compute_configurations import published
 
-        if account:
-            local_ids.update(read("profile publications", lambda: published(manager), {}).values())
+        receipts = set(read("profile publications", lambda: published(manager), {}).values()) if account else set()
+        local_ids.update(receipts)
         selected_id = selection
         local_ids.add(pending.get("config"))
         samples = leases
@@ -264,19 +269,36 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 continue
             name = cfg.get("name") or "(unnamed)"
             selected = recorded and ident == selected_id
+            making = account and read(
+                "configuration publication",
+                lambda name=name, ident=ident: publication_state(asb, home, name, ident, receipt=ident in receipts),
+                None,
+            )
             if not use and recorded:
                 use = "It stays until you delete it. Run dot_bridge configuration delete with its name."
             elif not use and unknown:
                 use = "Unknown. A local record is unreadable or a lease does not name its configuration."
+            state = "ready" if is_ready(cfg) else "present"
+            command, effect = (["configuration", "select", "default"], "Clear selection") if selected else (None, None)
+            extra = {}
+            if making:
+                state, found = making
+                linked = True
+                if state == "publishing":
+                    use, extra = publishing_text(name, found), {"publishing": publishing_facts(name, found)}
+                elif _publication_exit(found, home)[1]:
+                    use = "Its image is not finished, and no command makes it now. Run the action of this row to finish it."
+                    command, effect = ["configuration", *publication_way(name)], "Finish the image"
             entry(
                 "configuration",
                 name,
-                "ready" if is_ready(cfg) else "present",
-                ["configuration", "select", "default"] if selected else None,
+                state,
+                command,
                 linked=True if linked else None if unknown else False,
                 selected=selected,
-                action_effect="Clear selection" if selected else None,
+                action_effect=effect,
                 reason=use or "No lease, selection, default or pending snapshot of this profile uses it.",
+                **extra,
             )
 
     if configurations_only:
