@@ -93,7 +93,10 @@ def route_settings(home, args):
     from .podssh_login import settings
 
     profile = settings(home)
-    via = getattr(args, "via", None) or environment_route() or profile.get("guest_via", "out")
+    via = getattr(args, "via", None)
+    if not via and getattr(args, "net", None) == "passt":
+        via = "out"  # The command line wins over a saved way, and passt has only this one.
+    via = via or environment_route() or profile.get("guest_via", "out")
     fallback = getattr(args, "guest_fallback", profile.get("guest_fallback", True))
     if getattr(args, "no_fallback", False):
         fallback = False
