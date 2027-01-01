@@ -187,8 +187,8 @@ TEXT_FIELDS = ("detail", "warning", "error")
 VERDICT_FIELDS = ("routes", "checks", "core_checks", "tool_checks")
 
 LOCAL = {"type": "string", "description": "Below --allowed-file-root. Use /."}
-LEASE = {"type": "string"}
-VERBOSE = {"type": "boolean"}
+LEASE = {"type": "string", "description": "Handle or name."}
+VERBOSE = {"type": "boolean", "description": "Full report."}
 TIMEOUT = {"type": "integer", "minimum": 1000, "maximum": compute_calls.MAX_TIMEOUT_MS}
 
 
@@ -1092,7 +1092,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_list",
-            "List leases, cloud resources and records. Compute tools take lease handles or names. verbose gives full reports.",
+            "List profile leases, cloud resources and bridge records.",
             {"offline": {"type": "boolean", "description": "Local records only."}, "verbose": VERBOSE},
             (),
             ro,
@@ -1122,13 +1122,13 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_job",
-            "Start a lease job with argv and optional cwd and name. Follow next for the same job.",
+            "Lease jobs: start, list, log, wait, stop. Follow next for the same run.",
             {
                 "lease": LEASE,
                 "action": {"type": "string", "enum": ["start", "list", "log", "wait", "stop"]},
-                "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-                "cwd": {"type": "string"},
-                "name": {"type": "string"},
+                "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "For start."},
+                "cwd": {"type": "string", "description": "For start."},
+                "name": {"type": "string", "description": "Job."},
                 "request_id": {
                     "type": "string",
                     "pattern": "^[0-9a-f]{32}$",
