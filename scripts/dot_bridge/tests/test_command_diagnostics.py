@@ -89,15 +89,18 @@ def test_gateway_help_describes_returning_conversations(capsys):
     assert "returning conversations" in words and "both credit types" in words
 
 
-@pytest.mark.parametrize("limit", [0, -1, 1001, 1, 1000])
-def test_history_bounds(tmp_path, capsys, limit):
+@pytest.mark.parametrize(("limit", "expected"), [(0, 1), (-1, 1), (1001, 1001), (1, 1), (1000, 1000)])
+def test_cli_history_returns_the_requested_tail(tmp_path, capsys, limit, expected):
+    from dot_bridge.env_access import AUDIT_SCHEMA_VERSION, AuditLog
+
+    log = AuditLog(tmp_path)
+    log.root.mkdir(parents=True)
+    log.path.write_text("".join(json.dumps({"v": AUDIT_SCHEMA_VERSION, "row": n}) + "\n" for n in range(1010)))
     rc = cli.main(["--codex-home", str(tmp_path), "env", "history", "--limit", str(limit), "--json"])
-    if 1 <= limit <= 1000:
-        assert rc == 0
-    else:
-        assert rc != 0
-        result = json.loads(capsys.readouterr().out)
-        assert result["code"] == "validation_error" and "1 to 1000" in result["error"]
+    assert rc == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["count"] == expected
+    assert [entry["row"] for entry in result["entries"]] == list(range(1010 - expected, 1010))
 
 
 @pytest.mark.parametrize("port", [-1, 65536])

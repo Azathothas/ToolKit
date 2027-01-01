@@ -1687,7 +1687,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     p_epull.add_argument("local")
     p_epull.add_argument("--force", action="store_true", help="Replace an existing local file.")
     p_ehist = envsub.add_parser("history", help="Recent direct calls from the local audit log.", parents=[sub_globals])
-    p_ehist.add_argument("--limit", type=int, default=50)
+    p_ehist.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help="Maximum entries from the end of the local audit log. Values below 1 select one.",
+    )
 
     p_work = _add(
         "dot-worker",
@@ -4575,8 +4580,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "env" and args.env_verb == "history":
             from .env_access import history
 
-            if not 1 <= args.limit <= 1000:
-                raise ValidationError("Invalid --limit. Choose a history limit from 1 to 1000.")
             _emit(history(pctx.codex_home, args.limit), as_json=args.as_json)
             return 0
 
