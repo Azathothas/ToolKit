@@ -2,7 +2,7 @@
 
 `dot_bridge` lets programs on your computer use a Dot, a personal assistant in ChatGPT. You need a ChatGPT account that has a Dot.
 
-**Update this if you use leased machines.** Guests get a kernel that fixes a fault which could return old memory in place of a mapped file. After the update, restart each running guest: `dot_bridge compute guest restart NAME`.
+**Update this if you use leased machines.** Guests get a new kernel. The old one could return old memory in place of a mapped file. After the update, restart each running guest: `dot_bridge compute guest restart NAME`.
 
 - Updates finish while your apps are open, or say what still holds them.
 - Kept machines are renewed more reliably. A machine that a late renewal starts again within about a minute after its end is ended again.
