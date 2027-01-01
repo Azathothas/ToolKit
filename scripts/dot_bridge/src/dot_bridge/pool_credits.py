@@ -186,12 +186,13 @@ class Fallback:
 
     `route`: gives the Codex router (True) or the Dot router (False) to the rest of the request."""
 
-    def __init__(self, model, route, shares, limit, *, is_open=lambda: True):
+    def __init__(self, model, route, shares, limit, *, is_open=lambda: True, turn_s=0):
         self.model = model
         self.route = route
         self.shares = shares
         self.limit = limit  # None: the user set no number, so every message may go on.
         self.is_open = is_open
+        self.turn_s = turn_s  # So long a turn can go on without its gateway.
         self.fresh = True
         self.home = False  # No message on Codex credits is left, so a complete history goes back to Dot at once.
         self.leave()

@@ -330,15 +330,32 @@ def _managed_args(root, instance, port, *, saved):
     return ["--codex-home", str(root.parent), "serve", *serve_argv(settings, root)], record, env
 
 
+def _dot_only(args):
+    """These arguments without the ones that spend Codex credits, and whether there were any."""
+    left, values = [], iter(args)
+    for value in values:
+        if value in ("--codex-model", "--codex-fallback-model", "--codex-daily-limit", "--codex-accounts"):
+            next(values, None)
+        elif value != "--allow-codex-credits":
+            left.append(value)
+    return left, len(left) != len(args)
+
+
 def supervise(args, *, alone=False, crashes=0, instance=None):
     overrides = None
     if instance and crashes:
-        # A graceful restart can have changed the settings. Without a readable record the first ones are good enough:
-        # after a crash a gateway that serves comes first.
-        with suppress(OSError, ValueError, KeyError, BridgeError):
+        # A graceful restart can have changed the settings. After a crash a gateway that serves comes first, so without
+        # a readable record the first ones count. But nobody knows then if Codex credits are still allowed.
+        try:
             args, _, overrides = _managed_args(
                 Path(args[1]) / ".dot_bridge", instance, args[args.index("--port") + 1], saved=False
             )
+        except (OSError, ValueError, KeyError, BridgeError) as exc:
+            args, dropped = _dot_only(args)
+            if dropped:
+                print(
+                    f"Gateway record unreadable ({type(exc).__name__}). Started without Codex credits.", file=sys.stderr
+                )
     active = Generation(args, None, alone=alone, crashes=crashes, overrides=overrides)
     draining = []
     marker = request = None

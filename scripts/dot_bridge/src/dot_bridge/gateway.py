@@ -347,7 +347,7 @@ def gateway_settings(
     if codex_daily_limit is not None and (
         not codex_fallback_model or type(codex_daily_limit) is not int or codex_daily_limit < 0
     ):
-        raise ValidationError("Use a positive --codex-daily-limit with --codex-fallback-model.")
+        raise ValidationError("Use --codex-daily-limit N (0 or more) with --codex-fallback-model.")
     if (codex_models or codex_fallback_model) and not (dot_pool and allow_codex_credits):
         raise ValidationError("Pool models require --dot-pool and --allow-codex-credits.")
     if dot_pool is not None:
@@ -1708,7 +1708,7 @@ def fallback_status(home, settings):
         reason=usage["reason"],
         answered_by_reason=usage["reasons"],
         resets_at=usage["reset"],
-        note=STARTS_NOTE,
+        note=STARTS_NOTE if out["limit_per_day"] is not None else f"{STARTS_NOTE} {NO_LIMIT_NOTE}",
     )
 
 
@@ -2205,7 +2205,10 @@ def manage(
                         atomic_write_text(path, previous)
                     raise
                 return {"changed": changed, "stopped": True}
-            return {"changed": _save_settings(root, settings)}
+            out = {"changed": _save_settings(root, settings)}
+            if settings.codex_fallback_model and settings.codex_daily_limit is None:
+                out["note"] = NO_LIMIT_NOTE
+            return out
         path = root / "managed.json"
         token_path = root / "managed-token.txt"
         wired = _wired(home, settings.port)
@@ -2568,6 +2571,7 @@ def add_idle_refresh_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
+NO_LIMIT_NOTE = "No daily number is set: Codex answers as long as its places and its own limit allow. --codex-daily-limit N sets one."
 STARTS_NOTE = "Each message that Codex answers counts as one. This is no amount: one message can cost any amount."
 
 

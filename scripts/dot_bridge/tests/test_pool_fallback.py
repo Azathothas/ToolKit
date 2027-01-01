@@ -372,6 +372,7 @@ def test_fallback_setting(wired):  # noqa: F811
         info["enabled"] and info["limit_per_day"] is None and info["answered_today"] == 0 and info["left_today"] is None
     )
     assert "Each message that Codex answers counts as one" in info["note"] and not any("spen" in key for key in info)
+    assert "No daily number is set" in info["note"] and "--codex-daily-limit N sets one" in info["note"]
     configure(home, "--codex-daily-limit", "9")
     assert gateway._saved_settings(home)["codex_daily_limit"] == 9
     configure(home, "--codex-daily-limit", "none")
@@ -1018,6 +1019,36 @@ def test_programs_sign_in_with_the_setting_and_no_other_route_gets_consent():
     for change in (dict(mode="subagent"), dict(dot_pool=None), dict(codex_fallback_model=None)):
         with pytest.raises(BridgeError, match="Codex credits"):
             gateway.require_dot_settings(settings | change)
+
+
+@pytest.mark.parametrize("record", ["unreadable", "missing", "switched off"])
+def test_a_crash_never_brings_back_a_consent_that_was_taken_back(tmp_path, monkeypatch, record):
+    """The gateway began with Codex, a graceful restart took the change to Dot only, and then a listener crashed."""
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    given = dict(port=1234, mode="worker", dot_pool="pair", allow_codex_credits=True, codex_fallback_model=CODEX_MODEL)
+    first = gateway.gateway_settings(**given, codex_models=("other",), codex_accounts=("a",), environ={})[0]
+    now = gateway.gateway_settings(port=1234, mode="worker", dot_pool="pair", environ={})[0].serve_settings()
+    instance = "a" * 32
+    text = json.dumps(dict(instance=instance, port=1234, mode="worker", version=gateway.RECORD_VERSION, settings=now))
+    if record != "missing":
+        (root / "managed.json").write_text("{" if record == "unreadable" else text)
+    seen = []
+
+    class Started(Exception):
+        pass
+
+    def generation(args, listener, **options):
+        seen.append(args)
+        raise Started
+
+    monkeypatch.setattr(gateway_restart, "Generation", generation)
+    arguments = ["--codex-home", str(tmp_path), "serve", *gateway.serve_argv(first, root)]
+    with pytest.raises(Started):
+        gateway_restart.supervise(arguments, alone=True, crashes=1, instance=instance)
+    (args,) = seen
+    assert not [a for a in args if "codex-" in a and a != "--codex-home"] and CODEX_MODEL not in args
+    assert args[args.index("--dot-pool") + 1] == "pair" and args[args.index("--port") + 1] == "1234"
 
 
 def test_a_graceful_restart_cannot_take_a_route_without_consent(tmp_path, monkeypatch):

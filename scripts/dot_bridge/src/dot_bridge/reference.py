@@ -2230,8 +2230,8 @@ Codex uses the requested model if it has it. Otherwise it uses MODEL, and the an
 Another open Dot account of the pool always comes first.
 Dot often accepts a message and then ends it with the usage limit. If that turn provably did nothing, the same message
 goes on with Codex. A message that Dot did some work for, or may have, never runs on Codex credits as well. This holds
-until its finished answer went to the client, and else for a week in a conversation, or for one hour for an equal
-message without a conversation. After its answer the same words are a new message.
+until its finished answer went to the client, and else for a week in a conversation, or for an equal message
+without a conversation as long as a turn can run and one hour more. After its answer the same words are a new message.
 A message whose answer from Codex got lost stays with Codex in the same way. Only when the conversation returns to Dot,
 as described below, Dot can run it again.
 A message that waits for the end of the Dot limit goes on with Codex as soon as a place opens, unless Dot returns
@@ -2250,9 +2250,10 @@ A conversation on Codex credits then returns to Dot at once if it can.
 With a limit, a gateway that cannot read or write the count sends nothing on Codex credits.
 `--allow-codex-credits` also lets programs start Codex workers over `/mcp`. They are not part of this number.
 
-The consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
+In the managed gateway the consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
 in with another account, serves Dot only. `gateway status` names it. Another pool needs the consent again.
 To allow all present members, repeat `gateway configure` with `--allow-codex-credits`.
+In a standalone `serve` the option holds for every member, also for one that joins later.
 Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
 The pool then uses Dot only.
 

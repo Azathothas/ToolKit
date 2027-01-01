@@ -4970,6 +4970,7 @@ def create_http_server(
                     shares,
                     config.codex_daily_limit,
                     is_open=state.second_payer_open,
+                    turn_s=config.worker_turn_timeout_s,
                 )
 
             def uses_codex(member):
