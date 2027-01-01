@@ -326,14 +326,14 @@ def record_restart(home, pid):
 def restart_due(home, visits):
     """Only the addressed process acts. Recheck the lease and protect work started after the request."""
     import json
-    from .fileio import read_shared
+    from .fileio import atomic_write_text, read_shared
 
     path = restart_path(home)
     if not path.is_file():
         return False
     try:
         request = json.loads(read_shared(path))
-        if request["pid"] != os.getpid():
+        if request["pid"] != os.getpid() or not request["workers"]:
             return False
         now = time.monotonic()
         if any(
@@ -356,10 +356,18 @@ def restart_due(home, visits):
                     progress.update(last_progress=mark, protected=now + VISIT_BUDGET_S)
                     return False
         problem = silent(home, rows)
-        return bool(
-            problem and problem[0]["since"] == request["since"] and set(problem[1]).intersection(request["workers"])
-        )
-    except (BridgeError, OSError, ValueError, KeyError, TypeError):
+        if problem and set(problem[1]).intersection(request["workers"]):
+            return problem[0]["since"] == request["since"]
+        # The timer caught up. A later stall needs its own grace period, and a healthy
+        # timer should not read the whole journal twice on every pass.
+        with compute_record.LeaseFileLock(str(path) + ".lock", timeout=0, mode=0o600):
+            if json.loads(read_shared(path)) == request:
+                if request.get("recent"):
+                    atomic_write_text(path, json.dumps(dict(request, workers=[])), private=True)
+                else:
+                    path.unlink()
+        return False
+    except (BridgeError, OSError, ValueError, KeyError, TypeError, Timeout):
         return False
 
 

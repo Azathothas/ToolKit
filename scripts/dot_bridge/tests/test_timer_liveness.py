@@ -270,3 +270,26 @@ def test_forced_stop_rechecks_timer_identity(tmp_path, monkeypatch, changed):
     monkeypatch.setattr(compute_record, "holder", lambda path: next(held))
     monkeypatch.setattr(timer, "alive", lambda home: next(locked))
     assert auto.stop_timer(tmp_path, False, expected=owner)["timer"] == "running"
+
+
+@pytest.mark.parametrize("recent", [{}, {"other": 1234}])
+def test_recovered_timer_stops_rereading_the_journal(tmp_path, recent):
+    import json
+    import os
+
+    now = time.time()
+    rows = {"box": row(now)}
+    rows["box"]["compute"]["timer"]["last_tick"] = now
+    path = timer.restart_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(dict(pid=os.getpid(), since=now - 4000, workers=["box"], recent=recent)))
+    reads = []
+    manager = SimpleNamespace(home=tmp_path, records=lambda **kw: reads.append(1) or rows)
+    visits = timer.Visits(lambda: manager)
+    assert not timer.restart_due(tmp_path, visits)
+    assert not timer.restart_due(tmp_path, visits)
+    assert len(reads) == 1
+    if recent:
+        assert json.loads(path.read_text())["recent"] == recent
+    else:
+        assert not path.exists()
