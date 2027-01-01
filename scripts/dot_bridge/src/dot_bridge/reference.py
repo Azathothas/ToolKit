@@ -3184,16 +3184,16 @@ $names = ($reply | ConvertFrom-Json).given_out
    The checkout's `dot_bridge.cmd` reads `&` and `|` itself.
 
    First stop everything that writes in `/workspace` on `dev`: jobs, containers and terminals.
-   Then start `dev-2`, pack the files and record their checksum and list:
+   Then start `dev-2`, pack the files and record their checksum and inventory:
 
    ```powershell
    dot_bridge compute up dev-2
    dot_bridge compute ssh dev -- tar -C /workspace --exclude=./.dot-bridge-lease --exclude=./.dot-bridge-setup --exclude=./.dot-bridge-setup.json --exclude=./compute-guest-in -cf /tmp/dot-bridge-move-dev.tar .
    dot_bridge compute ssh dev -- sh -c 'cd /tmp && sha256sum dot-bridge-move-dev.tar > dot-bridge-move-dev.sha256'
-   dot_bridge compute ssh dev -- sh -c 'cd /workspace && find . \\( -path ./.dot-bridge-lease -o -path ./.dot-bridge-setup -o -path ./.dot-bridge-setup.json -o -path ./compute-guest-in \\) -prune -o ! -type d -printf %y\\\\t%s\\\\t%P\\\\t%l\\\\n > /tmp/dot-bridge-move-dev.old.list; LC_ALL=C sort -o /tmp/dot-bridge-move-dev.old.list /tmp/dot-bridge-move-dev.old.list'
+   dot_bridge compute ssh dev -- sh -c 'export LC_ALL=C QUOTING_STYLE=shell-escape-always && cd /workspace && find . -mindepth 1 \\( -path ./.dot-bridge-lease -o -path ./.dot-bridge-setup -o -path ./.dot-bridge-setup.json -o -path ./compute-guest-in \\) -prune -o \\( -exec stat -c %f:%u:%g:%N -- {} + , -type f -exec sha256sum -- {} + \\) > /tmp/dot-bridge-move-dev.old.list && sort -o /tmp/dot-bridge-move-dev.old.list /tmp/dot-bridge-move-dev.old.list'
    ```
 
-   Go on only when `tar` reported no error, or when you do not need the files that it named.
+   Stop if packing, checksumming or listing fails. Fix the error and repeat before copying.
    It cannot read some files of containers, for example those of a database.
    The tar file needs as much free room as the workspace. It keeps links and executable bits.
    The four entries that tar leaves out belong to the first machine.
@@ -3206,12 +3206,12 @@ $names = ($reply | ConvertFrom-Json).given_out
    dot_bridge compute ssh dev-2 -- sh -c 'cd /tmp && sha256sum -c dot-bridge-move-dev.sha256 && echo SAME || echo NOT SAME'
    ```
 
-   Go on only when it prints `SAME`. Unpack, then compare the list of files and sizes of both machines:
+   Go on only when it prints `SAME`. Check that extraction succeeds, then compare paths, modes, owners, link targets and regular file contents:
 
    ```powershell
    dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xpf /tmp/dot-bridge-move-dev.tar
    dot_bridge compute ssh dev-2 -- ls -la /workspace
-   dot_bridge compute ssh dev-2 -- sh -c 'cd /workspace && find . \\( -path ./.dot-bridge-lease -o -path ./.dot-bridge-setup -o -path ./.dot-bridge-setup.json -o -path ./compute-guest-in \\) -prune -o ! -type d -printf %y\\\\t%s\\\\t%P\\\\t%l\\\\n > /tmp/dot-bridge-move-dev.new.list; LC_ALL=C sort -o /tmp/dot-bridge-move-dev.new.list /tmp/dot-bridge-move-dev.new.list; diff /tmp/dot-bridge-move-dev.old.list /tmp/dot-bridge-move-dev.new.list && echo SAME || echo NOT SAME'
+   dot_bridge compute ssh dev-2 -- sh -c 'export LC_ALL=C QUOTING_STYLE=shell-escape-always && cd /workspace && find . -mindepth 1 \\( -path ./.dot-bridge-lease -o -path ./.dot-bridge-setup -o -path ./.dot-bridge-setup.json -o -path ./compute-guest-in \\) -prune -o \\( -exec stat -c %f:%u:%g:%N -- {} + , -type f -exec sha256sum -- {} + \\) > /tmp/dot-bridge-move-dev.new.list && sort -o /tmp/dot-bridge-move-dev.new.list /tmp/dot-bridge-move-dev.new.list && diff /tmp/dot-bridge-move-dev.old.list /tmp/dot-bridge-move-dev.new.list && echo SAME || echo NOT SAME'
    ```
 
    It prints `SAME` or `NOT SAME`. Above `NOT SAME`, a line that starts with `<` is only in the old list.

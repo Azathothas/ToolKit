@@ -407,5 +407,11 @@ def test_moving_work_commands_tell_a_good_copy_from_a_bad_one(tmp_path):
     lines = "\n".join(moving).splitlines()
     said = "".join(run(line) for line in lines if "ls -la" not in line)
     assert said.count("SAME") == 2 and "NOT SAME" not in said
-    (tmp_path / "dev-2/workspace/src/a file").write_text("something else")
+    copied = tmp_path / "dev-2/workspace/src/a file"
+    copied.write_text("lost")
+    assert "NOT SAME" in run(lines[-1])
+    copied.write_text("work")
+    (tmp_path / "dev-2/workspace/empty").mkdir()
+    assert "NOT SAME" in run(lines[-1])
+    copied.write_text("something else")
     assert "NOT SAME" in run(lines[-1])
