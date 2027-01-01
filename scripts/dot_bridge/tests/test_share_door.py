@@ -850,3 +850,10 @@ def test_a_mark_alone_cannot_authorize_signalling_another_users_job(tmp_path, mo
                 share_door.finish(A)
         finally:
             job.communicate()
+
+
+def test_reading_a_directory_as_a_record_releases_its_descriptor(tmp_path):
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(4):
+        assert share_door.read(tmp_path) == ""
+    assert len(os.listdir("/proc/self/fd")) == before

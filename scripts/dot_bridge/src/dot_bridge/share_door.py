@@ -111,8 +111,14 @@ def write(path, text):
 def read(path):
     """The text of a file. A receiver can put a pipe, a link or something without an end there, and that is no text."""
     try:
-        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)) as file:
-            return file.read(LARGEST) if stat.S_ISREG(os.fstat(file.fileno()).st_mode) else ""
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return ""
+            with open(fd, closefd=False) as file:
+                return file.read(LARGEST)
+        finally:
+            os.close(fd)
     except (OSError, ValueError):
         return ""
 
