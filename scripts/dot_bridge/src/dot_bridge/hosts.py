@@ -483,10 +483,16 @@ def install_claude(
             # if it made exactly the requested change.
             existed = path.is_file()  # A client that did nothing leaves none.
             raw = read_shared_bytes(path) if existed else b"{}"
+            # A client that never ran before writes its own first values beside the entry. They are its own and stay.
+            first = _config(path, raw).keys() - doc.keys()
+            written = {k: v for k, v in _config(path, raw, exact_numbers=True).items() if k not in first}
             # External writers may spell the same number as 1 or 1.0. Compare
             # exact numeric values before restoring the original tokens.
-            if not same(_config(path, raw, exact_numbers=True), _config(path, rendered.encode(), exact_numbers=True)):
+            if not same(written, _config(path, rendered.encode(), exact_numbers=True)):
                 raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
+            if first:
+                doc.update({k: v for k, v in _config(path, raw).items() if k in first})
+                rendered = json_text(original, doc)
 
         if uninstall:
             # If a project replaced the entire file created by its CLI, only

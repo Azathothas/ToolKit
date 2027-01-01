@@ -1013,6 +1013,8 @@
       "limit_basis": "500M fallback",
       "estimated_end_at": "2024-01-03T11:00:00+00:00",
       "estimated_empty_at": null,
+      "limit_met": false,
+      "beyond_usual_window": false,
       "last_hour_tokens": 0,
       "estimated_percent": 0.0,
       "warning": false,

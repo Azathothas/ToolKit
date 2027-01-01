@@ -237,6 +237,39 @@ def test_the_claude_cli_path_is_finished_the_same_way(tmp_path, monkeypatch):
     assert path.read_bytes() == b'{"a": 1}'
 
 
+@pytest.mark.parametrize("before", [None, {"theme": "dark"}], ids=["never started", "with settings"])
+@pytest.mark.parametrize("spoils", [False, True], ids=["adds its own", "changes ours"])
+def test_a_client_that_never_ran_keeps_its_first_values(tmp_path, monkeypatch, before, spoils):
+    """A fresh Claude Code wrote our entry and its own first values. The setup failed once, and worked the second time."""
+    path = tmp_path / ".claude.json"
+    if before:
+        path.write_text(json.dumps(before))
+    executable = tmp_path / "claude.exe"
+    executable.write_bytes(pe_header())
+    executable.chmod(0o755)
+    monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: str(executable))
+    own = {"firstStartTime": "2027-01-01T00:00:00Z", "machineID": "x", "migrationVersion": 12, "seenNotifications": {}}
+
+    def fake_claude(command, **kwargs):
+        if command[1:] != ["--version"]:
+            doc = {**(json.loads(path.read_text()) if path.exists() else {}), **own}
+            doc.setdefault("mcpServers", {})[command[-2]] = json.loads(command[-1])
+            if spoils:
+                doc["mcpServers"]["another"] = {"command": "x"}
+            path.write_text(json.dumps(doc))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("dot_bridge.hosts.subprocess.run", fake_claude)
+    if spoils:
+        with pytest.raises(ValidationError, match="verification failed"):
+            install_claude(_ctx(tmp_path), "claude-code", tmp_path, "user", "workers", False, False)
+        return
+    result = install_claude(_ctx(tmp_path), "claude-code", tmp_path, "user", "workers", False, False)
+    now = json.loads(path.read_text())
+    assert now == {**(before or {}), **own, "mcpServers": {"dot_bridge": result["entry"]}}
+    assert not install_claude(_ctx(tmp_path), "claude-code", tmp_path, "user", "workers", False, False)["changed"]
+
+
 def test_install_mcp_cli_takes_the_chat_folder_by_its_canonical_name(tmp_path, capsys, no_claude_cli):
     write_auth_json(tmp_path)
     base = ["--codex-home", str(tmp_path), "install-mcp", "--target", "claude-desktop", "--dry-run", "--json"]
