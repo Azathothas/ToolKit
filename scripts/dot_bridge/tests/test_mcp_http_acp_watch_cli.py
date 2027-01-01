@@ -71,6 +71,13 @@ def _make_mock_bundle(codex_home: Path, *, dot_name: str = "Intern", delay_asb: 
             return httpx.Response(200, json={"plan_type": "plus"})
         return httpx.Response(404)
 
+    submitted = threading.Semaphore(0)
+
+    def after_the_message(body: bytes):
+        # A stream that opens before the message carries only history, and the client drops that.
+        submitted.acquire(timeout=5)
+        yield body
+
     def asb_handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content.decode())
         m = payload["method"]
@@ -80,6 +87,7 @@ def _make_mock_bundle(codex_home: Path, *, dot_name: str = "Intern", delay_asb: 
         if m == RPC_METHODS["PREWARM"]:
             return httpx.Response(200, json={"thread": {"id": "thr-1"}})
         if m == RPC_METHODS["ADD_USER_MESSAGE"]:
+            submitted.release()
             return httpx.Response(200, json={"turn": {"id": "turn-1"}})
         if m == RPC_METHODS["ATTACH"]:
             if delay_asb > 0:
@@ -112,7 +120,7 @@ def _make_mock_bundle(codex_home: Path, *, dot_name: str = "Intern", delay_asb: 
                     }
                 ),
             ]
-            return httpx.Response(200, content="\n".join(lines).encode())
+            return httpx.Response(200, content=after_the_message("\n".join(lines).encode()))
         if m in (
             RPC_METHODS["INTERRUPT_TURN"],
             RPC_METHODS["RESUME"],
