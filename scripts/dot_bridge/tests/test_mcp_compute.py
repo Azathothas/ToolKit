@@ -1416,6 +1416,20 @@ def test_compute_up_says_what_a_compute_configuration_is_named_by():
     assert found and said == ["Name."] * len(found)
 
 
+def test_an_earlier_setup_run_is_no_new_one(lease, monkeypatch):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    dispatcher = server(lease.m.home)
+    told = "This script already ran on this machine and was not run again. It ended with exit code 0."
+    done = dict(state="ended", exit_code=0, detail=told)
+    monkeypatch.setattr(mcp_compute.compute_job, "setup", lambda *args, **kwargs: done)
+    (lease.m.home / "files" / "init.sh").write_bytes(b"true")
+    try:
+        result, failed = call(dispatcher, "compute_up", plain=True, setup="init.sh")
+        assert not failed and result["setup"]["exit_code"] == 0 and told in result["detail"]
+    finally:
+        dispatcher.close()
+
+
 def test_superseded_setup_identifies_current_script(lease, monkeypatch):  # noqa: F811
     ready_lease(lease, monkeypatch)
     dispatcher = server(lease.m.home)

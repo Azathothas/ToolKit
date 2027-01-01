@@ -823,6 +823,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                     "reason": exc.code,
                 }
             report["setup"] = {key: job[key] for key in HTTP_NESTED["setup"] if key in job}
+            if job.get("exit_code") == 0 and job.get("detail"):
+                report.setdefault("detail", job["detail"])  # It ran before, for example, and not now.
             if job.get("exit_code") != 0:
                 code = 1
                 ended = "exit_code" in job

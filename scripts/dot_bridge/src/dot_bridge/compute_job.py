@@ -899,6 +899,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
 
     again = {"expected_history": attempt.get("history"), **disk_check}
+    ran = "This script already ran on this machine and was not run again."
     try:
         if not starting:
             try:
@@ -942,6 +943,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         if attempt["phase"] != "received":
             attempt = update(answered)
         pruned = job.get("output_pruned")
+        earlier = not starting and job.get("state") != "running"
         if not pruned:
             job, code = follow(manager, lease, "setup", on_output, job_id=job["id"])
             if code or job is None:
@@ -988,7 +990,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
                     )
             return {
                 **known,
-                "detail": f"The PC recorded exit {known['exit_code']}. The machine no longer has the output.",
+                "detail": f"{ran} The PC recorded exit {known['exit_code']}. The machine no longer has the output.",
             }
         if exc.code != "setup_request_missing":
             return uncertain(exc.code, str(exc))
@@ -1009,6 +1011,9 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         result = {**result, "next_argv": command}
         if not pruned:
             result["detail"] += f" Inspect its output with {bridge_command(command)}."
+    if earlier:  # Its old output was just shown, which looks like a new run.
+        detail = f"{ran} It ended with exit code {result['exit_code']}. {result.get('detail', '')}"
+        result = {**result, "detail": detail.rstrip()}
     return result
 
 

@@ -216,7 +216,8 @@ def test_a_lost_first_request_that_comes_late_starts_nothing(cloud, machine, cut
         return send(manager, lease, verb, **spec)
 
     monkeypatch.setattr(compute_job, "ask", ask)
-    assert setup(cloud.manager, handle, "script", script) == {"state": "ended", "exit_code": 0}
+    done = setup(cloud.manager, handle, "script", script)
+    assert (done["state"], done["exit_code"]) == ("ended", 0)
     if late == "after the second":
         with pytest.raises(BridgeError) as error:
             first()
@@ -1081,8 +1082,10 @@ def test_guest_orders_independent_setups(cloud, machine, setup_transport, tmp_pa
     assert setup(other, handle, "second", new)["exit_code"] == 0
     assert (machine.home / "count").read_text() == "second\n"
     # Who was told and asks again wants the first script now. It runs once, and the late request still does not.
-    for _ in range(2):
-        assert setup(cloud.manager, handle, "first", old)["exit_code"] == 0
+    assert setup(cloud.manager, handle, "first", old) == {"state": "ended", "exit_code": 0}
+    for name in ("first", "renamed"):
+        again = setup(cloud.manager, handle, name, old)
+        assert again["exit_code"] == 0 and "already ran" in again["detail"] and "exit code 0" in again["detail"]
     if late:
         assert late()["code"] in ("setup_superseded", "request_used")
     assert (machine.home / "count").read_text() == "second\nfirst\n"
