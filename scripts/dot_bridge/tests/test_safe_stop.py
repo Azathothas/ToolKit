@@ -910,6 +910,7 @@ def test_stop_discloses_unexamined_home_folders_without_start_mark(work):
     assert ".config" in str(found["unfinished"]) and ".local" in str(found["unfinished"])
 
 
+on_linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the program runs on Linux")
 PIP_SCRIPT = """#!/usr/bin/python3
 # -*- coding: utf-8 -*-
 import re
@@ -1017,6 +1018,7 @@ def large_files(work):
     return {path for path, _ in found["files"]}
 
 
+@on_linux
 def test_what_tools_write_into_the_home_is_no_work(work):
     made(work.home, BY_TOOLS)
     for name, target in LINKS.items():
@@ -1027,6 +1029,7 @@ def test_what_tools_write_into_the_home_is_no_work(work):
     assert not large_files(work)
 
 
+@on_linux
 @pytest.mark.parametrize("name", BY_THE_USER)
 def test_files_of_the_user_beside_them_count(work, name):
     made(work.home, BY_TOOLS)
@@ -1037,6 +1040,7 @@ def test_files_of_the_user_beside_them_count(work, name):
     assert large_files(work) == ({str(work.home / name)} if BY_THE_USER[name] is ELF else set())
 
 
+@on_linux
 @pytest.mark.parametrize(
     "name, content",
     [
@@ -1054,6 +1058,7 @@ def test_a_file_of_a_tool_that_the_user_changed_counts(work, name, content):
     assert [row["files"] for row in found["data"]] == [1], found
 
 
+@on_linux
 def test_a_guest_dates_its_home_by_its_own_first_start(work, monkeypatch):
     """No other mark is in a guest. So its settings were never looked at, and an empty one had no end without --yes."""
     seen = []
@@ -1075,6 +1080,7 @@ def test_a_guest_dates_its_home_by_its_own_first_start(work, monkeypatch):
     assert found["complete"] and [row["files"] for row in found["data"]] == [1], found
 
 
+@on_linux
 def test_the_report_names_settings_and_what_it_did_not_see(work):
     """`compute unsaved` and `compute down` have one look. The report named only the three largest entries of it."""
     from dot_bridge import compute_fleet_end
