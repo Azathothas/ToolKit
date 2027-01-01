@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Run with PODNET_BIN_DIR containing net30, net31 and net32 from the pinned releases. Loopback only."""
+"""Run with PODNET_BIN_DIR containing net30, net31, net32 and net34 from the pinned releases. Loopback only."""
 
 import contextlib
 import http.server
@@ -22,7 +22,7 @@ from websockets.utils import accept_key
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux" or not os.environ.get("PODNET_BIN_DIR") or not shutil.which("openssl"),
-    reason="needs the three Linux podnet executables and openssl",
+    reason="needs the Linux podnet executables and openssl",
 )
 
 
@@ -181,8 +181,8 @@ def relay(tmp_path):
             hub.shutdown()
 
 
-@pytest.mark.parametrize("node", [30, 31, 32])
-@pytest.mark.parametrize("operator", [30, 31, 32])
+@pytest.mark.parametrize("node", [30, 31, 32, 34])
+@pytest.mark.parametrize("operator", [30, 31, 32, 34])
 def test_versions(relay, tmp_path, node, operator, monkeypatch):
     command, env = relay
     options = []
@@ -229,7 +229,7 @@ def test_versions(relay, tmp_path, node, operator, monkeypatch):
                 server.kill()
 
 
-@pytest.mark.parametrize("version", [30, 32])
+@pytest.mark.parametrize("version", [30, 32, 34])
 def test_login_reaches_the_ssh_banner_in_two_relay_round_trips(relay, tmp_path, monkeypatch, version):
     """Count changes of direction through the relay up to the first SSH byte, independent of latency."""
     command, env = relay

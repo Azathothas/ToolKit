@@ -683,6 +683,7 @@ OLD_BUILDS = frozenset({"b10c63f1", "646fc802", "7a5171f6"})
 # The network programs of a guest before the current one, as the pins of the kit name them.
 OLD_ROUTERS = frozenset(
     {
+        "d3484c736c9ff2290d19e213bf6f30ebea6c84fa6c93fcfa1d341c8a8cfae448",  # PinnedSha256, podnet v0.4.0-beta.32
         "2ced99e815f37d497493b190b97b1d80e97ce39df6603ae3139603f50d8830ea",  # PinnedSha256, podnet v0.4.0-beta.31
         "5ccb7cf6e1e0f08313799578e5f575742f876df5eb5bc6a380be0f4e7913425c",  # PinnedSha256
         "b59eb44580ea0c25a90fcf71c5a8eded7b8f8dccc6fd37da2bfc83773736b874",  # PinnedSha256

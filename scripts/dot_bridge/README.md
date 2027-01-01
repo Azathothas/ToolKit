@@ -8643,8 +8643,8 @@ certificate fingerprint with `--ca-sha256 HEX` on first boot.
 The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap. The namespace gives the
 installer its own PID table and maps temporary files into the lease.
 
-UML defaults to podnet `unix-eth:` with v0.4.0-beta.32 (`d3484c73`) and `via: out`, the host proxy with the guest CA.
-A snapshot baked with a build before it, such as `2ced99e8`, still works.
+UML defaults to podnet `unix-eth:` with v0.4.0-beta.34 (`f3d6e3e5`) and `via: out`, the host proxy with the guest CA.
+A snapshot baked with a build before it, such as `d3484c73`, still works.
 
 Under `via: out` a guest that is to join a tailnet
 gets a WARP session for Tailscale's names and for connections to bare addresses, because the proxy refuses them. Stock

@@ -33,7 +33,7 @@ See `Worker:730`, `Worker:1333`, `Worker:1522`, `rendezvous/rdvlib.py:894`, `ren
 The bridge checks the installed podnet binary against its pinned SHA-256 digest and calls its executable. This checkout supplies the commands below and one HTTP status request.
 The bridge invokes the executable for pairing and resumption. Its interface exposes commands, streams, exit statuses and relay status.
 
-This checkout pins podnet v0.4.0-beta.32. See `guest_kit/vm/kit.pin`.
+This checkout pins podnet v0.4.0-beta.34. See `guest_kit/vm/kit.pin`.
 See `compute_group.py:146`, `relay_copy.py:70`, `relay_copy.py:270` and `relay_copy.py:335`.
 
 | Caller to callee | Request | Result and ordering |
