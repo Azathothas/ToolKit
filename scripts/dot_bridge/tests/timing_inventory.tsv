@@ -1916,6 +1916,7 @@ test_round6_core.py	46	test_only_verified_container_receives_upload_and_setup.up
 test_round6_core.py	538	test_dead_owner_managed_history	pool.release(verify_container_s)	1.0
 test_round9_cloud.py	79	test_blocked_write_has_deadline_and_interrupt	STEP_S	0.6
 test_round9_cloud.py	90	test_blocked_write_has_deadline_and_interrupt	time.sleep	0.01
+test_running_024.py	81	new_record	seconds	1.0
 test_running_way_out.py	33	stale_work	PRIOR_WAIT_S	0.0
 test_running_way_out.py	35	stale_work	SimpleNamespace(seconds)	0.0
 test_runtime_hardening.py	93	test_transcript_of_a_6_mb_history_renders_in_linear_time	elapsed	1.0

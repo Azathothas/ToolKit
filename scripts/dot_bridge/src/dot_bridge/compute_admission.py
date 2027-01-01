@@ -1391,8 +1391,11 @@ def _authorize(manager, host, purpose):
                 )
                 member = local(manager, worker, row)
                 entry = valid_ticket(member, token)
+                # A program of 0.2.4 that still runs after an update gives one ticket without a binding to its check
+                # and to its login, and both start this version. It counts as it did there, until it expires.
+                earlier = entry and entry["kind"] == "host" and "binding" not in entry
                 require(
-                    entry and entry["kind"] == "host" and entry.get("binding") == host_binding(member),
+                    entry and entry["kind"] == "host" and (earlier or entry["binding"] == host_binding(member)),
                     "Host session ticket expired or was revoked.",
                 )
                 require(
@@ -1403,8 +1406,9 @@ def _authorize(manager, host, purpose):
                     "Host listener changed.",
                 )
                 enough_time(row, member["grant"])
-                del member["tickets"][_digest(token)]
-                manager._store(worker, row)
+                if not earlier:
+                    del member["tickets"][_digest(token)]
+                    manager._store(worker, row)
                 return worker, row
         connect_host(manager, worker, SimpleNamespace(route="portal", as_json=True))
         current = manager.record(worker)
