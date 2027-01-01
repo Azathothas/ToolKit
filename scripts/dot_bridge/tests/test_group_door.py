@@ -444,7 +444,7 @@ def test_login_tries_the_relay_before_both_ways(team):
     team.join("b")
     attempts = relay / "attempts"
     marker = team.top / "commands"
-    for fault in ("", "69", "75", "77", "78", "124", "eof", "stall", "cut", "66", "64"):
+    for fault in ("", "69", "74", "75", "77", "78", "124", "eof", "stall", "cut", "66", "64"):
         attempts.write_text("")
         marker.write_text("")
         if fault:

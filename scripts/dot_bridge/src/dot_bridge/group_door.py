@@ -47,6 +47,7 @@ LEAD_S = 3600  # A pair with less time than this is replaced at a look.
 READY_S = 20
 CONNECTIONS = 64  # Maximum number of simultaneous server processes at the group door.
 UNREACHED = 69  # EX_UNAVAILABLE includes a cut session.
+CUT = 74  # podnet from beta.34 on: a byte of the session moved before the failure. Here it means what 69 meant before.
 TRY_S = 12  # So long can the other machine be away for a moment, for example because its door starts again.
 CLOSE_S = 10  # So long can podnet take to end its session after ssh has ended.
 RESTRICTED = "AllowTcpForwarding no\nAllowStreamLocalForwarding no\n"  # The first word about a thing counts.
@@ -635,12 +636,13 @@ def dial(name, purpose=None):
                     child.stdin.close()
                 carry(child.stdout.fileno(), 1)
                 said = child.stderr.read().decode(errors="replace")
-                code = child.wait()
+                code = UNREACHED if child.wait() == CUT else child.returncode
                 break
             else:
                 child.stdin.close()
                 try:
                     code = child.wait(timeout=max(0, until - time.monotonic()))
+                    code = UNREACHED if code == CUT else code
                 except subprocess.TimeoutExpired:
                     child.kill()
                     code = UNREACHED

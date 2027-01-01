@@ -947,15 +947,16 @@ def test_node_capacity_comes_from_status(monkeypatch, sessions, limit, full):
     assert f"{sessions} of {limit or 64}" in message
 
 
+@pytest.mark.parametrize("status", [69, 74, 75])
 @pytest.mark.parametrize("received", [False, True])
-def test_exit_75_retries_only_before_data(monkeypatch, received):
+def test_a_connection_is_tried_again_only_before_data(monkeypatch, received, status):
     from dot_bridge import relay_copy as relay
 
     links = []
 
     def link(*args):
         item = SimpleNamespace(
-            child=SimpleNamespace(returncode=75), began=time.monotonic(), received=received, close=lambda: ""
+            child=SimpleNamespace(returncode=status), began=time.monotonic(), received=received, close=lambda: ""
         )
         links.append(item)
         return item

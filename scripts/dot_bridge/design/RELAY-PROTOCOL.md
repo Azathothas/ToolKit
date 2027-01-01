@@ -410,6 +410,7 @@ See `direct_tailnet.py:70`, `direct_tailnet.py:159`, `direct_tailnet.py:312`, `d
 | Who returned it | What the caller knows | Next step |
 | --- | --- | --- |
 | Group connector 69 | A missing group member returns 69 before launch. Podnet also returns 69 when the relay is away, the target failed or a live SSH stream was cut. | Exit 69 does not prove that nothing was sent. Check the remote outcome before repeating a command. For a login greeting, the bridge may switch pairs before receiving any server byte. `group_door.py:531` |
+| Connector 74, from v0.4.0-beta.34 | A byte of the session moved before the failure. Earlier builds gave 69 here. | The bridge reads it as 69. A login greeting may still move to the other pair, and a live stream is not repeated. |
 | Connector 75 | The node is offline or full, or the relay limits requests (429). | Try again soon. A group login with a relay-only pair moves to its other pair. Other group connections and the copy connector wait one second before retrying within the original deadline if the server has sent no bytes. `group_door.py:604`, `relay_copy.py:391` |
 | Connector 77 | The key is one that `--seal` does not allow. | Correct the key before connecting again. |
 | Connector 78 | The token is refused, or the two ends disagree on the resume layer. | Do not repeat with the same pair and options. |

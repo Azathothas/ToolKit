@@ -482,8 +482,9 @@ def test_group_close_reports_its_configured_capacity(monkeypatch, capsys):
 
 @pytest.mark.skipif(__import__("sys").platform != "linux", reason="The group door runs on Linux")
 @pytest.mark.parametrize("duration", [0.25, 60])
-def test_a_cut_session_is_an_error_and_is_not_repeated(monkeypatch, capsys, duration):
-    """podnet v0.4.0-beta.31 ends with 69 where the build before gave 0 for an upload that was cut."""
+@pytest.mark.parametrize("status", [69, 74])
+def test_a_cut_session_is_an_error_and_is_not_repeated(monkeypatch, capsys, duration, status):
+    """podnet v0.4.0-beta.31 to beta.32 end with 69 for a session that was cut, and beta.34 with 74."""
     import io
     from dot_bridge import group_door
 
@@ -498,8 +499,8 @@ def test_a_cut_session_is_an_error_and_is_not_repeated(monkeypatch, capsys, dura
             started.append(args)
 
         def wait(self, timeout=None):
-            self.returncode = 69
-            return 69
+            self.returncode = status
+            return status
 
     monkeypatch.setattr(group_door, "stored", lambda _: {"peer": {"expires": time.time() + 10}})
     monkeypatch.setattr(group_door, "way_in", lambda *args: [])
