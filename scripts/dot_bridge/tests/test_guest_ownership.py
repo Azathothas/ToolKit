@@ -988,3 +988,10 @@ def test_a_strict_guest_on_warp_is_drilled_as_strict(lease, monkeypatch):  # noq
     admission.certification(lease.m, HANDLE, row)
     drills = [argv for argv in seen if argv[:3] == ["sh", "-s", "--"]]
     assert drills and drills[0][-1] == "strict"
+
+
+def test_only_released_kits_stay_known():
+    # A kit between 0.2.4 and the next release never ran on anybody's machine. The first six digits name each.
+    unreleased = ("c4e52a", "9678ec", "35bc22", "183a33", "93876e")
+    assert not [kit for kit in guest.PREVIOUS_KITS if kit.startswith(unreleased)]
+    assert "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314" in guest.PREVIOUS_KITS  # 0.2.3, 0.2.4
