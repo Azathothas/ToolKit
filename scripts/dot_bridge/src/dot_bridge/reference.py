@@ -3176,7 +3176,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    Use `compute replace` first where it fits. It compares every file and keeps the old machine as `NAME-old`.
    It buys four machines, so preview the cost with `dot_bridge compute replace dev --dry-run`.
-   For one folder, `dot_bridge compute copy dev:/workspace/project dev-2:/workspace/project` compares SHA-256 at both ends.
+   For one folder, `dot_bridge compute copy dev.dbr:/workspace/project dev-2.dbr:/workspace/project` compares SHA-256 at both ends.
    It names what it leaves behind.
 
    To move all of `/workspace` to a machine that you start yourself, use the steps below.

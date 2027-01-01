@@ -415,3 +415,12 @@ def test_moving_work_commands_tell_a_good_copy_from_a_bad_one(tmp_path):
     assert "NOT SAME" in run(lines[-1])
     copied.write_text("something else")
     assert "NOT SAME" in run(lines[-1])
+
+
+def test_manual_move_single_folder_requires_two_lease_endpoints():
+    from dot_bridge.compute_copy import endpoint
+
+    example = re.search(r"For one folder, `dot_bridge compute copy ([^`]+)`", reference.COMPUTE)[1]
+    no_leases = SimpleNamespace(records=lambda **_: {})
+    ends = [endpoint(word, no_leases) for word in shlex.split(example)]
+    assert [(end.kind, end.host) for end in ends] == [("lease", "dev.dbr"), ("lease", "dev-2.dbr")]
