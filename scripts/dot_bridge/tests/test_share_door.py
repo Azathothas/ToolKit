@@ -695,3 +695,32 @@ def test_writing_a_clean_stage_needs_no_removal(tmp_path, monkeypatch):
     stage.symlink_to(path)
     share_door.write(path, "second")
     assert removed == [stage] and path.read_text() == "second" and not stage.is_symlink()
+
+
+@pytest.mark.parametrize("verb", ["serve", "listen"])
+@pytest.mark.parametrize(
+    "written,same",
+    [("{top}//door.py", True), ("/{top}/door.py", True), ("{top}/other/door.py", False)],
+)
+def test_a_door_is_known_by_its_path_however_many_slashes_home_has(tmp_path, monkeypatch, verb, written, same):
+    monkeypatch.setattr(share_door, "root", lambda: tmp_path)
+    (tmp_path / "other").mkdir()
+    for path in (tmp_path / "door.py", tmp_path / "other/door.py"):
+        path.write_text("import sys; print('ready', flush=True); sys.stdin.read()")
+
+    argv = [sys.executable, "-IB", written.format(top=tmp_path), verb, A, *(["7"] if verb == "listen" else [])]
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with subprocess.Popen(argv, start_new_session=True, **pipes) as one:
+        try:
+            assert one.stdout.readline() == b"ready\n"
+            assert share_door.alive(f"0-{one.pid}-{share_door.birth(one.pid)}", A, verb) is same
+        finally:
+            one.communicate()
+
+
+def test_a_home_with_a_slash_at_its_end_leaves_no_job_of_a_share(machine):
+    machine.env["HOME"] += "/"
+    machine.apply({A: machine.door("bob")})
+    job = int(machine.ssh(A, "bob", LOST["clean"]).stdout)
+    assert running(job)
+    assert machine.apply({})["ended"] >= 1 and until(lambda: not running(job), 5)

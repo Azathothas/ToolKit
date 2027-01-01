@@ -463,10 +463,11 @@ def leave():
 
 def dials():
     """The connections from here to the others."""
-    mark = f"{TOP / 'group_door.py'}\0dial\0".encode()
+    program = door.plain(TOP / "group_door.py")
     for name in filter(str.isdigit, os.listdir("/proc")):
         with contextlib.suppress(OSError):
-            if mark in Path(f"/proc/{name}/cmdline").read_bytes():
+            words = Path(f"/proc/{name}/cmdline").read_bytes().split(b"\0")
+            if any(word == b"dial" and door.plain(path) == program for path, word in zip(words, words[1:])):
                 yield int(name)
 
 

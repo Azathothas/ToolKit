@@ -114,6 +114,11 @@ def birth(pid):
     return fields[19] if len(fields) > 19 and fields[0] != "Z" else None
 
 
+def plain(path):
+    """A path without its doubled slashes. A HOME that ends in a slash puts them into the command line of a door."""
+    return re.sub(rb"/+", b"/", os.fsencode(path))
+
+
 def door_pid(note, program, *words, listener_fd=False, session_leader=False):
     """Resolve a PID-BIRTH hint only for the expected live door command."""
     pid, _, born = note.partition("-")
@@ -123,7 +128,7 @@ def door_pid(note, program, *words, listener_fd=False, session_leader=False):
         argv = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
         if listener_fd and not argv.pop().isdigit():
             return None
-        if argv[1:] != [b"-IB", os.fsencode(program), *map(os.fsencode, words)]:
+        if [*argv[1:2], *map(plain, argv[2:3]), *argv[3:]] != [b"-IB", plain(program), *map(os.fsencode, words)]:
             return None
         number = int(pid)
         if re.fullmatch(rb"python[0-9.]*", os.path.basename(argv[0])) is None:

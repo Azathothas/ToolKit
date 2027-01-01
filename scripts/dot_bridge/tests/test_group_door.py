@@ -510,3 +510,22 @@ def test_group_process_record_needs_the_live_group_command(tmp_path, monkeypatch
                 assert group_door.running() == expected
         finally:
             group.communicate()
+
+
+@pytest.mark.parametrize(
+    "written,same", [("{top}/", True), ("{top}//", True), ("/{top}/", True), ("{top}/other/", False)]
+)
+def test_a_connection_is_known_by_its_path_however_many_slashes_home_has(tmp_path, monkeypatch, written, same):
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door, "TOP", tmp_path)
+    (tmp_path / "other").mkdir()
+    for folder in (tmp_path, tmp_path / "other"):
+        (folder / "group_door.py").write_text("import sys; print('ready', flush=True); sys.stdin.read()")
+    argv = [sys.executable, "-IB", written.format(top=tmp_path) + "group_door.py", "dial", "b"]
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as one:
+        try:
+            assert one.stdout.readline() == b"ready\n"
+            assert (one.pid in group_door.dials()) is same
+        finally:
+            one.communicate()
