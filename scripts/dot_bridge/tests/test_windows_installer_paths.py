@@ -692,3 +692,10 @@ def test_installer_resolves_selection_when_retry_just_finished(tmp_path):
         [shell, "-NoProfile", "-NonInteractive", "-File", probe], capture_output=True, text=True, timeout=30
     )
     assert result.returncode == 0 and Path(result.stdout.strip()) == tmp_path / name / "tools/dot-bridge"
+
+
+def test_verified_local_zip_can_supersede_pending_launchers():
+    script = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    recovery = script.split("if (Test-BridgeRollback) {", 1)[1].split("Invoke-BridgeReplacement '--recover-update'")[0]
+    # Resolve-BridgeSource builds a wheel for both -Ref and a local -Source with -Sha256.
+    assert "$Sha256" in recovery.split("if (!$Uninstall", 1)[1]

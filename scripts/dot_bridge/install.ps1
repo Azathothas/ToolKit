@@ -2243,7 +2243,7 @@ try {
     }
 if (Test-BridgeRollback) {
     if ($DryRun) { Write-Output 'Interrupted update: the next install restores or cleans its rollback directory.'; exit 0 }
-    if (!$Uninstall -and ($Ref -or $Source -like '*.whl')) {
+    if (!$Uninstall -and ($Sha256 -or $Ref -or $Source -like '*.whl')) {
         $recovery = @(Invoke-BridgeReplacement '--recover-update')
         $verifiedPending = $recovery -contains 'verified_pending'
         $recovery | Where-Object { $_ -ne 'verified_pending' } | Write-Output
