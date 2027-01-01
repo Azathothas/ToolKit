@@ -236,7 +236,7 @@ Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Az
 
 Upgrading from 0.1.15? If its updater missed a profile, run `dot_bridge update` for that profile. Register older custom Claude profiles again with `install-mcp`. An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`.
 
-Updating to this release replaces the older first installation and leaves its open programs running. If a Windows program holds a launcher, publication resumes after the program releases it. On POSIX, `dot_bridge version` shows the public version while `uv tool list` can still show the retained installation. After a version in the original installation has been inactive for 24 hours and its last client closes, the next ordinary launch with the installation writer lock free removes that version. The POSIX installer checks the published commands and uses the original uv receipt for uninstall.
+Updating to this release replaces the older first installation and leaves its open programs running. If a Windows program holds a launcher, publication resumes after the program releases it. On POSIX, `dot_bridge version` shows the public version while `uv tool list` can still show the retained installation. An unused version goes away after 24 hours, at the next start after its last client closed. The POSIX installer checks the published commands and uses the original uv receipt for uninstall.
 
 If an installation was interrupted, update and doctor list unowned staging directories with a removal command. An earlier updater can report no change for client entries it repairs. From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version.
 
@@ -381,7 +381,9 @@ The default tool timeout is <!--fact:codex.host_timeout_s-->300<!--/fact--> seco
 Profile setup adds `--tool-set workers` to unpinned entries and preserves an explicit `full` selection.
 
 The installer backs up an existing configuration before a change. If the settings file is a symbolic link to a file you own, the installer updates its target and keeps the link.
-Use `install-mcp --uninstall` with the same target and scope to remove the entry. To remove the skills and managed instructions too, run `dot_bridge install-skill --target codex --uninstall` for Codex or `dot_bridge install-skill --target claude-code --uninstall` for Claude Code. For a custom Claude directory, add `--claude-config-dir DIR`. For project or local scope, use the project’s `.claude` directory.
+Use `install-mcp --uninstall` with the same target and scope to remove the entry. To remove the skills and the managed text, too, use `dot_bridge install-skill --target codex --uninstall`.
+For the other client, the target is `claude-code`. A Claude folder of your own needs `--claude-config-dir DIR`.
+
 Reconnect the server in the host after a change. Check the [skill stamp](#mcp-agents) if a host still shows old tools.
 
 Use `required = true` under `[mcp_servers.dot_bridge]` for `codex exec` and remote clients. Otherwise a short turn can begin before MCP starts and report "startup still pending; omitted from this turn". Run `dot_bridge install-mcp --required` for a local launcher. For HTTP, set the key alongside `url` as in the remote setup below.
@@ -4689,7 +4691,7 @@ The combined server checks the selected homes at startup. Their wire overrides m
 3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels.
 
    A client with this entry sees results from all four homes. Use distinct sign-ins for distinct upstream identities. Two homes can use the same sign-in. They share the remote account and its member limit. Use an explicit profile for work of a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
-4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`. To remove the skills and managed instructions too, run `dot_bridge install-skill --target codex --uninstall` for Codex or `dot_bridge install-skill --target claude-code --uninstall` for Claude Code. For a custom Claude directory, add `--claude-config-dir DIR`. For project or local scope, use the project's `.claude` directory.
+4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`. The skills and the managed instructions have a command of their own. For Codex it is `dot_bridge install-skill --target codex --uninstall`. For Claude Code it is `dot_bridge install-skill --target claude-code --uninstall`. For a custom Claude directory, add `--claude-config-dir DIR`. For project or local scope, use the project's `.claude` directory.
 
    Then restore or re-enable the saved entries. Include any original entry named `dot_bridge`. Reconnect the client. Restore individual entries to preserve intervening unrelated settings.
 
@@ -8242,6 +8244,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    Run `dot_bridge compute replace NAME --end-old --yes` after checking the new machine.
    Edits, commits and deletions on the new machine do not block retirement.
    This refuses to end the old lease if work remains only there. Stop writers first. A save in the last seconds can escape detection.
+
    If you need more time, run `dot_bridge compute keep SOURCE_HANDLE`. Use the `source` handle from the completed replacement report.
 
    Add `--json` for handles and timings. In MCP, preview with `compute_replace` and set `yes=true` only after review.
@@ -8360,6 +8363,7 @@ Give the source first and the destination second. Reverse the operands to copy t
 
 In the examples, data must already exist on the source. The names dev, other and build refer to ready
 leases in the same profile. The .dbr suffix requires a lease. An unqualified name such as box1 can select an ordinary SSH host.
+
 Use the suffix for a single-letter lease on Windows, for example `a.dbr:/workspace/data`.
 Quote each operand with spaces as one PowerShell argument. Use single quotes for literal dollar signs.
 
@@ -8534,6 +8538,7 @@ An image of an earlier version still works. A start on it takes the installer an
 The bridge fetches what the image does not hold, usually about 48 MB, and says so. `guest_fetch` in the report has the size and the time.
 If the fetch fails, the guest does not start, and the message names the file and the command.
 Only the lease timer then starts a guest that ran before with its earlier files. The next start tries the fetch again.
+
 `configuration verify` says what a start on the image fetches, and `configuration list` counts such images.
 A start on an image with the setup of an earlier version is refused. `compute up` takes it only if no other one is free.
 

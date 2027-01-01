@@ -3162,6 +3162,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    Run `dot_bridge compute replace NAME --end-old --yes` after checking the new machine.
    Edits, commits and deletions on the new machine do not block retirement.
    This refuses to end the old lease if work remains only there. Stop writers first. A save in the last seconds can escape detection.
+
    If you need more time, run `dot_bridge compute keep SOURCE_HANDLE`. Use the `source` handle from the completed replacement report.
 
    Add `--json` for handles and timings. In MCP, preview with `compute_replace` and set `yes=true` only after review.
@@ -3284,6 +3285,7 @@ Give the source first and the destination second. Reverse the operands to copy t
 
 In the examples, data must already exist on the source. The names dev, other and build refer to ready
 leases in the same profile. The .dbr suffix requires a lease. An unqualified name such as box1 can select an ordinary SSH host.
+
 Use the suffix for a single-letter lease on Windows, for example `a.dbr:/workspace/data`.
 Quote each operand with spaces as one PowerShell argument. Use single quotes for literal dollar signs.
 
@@ -3458,6 +3460,7 @@ An image of an earlier version still works. A start on it takes the installer an
 The bridge fetches what the image does not hold, usually about 48 MB, and says so. `guest_fetch` in the report has the size and the time.
 If the fetch fails, the guest does not start, and the message names the file and the command.
 Only the lease timer then starts a guest that ran before with its earlier files. The next start tries the fetch again.
+
 `configuration verify` says what a start on the image fetches, and `configuration list` counts such images.
 A start on an image with the setup of an earlier version is refused. `compute up` takes it only if no other one is free.
 
