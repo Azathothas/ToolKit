@@ -2904,6 +2904,9 @@ Free space on a full journal volume. For an I/O error, check the volume before r
 
 `compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
 
+A renewal that arrives late can start an ended machine again at the service. The lease timer therefore looks at each ended machine three times in the first minutes.
+If the machine runs, the timer ends it again, and `events` says `lease.revived`.
+
 Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text.
 
 Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.

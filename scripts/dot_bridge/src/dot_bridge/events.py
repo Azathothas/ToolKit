@@ -48,6 +48,7 @@ MESSAGES = {
     "lease.renewal_failed": "lease could not be renewed",
     "lease.closing": "its owner ends the lease. No answer from the machine is expected now",
     "lease.ended": "the service confirmed the lease ended",
+    "lease.revived": "its ended machine ran again at the service. The bridge ends it again",
     "lease.ending": "lease ends within 30 minutes",
     "disk.high": "disk is {}% full",
     "memory.high": "memory is {}% in use",
@@ -66,7 +67,7 @@ MESSAGES = {
     "signin.ended": "the service ended the sign-in",
 }
 # These have a journal of their own: a program of an earlier version reads the other one.
-FITNESS = ("machine.unfit", "machine.fit", "machine.replaced_has_changes")
+FITNESS = ("machine.unfit", "machine.fit", "machine.replaced_has_changes", "lease.revived")
 
 
 def journal(home, fitness=False):

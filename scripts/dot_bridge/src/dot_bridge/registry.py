@@ -1240,11 +1240,17 @@ FILES = {
         "lease_space",
         "Empty. The PC had no space to record a renewal, and commands warn until the next one is stored.",
     ),
-    "D/env/{handle}.renewal.lock": FileFamily(
-        "D/env/{handle}.renewal.lock",
+    "D/env/{handle}.{renewal|ended}.lock": FileFamily(
+        "D/env/{handle}.{renewal|ended}.lock",
         "Workers and cloud",
         "compute_revive",
-        "Held while a renewal is being sent. The end of the lease waits for it.",
+        "A renewal that is being sent, and one look at an ended machine at a time.",
+    ),
+    "D/env/ended/{handle}": FileFamily(
+        "D/env/ended/{handle}",
+        "Workers and cloud",
+        "compute_revive",
+        "The open looks of the lease timer at a machine that was ended. Removed after the last look.",
     ),
     "D/env/{handle}.replacement-grant.lock": FileFamily(
         "D/env/{handle}.replacement-grant.lock",

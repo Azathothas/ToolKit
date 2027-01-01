@@ -3237,7 +3237,8 @@ class Environments:
             template = receipt.get("replacement_template") or {}
             if not (include_profile and receipt["owner"] is None and template.get("session_bound") is False):
                 return None
-        return {k: v for k, v in receipt.items() if k != "owner"}
+        # `compute status` and `compute down` of an ended handle read the machine themselves (compute_revive).
+        return {k: v for k, v in receipt.items() if k not in ("owner", "machine")}
 
     def _remove_released(self, slot, worker, *, confirmed_compute=False):
         row = self.record(worker)
@@ -3256,6 +3257,10 @@ class Environments:
             left["replacement_retire"] = receipt
         if member.get("replacement_id") and member.get("fleet") == member["replacement_id"]:
             left["replacement_id"] = member["replacement_id"]
+        from . import compute_revive
+
+        if known := compute_revive.identities(row or {}):
+            left["machine"] = known
         if row and row["mode"] == "draft" and (row.get("owner") or left):
             from .sessions import _atomic_write_json
 
@@ -3277,6 +3282,9 @@ class Environments:
                     "lifecycle": lifecycle(row["created"], "released", row["mode"]),
                 },
             )
+            if known:
+                with suppress(OSError):  # A full volume must not keep the lease open.
+                    compute_revive.arm(self.home, worker)
         self._store(worker, None)
         try:
             slot.settled(worker)

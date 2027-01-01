@@ -3,19 +3,34 @@
 
 The service takes a renewal for a deleted machine, too. Its end still lies in the future, and the same machine then runs
 again with a new grant (measured on 31 December 2026). A renewal can be on its way while a command or the timer ends the
-machine. So the one who ends it waits for a renewal that was sent."""
+machine, and then nobody has a record of the machine that runs and costs.
 
+So the one who ends it waits for a renewal that was sent, and the lease timer looks at the ended machine three times:
+after 5 seconds and at two later visits. If it runs, the timer ends it again. The receipt in env/released names the
+machine, and env/ended has one small file for each look that is open."""
+
+import json
 import time
 from contextlib import contextmanager, suppress
 
 from filelock import Timeout
 
-from .compute_draft import FAILURES, side_lock
+from .cloud_env import PHASE_STOPPED
+from .compute_draft import FAILURES, absent, check_binding, context, field, identity, require, side_lock
 from .compute_record import step
-from .errors import BridgeError
+from .env_access import _HANDLE
+from .errors import AsbRpcError, BridgeError
+from .fileio import atomic_write_text, read_shared
 
-# A request waits at most 20 s for its answer.
+FIRST_LOOK_S = 5
+NEXT_LOOK_S = 30
+LOOKS = 3
+FAILED_LOOK_S = 60
+# A request waits at most 20 s for its answer. Later it can still arrive, and the looks find that.
 SENT_S = 30
+GRANT_S = 6 * 3600  # The longest grant: a machine that nobody could ask about has ended by then.
+RUNS_AGAIN = "ended_machine_runs"
+IDENTITY = ("environment_id", "draft_id", "environment_config_id", "account")
 
 
 # --- a renewal that is on its way ---------------------------------------------------------------------------
@@ -82,3 +97,190 @@ def wait_for_renewal(manager, worker, row):
                 details={"cleanup_wait": True},
             )
         time.sleep(0.25)
+
+
+def after_sending(manager, worker):
+    """The lease ended here while this renewal was on its way, for example in a PC that slept: look at it again."""
+    with suppress(BridgeError, OSError, ValueError):
+        if manager.record(worker) is None and machine(manager.home, worker):
+            arm(manager.home, worker)
+            from .compute_maintenance import ensure_for_leases
+
+            ensure_for_leases(manager)
+
+
+# --- what is known of an ended machine ----------------------------------------------------------------------
+
+
+def folder(home):
+    return home / ".dot_bridge" / "env" / "ended"
+
+
+def identities(row):
+    """For the receipt of the release: what ends this machine later. No key and no name of an account."""
+    member = row.get("compute")
+    if not isinstance(member, dict) or not all(identity(row.get(key)) for key in IDENTITY):
+        return None
+    from .compute_session import alias_of
+
+    return {**{key: row[key] for key in IDENTITY}, "name": alias_of(member)}
+
+
+def receipt(home, worker):
+    try:
+        found = json.loads(read_shared(home / ".dot_bridge" / "env" / "released" / worker))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def machine(home, worker):
+    """The identities in the receipt, or None: releases before 0.2.5 stored none."""
+    found = receipt(home, worker).get("machine")
+    return found if isinstance(found, dict) and all(identity(found.get(key)) for key in IDENTITY) else None
+
+
+def entry(home, worker):
+    """The open looks at this machine, or None."""
+    try:
+        found = json.loads(read_shared(folder(home) / worker))
+        return found if isinstance(found, dict) else {}
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError):
+        return {}
+
+
+def entries(home):
+    try:
+        return sorted(path.name for path in folder(home).iterdir() if _HANDLE.fullmatch(path.name))
+    except OSError:
+        return []
+
+
+def _write(home, worker, found):
+    from .profile_paths import make_directory
+
+    make_directory(folder(home), exist_ok=True)
+    atomic_write_text(folder(home) / worker, json.dumps(found), private=True)
+
+
+def arm(home, worker):
+    now = time.time()
+    _write(home, worker, {**(entry(home, worker) or {}), "since": now, "due": now + FIRST_LOOK_S, "left": LOOKS})
+
+
+def due(found, now):
+    """A time that is further away than any pause: the clock of this PC went back."""
+    at = found.get("due")
+    return not isinstance(at, (int, float)) or not 0 < at - now <= FAILED_LOOK_S
+
+
+# --- the looks ----------------------------------------------------------------------------------------------
+
+
+def phase_of(manager, known, timeout=20):
+    """What the service says of the machine, or None if it says nothing clear."""
+    try:
+        return manager.service.status(known["environment_id"], timeout=timeout).get("phase")
+    except AsbRpcError as exc:
+        if absent(exc):
+            return "deleted"
+        raise
+
+
+def lives(phase):
+    return identity(phase) and phase not in PHASE_STOPPED and phase not in ("deleting", "stopping", "snapshotting")
+
+
+def discard(manager, known):
+    """End it again. Its draft is still readable by its id, and it proves that the machine is the same one."""
+    from .cloud_worker_env import ConfigService
+
+    require(context(manager)["account"] == known["account"], "The account of this profile changed.")
+    service = ConfigService(manager.asb)
+    config, env, draft = (known[key] for key in ("environment_config_id", "environment_id", "draft_id"))
+    wanted = {"environment_config_id": config, "draft_id": draft}
+    live = field(service._call("READ_ONBOARDING", wanted), "config")
+    info = field(live, "draft")
+    require(
+        field(live, "is_owner") is True
+        and live.get("id") == config
+        and env in (field(live, "environment_id"), field(info, "environment_id"))
+        and field(info, "id") == draft,
+        "The draft of this machine changed.",
+    )
+    check_binding(live, config, env, draft)
+    check_binding(info, config, env, draft)
+    revision = int(field(info, "revision"))
+    service._call("DISCARD_ONBOARDING", {**wanted, "expected_revision": revision})
+
+
+def tell(manager, worker, known):
+    """Said once for each time that the machine came back."""
+    from .compute_autostart import log
+    from .events import publish
+
+    publish(manager.home, "lease.revived", known.get("name") or worker)
+    with suppress(OSError):
+        log(manager.home, f"{text(worker)} The bridge ends it again.")
+
+
+def text(worker):
+    return f"The machine of the ended lease {worker} runs again at the service and costs."
+
+
+def look(manager, worker):
+    """One look. Returns "deleted", RUNS_AGAIN after another discard, or None if nobody could tell.
+
+    What keeps the discard from the machine is raised. The look stays open then."""
+    with side_lock(manager, worker, "ended"):
+        home, now = manager.home, time.time()
+        known, found = machine(home, worker), entry(home, worker) or {}
+        if known is None or manager.record(worker) is not None:
+            (folder(home) / worker).unlink(missing_ok=True)
+            return None
+        found.setdefault("since", now)
+        try:
+            phase = phase_of(manager, known)
+            if lives(phase):
+                if not found.get("runs"):
+                    # Stored before the discard, so that the lists say it even if that fails.
+                    found.update(runs=now, since=now, due=now + FAILED_LOOK_S, left=LOOKS)
+                    _write(home, worker, found)
+                    tell(manager, worker, known)
+                discard(manager, known)
+                found.update(ended=found.get("ended", 0) + 1, due=now + FIRST_LOOK_S, left=LOOKS)
+                found.pop("why", None)
+                _write(home, worker, found)
+                return RUNS_AGAIN
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the next look must not come at once
+            if now - found["since"] > GRANT_S:
+                (folder(home) / worker).unlink(missing_ok=True)  # Without a renewal it has ended by itself.
+            else:
+                from .compute_errors import stderr_detail
+
+                found.update(due=now + FAILED_LOOK_S, why=stderr_detail(str(exc))[:200])
+                _write(home, worker, found)
+            raise
+        if phase not in PHASE_STOPPED:
+            found["due"] = now + NEXT_LOOK_S  # It is being ended, or the answer says nothing.
+            if now - found["since"] > GRANT_S:
+                found["left"] = 0
+        else:
+            found.pop("runs", None)
+            left = found.get("left")
+            found.update(left=(left if type(left) is int else 1) - 1, due=now + NEXT_LOOK_S)
+        if found.get("left", 0) <= 0:
+            (folder(home) / worker).unlink(missing_ok=True)
+        else:
+            _write(home, worker, found)
+        return "deleted" if phase in PHASE_STOPPED else None
+
+
+def visit(manager, worker):
+    """For the timer: a failure is in the file, and the next look comes by itself."""
+    from .upstream import request_deadline
+
+    with suppress(Exception), request_deadline(time.monotonic() + 90):
+        look(manager, worker)

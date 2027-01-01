@@ -12,7 +12,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
 from test_compute_routes import admitted_row
 
-from dot_bridge import compute_draft, compute_lifecycle, compute_maintenance
+from dot_bridge import compute_draft, compute_lifecycle, compute_maintenance, events
 
 HOUR = 3600
 SAVED = {"replacement": {"id": "r1", "handle": HANDLE}}
@@ -197,6 +197,54 @@ def test_an_end_without_a_renewal_costs_no_time_and_no_read(service):
     assert "ReadEnvironmentSpec" not in asked and s.log == ["discard"]
 
 
+def kinds(s):
+    return [row["kind"] for row in events.read(s.m.home, None, fitness=True)]
+
+
+@pytest.mark.parametrize("asleep", [0, 8 * HOUR], ids=["awake", "the PC slept"])
+def test_a_renewal_that_arrives_after_the_end_is_ended_again(service, asleep):
+    """From another PC, or from a network that held it back for 3 seconds. No journal of this PC names it."""
+    s = service
+    assert s.down(skip_copy=True)[1] == 0 and s.started == [s.m.home]
+    assert s.visit() and s.log == ["discard"]  # The last lease is gone, and the timer stays.
+    s.clock[0] += 3
+    s.arrive()
+    assert s.visit(2 + asleep) and s.log == ["discard", "resume", "discard"] and s.phase == "deleted"
+    assert kinds(s) == ["lease.revived"]
+    for _ in range(3):
+        assert s.visit(31)
+    assert not s.visit(31) and s.log.count("discard") == 2 and kinds(s) == ["lease.revived"]
+
+
+@pytest.mark.parametrize("when", [1, 2])
+def test_the_next_two_visits_look_again(service, when):
+    s = service
+    s.down(skip_copy=True)
+    assert s.visit(5)
+    for _ in range(when - 1):
+        assert s.visit(30)
+    s.arrive()
+    s.visit(30)
+    assert s.phase == "deleted" and s.log.count("discard") == 2
+
+
+def test_an_ended_machine_is_looked_at_three_times(service):
+    s = service
+    s.down(skip_copy=True)
+    before = s.m.service.status.call_count
+    for later in (5, 1, 30, 1, 30, 1, 30):
+        s.visit(later)
+    assert s.m.service.status.call_count - before == 3
+
+
+def test_another_account_cannot_end_the_machine(service):
+    s = service
+    s.down(skip_copy=True)
+    s.arrive()
+    s.lease.credentials.account_id = s.lease.credentials.claims.chatgpt_account_id = "other"
+    assert s.visit(5) and s.log.count("discard") == 1
+
+
 @pytest.mark.parametrize("phase", ["deleted", "deleting"])
 def test_no_renewal_of_a_machine_that_is_being_ended(service, phase):
     """Another PC ended it. The proof that precedes every renewal reads its phase already."""
@@ -208,3 +256,36 @@ def test_no_renewal_of_a_machine_that_is_being_ended(service, phase):
     with pytest.raises(Exception, match="machine"):
         compute_lifecycle.renew(s.m, HANDLE, None, compute_maintenance.VISIT_WORK_S)
     assert not s.log
+
+
+def test_a_renewal_that_outlives_its_lease_asks_for_another_look(service, monkeypatch):
+    """Its PC slept in the middle of the request, and all looks are over."""
+    from dot_bridge import compute_revive
+
+    monkeypatch.setattr(compute_revive, "SENT_S", 0)
+    s = service
+    sent = renewal(s)
+    s.down(skip_copy=True)
+    while s.visit(31):
+        pass
+    sent.go.set()
+    sent.thread.join(30)
+    assert s.phase == "running"
+    assert s.visit(5) and s.phase == "deleted"
+
+
+def test_the_scheduler_entry_waits_for_the_last_look(service, monkeypatch):
+    from dot_bridge import compute_autostart
+
+    s, removed = service, []
+    path = s.m.home / "receipt.json"
+    path.touch()
+    monkeypatch.setattr(compute_autostart, "receipt", lambda home: path)
+    monkeypatch.setattr(compute_autostart, "registration", lambda home, verb, **options: removed.append(verb))
+    s.down(skip_copy=True)
+    compute_autostart.settle(s.m.home)
+    assert not removed
+    while s.visit(31):
+        pass
+    compute_autostart.settle(s.m.home)
+    assert removed == ["disable"]

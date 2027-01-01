@@ -404,8 +404,10 @@ def before_purchase(home, say):
 
 def ensure_for_leases(manager):
     """Before a command that relies on it: start a missing timer, if this profile has a lease to look after."""
+    from .compute_revive import entries
+
     try:
-        if rows := Visits(lambda: manager).leases():
+        if (rows := Visits(lambda: manager).leases()) or entries(manager.home):
             return ensure(manager.home, rows)
     except Exception:  # noqa: BLE001
         pass  # The command itself reports what is wrong with the lease.
@@ -622,6 +624,7 @@ class Visits:
         self.manager = manager
         self.threads, self.started, self.due, self.failures = {}, {}, {}, {}
         self.renewals, self.calm_at = {}, 0
+        self.ended = {}  # The looks at machines whose lease ended (compute_revive).
         self.progress = {}
         self.home = None  # Known since the first look at the leases.
         self.looked = {}
@@ -711,7 +714,33 @@ class Visits:
         return True
 
     def active(self):
-        return any(t.is_alive() for group in (self.threads, self.renewals) for t in group.values())
+        return any(t.is_alive() for group in (self.threads, self.renewals, self.ended) for t in group.values())
+
+    def look_at_ended(self, now):
+        """Whether a machine whose lease ended still has to be looked at. That keeps the timer for about a minute."""
+        from . import compute_revive
+
+        if self.home is None:
+            return False
+        names = compute_revive.entries(self.home)
+        for worker in self.ended.keys() - names:
+            if not self.ended[worker].is_alive():
+                del self.ended[worker]
+        for worker in names:
+            if sum(thread.is_alive() for thread in self.ended.values()) >= MAX_VISITS:
+                break
+            thread = self.ended.get(worker)
+            if (
+                thread is not None
+                and thread.is_alive()
+                or not compute_revive.due(compute_revive.entry(self.home, worker) or {}, now)
+            ):
+                continue
+            self.ended[worker] = threading.Thread(
+                target=compute_revive.visit, args=(self.manager(), worker), daemon=True, name="ended-" + worker[-8:]
+            )
+            self.ended[worker].start()
+        return bool(names)
 
     def look(self):
         """Start due visits in least recently visited order. False: no lease is left."""
@@ -795,7 +824,7 @@ class Visits:
                     self.progress,
                 ):
                     record.pop(worker, None)
-        return bool(leases) or self.active()
+        return self.look_at_ended(now) or bool(leases) or self.active()
 
     def requests(self, leases):
         """A connection to a machine broke (look_soon). Look at once, and once more after a minute, so that the feed says
@@ -1068,7 +1097,9 @@ def look_again(home):
     After the end of the last timer: a start that stored its lease meanwhile found the lock taken and started none. And
     for the timer of another installation that hands over. Machines that only that one can read stay with it."""
     try:
-        left = Visits(lambda: Environments(home, None, None)).leases()
+        from .compute_revive import entries
+
+        left = Visits(lambda: Environments(home, None, None)).leases() or entries(home)
     except BridgeError:
         left = True  # Nobody knows. A new timer looks for itself.
     if left:

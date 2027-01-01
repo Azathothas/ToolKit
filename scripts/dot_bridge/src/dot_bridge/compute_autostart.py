@@ -77,6 +77,13 @@ def leases(home):
     return Visits(lambda: Environments(home, None, None)).leases()
 
 
+def ended(home):
+    """Machines whose lease ended, as long as the timer still has to look at them."""
+    from .compute_revive import entries
+
+    return entries(home)
+
+
 class Leases:
     """What the shared registration has to know about the lease timer."""
 
@@ -93,7 +100,7 @@ class Leases:
         from .compute_maintenance import ensure
 
         found = leases(home)
-        if not found:
+        if not found and not ended(home):
             return {"leases": 0, **settle(home)}
         return {"leases": len(found), "timer": ensure(home, found), "autostart": ON}
 
@@ -163,7 +170,7 @@ def settle(home):
     if not receipt(home).exists():
         return {"autostart": state(home)}
     with lock(home):
-        if not leases(home):
+        if not leases(home) and not ended(home):
             registration(home, "disable", service=Leases)
     return {"autostart": state(home)}
 
@@ -208,7 +215,11 @@ def check(home, dry_run=False):
         if not out.get("refused") or dry_run:
             return out
         found = leases(home)
-        done = {"leases": len(found), "timer": ensure(home, found) if found else "not_needed", "autostart": state(home)}
+        done = {
+            "leases": len(found),
+            "timer": ensure(home, found) if found or ended(home) else "not_needed",
+            "autostart": state(home),
+        }
     except FAILURES as exc:
         log(home, f"The scheduled check of the lease timer failed: {' '.join(str(exc).split())}")
         raise

@@ -1010,6 +1010,10 @@ def _stop(manager, worker, row):
                 "Compute reservation release unconfirmed.",
             )
         manager._remove_released(slot, worker, confirmed_compute=not unproven and status.get("phase") == "deleted")
+    from . import compute_maintenance
+
+    if not compute_maintenance._in_timer:
+        compute_maintenance.ensure_for_leases(manager)  # It looks at the ended machine again (compute_revive).
     if row["compute"].get("incomplete_copy"):
         status = {**status, "incomplete_copy": row["compute"]["incomplete_copy"]}
     if unproven:
