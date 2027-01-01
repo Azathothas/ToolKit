@@ -606,3 +606,29 @@ def test_regular_file_times_without_nofollow_utime(tmp_path, monkeypatch):
     copied = tmp_path / "copied"
     files.install(copied, archive, digest)
     assert copied.stat().st_mtime_ns == source.stat().st_mtime_ns
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux inode flags")
+@pytest.mark.parametrize("directory", [True, False])
+def test_nodump_flag_is_named_before_copy(tmp_path, directory):
+    import array
+    import fcntl
+    from dot_bridge import replace_files as files
+
+    path = tmp_path / "keep"
+    if directory:
+        path.mkdir()
+    else:
+        path.write_bytes(b"data")
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        flags = array.array("I", [0])
+        fcntl.ioctl(fd, 0x80086601, flags)
+        flags[0] |= 0x40
+        fcntl.ioctl(fd, 0x40086602, flags)
+    finally:
+        os.close(fd)
+    (entry,) = files.survey(tmp_path)["entries"]
+    assert entry["path"] == str(path) and "chattr" in entry["why"]
+    with pytest.raises(files.Unmovable, match="chattr"):
+        files.digest(path)

@@ -96,11 +96,31 @@ def inspection_fd(path, flags):
     return os.open(path, flags)
 
 
-def children(path):
+def check_flags(path, fd):
+    if sys.platform != "linux":
+        return
+    import fcntl
+
+    # FS_IOC_GETFLAGS encodes sizeof(long) but returns an int. Ignore storage details such as extents.
+    try:
+        raw = fcntl.ioctl(fd, 0x80006601 | (ctypes.sizeof(ctypes.c_long) << 16), bytes(4))
+    except OSError as exc:
+        if exc.errno in (errno.ENOTTY, errno.EOPNOTSUPP):
+            return
+        raise
+    # User flags including journal data, no compression, verity, no-COW, DAX, project inheritance and case folding.
+    flags = int.from_bytes(raw, sys.byteorder) & 0x6293C4FF
+    if flags:
+        raise Unmovable(path, f"has chattr flags (0x{flags:x}) the copy cannot preserve. Check them with lsattr -d")
+
+
+def children(path, *, verify=False):
     if not hasattr(os, "O_NOATIME") or os.listdir not in os.supports_fd:
         return path.iterdir()
     fd = inspection_fd(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
+        if verify:
+            check_flags(path, fd)
         names = os.listdir(fd)
     finally:
         os.close(fd)
@@ -157,6 +177,17 @@ def survey(root, exclude=(), *, whole=True):
                 why.append(("lists", "has an access list or extended attributes"))
         except OSError:
             pass  # The file system knows none, or the entry is gone.
+        if sys.platform == "linux" and (folder or stat.S_ISREG(info.st_mode)):
+            try:
+                fd = inspection_fd(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                try:
+                    check_flags(path, fd)
+                finally:
+                    os.close(fd)
+            except Unmovable as exc:
+                why.append(("flags", exc.why))
+            except OSError:
+                why.append(("flags", "could not be checked for chattr flags. Check it with lsattr -d"))
         foreign = not elevated and (info.st_uid, info.st_gid) != me
         if foreign:
             # A program of its own user, such as a database in a container, needs its owner. Root's files mostly do not.
@@ -288,6 +319,7 @@ def digest(root, observed=None, *, ignored=(), entries=None):
                 content = ["hardlink", links[key]]
             else:
                 with open(path, "rb", opener=inspection_fd) as stream:
+                    check_flags(path, stream.fileno())
                     if (
                         entries is not None
                         and info.st_size >= 32
@@ -315,7 +347,7 @@ def digest(root, observed=None, *, ignored=(), entries=None):
                 encoded = json.dumps(entry).encode()
             entries[path.relative_to(root.parent).as_posix()] = hashlib.sha256(encoded).hexdigest()
         if directory:
-            for child in sorted(children(path)):
+            for child in sorted(children(path, verify=True)):
                 if child not in ignored:
                     visit(child)
 

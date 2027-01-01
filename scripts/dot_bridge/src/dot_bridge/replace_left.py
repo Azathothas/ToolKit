@@ -22,12 +22,17 @@ ARCHIVE = 2 * 10**9
 HOME = {".cache", ".npm/_cacache", ".npm/_logs", ".cargo/registry", ".cargo/git"}
 HOME |= {".local/state/dot-bridge", ".local/share/containers"}
 ETC = {"machine-id", "hostname", "hosts", "resolv.conf", "mtab", "ld.so.cache", "adjtime", ".pwd.lock"}
-ETC |= {"docker/key.json"}
+# This script travels alone. test_only_installed_link_files_are_omitted checks these against guest_kit.trust.
+LINK_UNIT = "/etc/systemd/system/dot-bridge-link.service"
+INSTALLED = {
+    "/usr/local/lib/dot-bridge-link": "7b339e0e6eb351b99d1519eb5ab9c6bcc85e53d615301b957c88736e70265996",
+    LINK_UNIT: "fb88e274208ee3c1dfd71bd7ff20fa8f64c9a98615a7804f0bccca30c7068220",
+    "/etc/systemd/system/multi-user.target.wants/dot-bridge-link.service": "link:" + LINK_UNIT.encode().hex(),
+}
 # Lines that differ on each machine without any work of the user. Every other line of these files is the user's.
 OWN_LINES = {
     ".ssh/authorized_keys": rb"ssh-ed25519 [A-Za-z0-9+/=]+ dot-bridge-guest",  # And the PC's own keys: `own`.
     ".ssh/config": rb"Include dot-bridge-group\.conf",
-    "iscsi/initiatorname.iscsi": rb"InitiatorName=iqn\.2004-10\.com\.ubuntu:01:[0-9a-f]+",
 }
 OTHERS = ("/srv", "/opt", "/mnt", "/usr/local", "/root", "/var/spool/cron", "/var/www")
 OTHERS += ("/var/lib/postgresql", "/var/lib/mysql", "/var/lib/redis")
@@ -213,7 +218,12 @@ def main(verb, *args):
         }
         roots.update({Path(name): ((), 0) for name in OTHERS})
         paths, complete = changed(roots, began(home, args[0]), time.monotonic() + 25)
-        paths = [path for path in paths if not of_the_enrollment(path, home)]
+        paths = [
+            path
+            for path in paths
+            if not of_the_enrollment(path, home)
+            and (str(path) not in INSTALLED or digest(path) != INSTALLED[str(path)])
+        ]
         chosen = ranked(paths, home)[:MOST]
         containers, asked = stopped(home)
         own = json.loads(args[2]) if args[2:] else ()

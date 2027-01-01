@@ -169,7 +169,6 @@ def test_a_lease_without_a_key_gets_none_by_the_look(tmp_path):
     "name,one,two,mine",
     [
         (".ssh/config", "", "Include dot-bridge-group.conf\n", "Host mine\n"),
-        ("iscsi/initiatorname.iscsi", *(f"InitiatorName=iqn.2004-10.com.ubuntu:01:{n}\n" for n in ("a1", "b2")), "x\n"),
     ],
 )
 def test_what_each_machine_makes_for_itself_is_no_difference(tmp_path, name, one, two, mine):
@@ -191,3 +190,49 @@ def test_the_file_of_login_keys_is_looked_at():
     from dot_bridge.guest_kit.save_rules import OWN_HOME
 
     assert not [name for name in (*files.HOME, *OWN_HOME) if name.endswith("authorized_keys")]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux lease")
+def test_only_installed_link_files_are_omitted(tmp_path, monkeypatch):
+    from pathlib import Path
+    from dot_bridge import replace_left as files
+    from dot_bridge.guest_kit import trust
+
+    program = Path("/usr/local/lib/dot-bridge-link")
+    unit = Path("/etc/systemd/system/dot-bridge-link.service")
+    enable = unit.parent / "multi-user.target.wants" / unit.name
+    paths = [program, unit, enable]
+    monkeypatch.setattr(files, "changed", lambda *args: (paths, True))
+    monkeypatch.setattr(files, "stopped", lambda home: ([], True))
+    monkeypatch.setattr(files, "began", lambda *args: 0)
+    original = files.digest
+    monkeypatch.setattr(files, "digest", lambda p, own=(): original(tmp_path / p.relative_to("/"), own))
+    for path, data in ((program, trust.LINK_PROGRAM), (unit, trust.LINK_UNIT)):
+        local = tmp_path / path.relative_to("/")
+        local.parent.mkdir(parents=True)
+        local.write_bytes(data)
+    link = tmp_path / enable.relative_to("/")
+    link.parent.mkdir()
+    link.symlink_to(unit)
+    assert not files.main("list", "env")["files"]
+    for path in (program, unit):
+        (tmp_path / path.relative_to("/")).write_bytes(b"user edit")
+    link.unlink()
+    link.symlink_to("/other")
+    assert set(files.main("list", "env")["files"]) == set(map(str, paths))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux lease")
+def test_machine_shaped_user_settings_count(tmp_path):
+    from dot_bridge import replace_left as files
+
+    path = tmp_path / "docker/key.json"
+    path.parent.mkdir()
+    path.write_bytes(b"user data")
+    assert path in files.changed({tmp_path: (files.ETC, 0)}, 0, float("inf"))[0]
+    path = tmp_path / "iscsi/initiatorname.iscsi"
+    path.parent.mkdir()
+    path.write_text("InitiatorName=iqn.2004-10.com.ubuntu:01:a1\n")
+    first = files.digest(path)
+    path.write_text("InitiatorName=iqn.2004-10.com.ubuntu:01:b2\n")
+    assert files.digest(path) != first
