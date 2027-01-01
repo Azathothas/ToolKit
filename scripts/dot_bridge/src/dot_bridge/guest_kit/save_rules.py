@@ -345,9 +345,9 @@ TOOL_HOME += (".config/code-server/config.yaml",)
 TOOL_HOME += tuple(
     ".local/share/code-server/" + name
     for name in (
-        *("extensions", "logs", "CachedExtensionVSIXs", "CachedProfilesData", "CachedData", "Machine", "coder.json"),
+        *("extensions", "logs", "CachedExtensionVSIXs", "CachedProfilesData", "CachedData", "coder.json"),
         *("machineid", "heartbeat", "languagepacks.json", "serve-web-key-half"),
-        *("User/globalStorage", "User/workspaceStorage", "User/History"),
+        *("User/globalStorage", "User/workspaceStorage"),
     )
 )
 TOOL_HOME += (".local/share/nvim/lazy", ".local/share/nvim/mason", ".local/share/nvim/rplugin.vim")

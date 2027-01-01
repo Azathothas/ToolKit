@@ -997,6 +997,8 @@ BY_THE_USER = {
     ".local/bin/my-python": "#!/usr/bin/env python3\nimport sys\nfrom cowsay import cow\nprint(cow(sys.argv[1]))\n",
     ".local/bin/big-program": ELF,
     ".local/share/code-server/User/settings.json": "{}",
+    ".local/share/code-server/Machine/settings.json": '{"editor.tabSize": 8}',
+    ".local/share/code-server/User/History/abc123/revision.py": "work kept in local history",
     ".local/state/nvim/swap/%home%user%draft.swp": "x",
     ".local/share/notes/plan": "x",
 }
