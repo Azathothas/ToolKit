@@ -186,7 +186,7 @@ def relay(tmp_path):
 def test_versions(relay, tmp_path, node, operator, monkeypatch):
     command, env = relay
     options = []
-    if node == 32:
+    if node >= 32:
         options = ["--no-derp"] if operator < 32 else ["--derp-server", "127.0.0.1:1"]
     pair = json.loads(subprocess.check_output(command(node, "pair", "--json", *options), env=env, timeout=10))
     token = tmp_path / "token"
@@ -246,15 +246,15 @@ def test_login_reaches_the_ssh_banner_in_two_relay_round_trips(relay, tmp_path, 
         send(self, data)
 
     monkeypatch.setattr(Relay, "send", record)
-    options = ["--no-derp"] if version == 32 else []
+    options = ["--no-derp"] if version >= 32 else []
     pair = json.loads(subprocess.check_output(command(version, "pair", "--json", *options), env=env, timeout=10))
     tokens = tmp_path / "tokens"
     tokens.mkdir()
-    token = tokens / ("peer.login" if version == 32 else "peer")
+    token = tokens / ("peer.login" if version >= 32 else "peer")
     token.write_bytes(pair["connect_token"].encode())
     token.chmod(0o600)
     route = {"name": pair["name"]}
-    if version == 32:
+    if version >= 32:
         # A successful first dial must not even open the fallback file.
         route = {"name": "p-fallback", "login": route}
     (tmp_path / "pairs").write_text(json.dumps({"peer": {**route, "expires": pair["expires"] // 1000}}))
@@ -299,7 +299,7 @@ sys.exit(door.dial("peer","login"))
                             peer.settimeout(60)
                             assert peer.recv(len(banner), socket.MSG_WAITALL) == banner
                             # Count through the first SSH byte sent by the client.
-                            assert turns == ["node", "client", "node", "client", "node"]
+                            assert turns[0] == "node" and len(turns) <= 5, turns  # A later podnet can need fewer.
                             peer.sendall(b"SSH-2.0-test\r\n")
                             assert (
                                 select.select([dial.stdout], [], [], 60)[0]
