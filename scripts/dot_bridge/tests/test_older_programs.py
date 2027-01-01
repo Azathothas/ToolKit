@@ -322,7 +322,8 @@ def test_an_open_app_leaves_the_guest_of_a_newer_version_alone(running_guest, mo
     for task in env_access.ManagedRecovery(running_guest.m, threading.Event()).tick():
         task.join(30)
     assert kept(running_guest, before) and not running_guest.asked
-    shown = lifecycle.projection(running_guest.m.home, HANDLE, running_guest.m.record(HANDLE))
+    monkeypatch.undo()
+    shown, _ = lifecycle.command(running_guest.m, "status", HANDLE)
     assert "Looked after by a newer version of dot_bridge on this PC" in shown["warning"]
 
 
@@ -375,7 +376,7 @@ def test_a_newer_guest_that_was_really_changed_is_not_called_well_looked_after(r
         running_guest.visit()
     row = running_guest.m.record(HANDLE)
     assert "proof" not in row["compute"] and not guest.of_another_version(row["compute"])
-    shown = lifecycle.projection(running_guest.m.home, HANDLE, row)
+    shown, _ = lifecycle.command(running_guest.m, "status", HANDLE)
     assert "newer version" not in (shown.get("warning") or "")
     row["compute"]["admission_revision"] += 1  # The newer program worked on it since.
     assert guest.of_another_version(row["compute"])

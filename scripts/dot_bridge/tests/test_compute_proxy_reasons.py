@@ -98,6 +98,8 @@ NEEDS_SOMEBODY = {
     "lease_ending": "Lease is nearing expiry*",
     "guest_kit_changed": "Guest kit operation failed. *",
     "guest_kit_older": "Guest kit operation failed. *",
+    "guest_kit_of_another_version": "Guest kit operation failed. *",  # An older program asked. Update it.
+    "guest_kit_unconfirmed": "Guest kit operation failed. *",  # `up --resume` of the version that began.
     "guest_capacity_changed": "Recorded guest CPU, memory or task affinity changed. *",
     "cloud_env_config_error": """
         Snapshot executable or manifest verification failed.*

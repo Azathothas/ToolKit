@@ -93,12 +93,6 @@ KIT_OLDER_EXIT = 77
 KIT_ANOTHER_EXIT = 78
 # This version does not know the kit, and the program that began to put it there has not written down what it is.
 KIT_UNCONFIRMED_EXIT = 79
-KIT_REASONS = {
-    KIT_CHANGED_EXIT: "guest_kit_changed",
-    KIT_OLDER_EXIT: "guest_kit_older",
-    KIT_ANOTHER_EXIT: "guest_kit_of_another_version",
-    KIT_UNCONFIRMED_EXIT: "guest_kit_unconfirmed",
-}
 UNCONFIRMED = "unconfirmed"
 ANOTHER_VERSION = (
     "Looked after by a newer version of dot_bridge on this PC. This older program leaves the machine alone. Update it, "
@@ -209,7 +203,7 @@ def of_another_version(member):
     """A program of this PC put a kit on this lease that this one does not know. Versions since 0.2.0 write its digest
     into the record, and each version knows the kits before it, so that program is newer. It looks after the guest."""
     kit, refusal = member.get("guest_kit"), member.get("refusal") or {}
-    changed = refusal.get("reason") == KIT_REASONS[KIT_CHANGED_EXIT]  # The guest was asked, and it has another one.
+    changed = refusal.get("reason") == "guest_kit_changed"  # The guest was asked, and it has another one.
     return (
         "guest_options" in member
         and not (changed and refusal.get("revision") == member.get("admission_revision", 0))
@@ -248,7 +242,15 @@ def execute(manager, row, argv, timeout, **kwargs):
         require(
             False,
             "Guest kit operation failed. " + (detail or "Check the private installer log."),
-            KIT_REASONS.get(status, "guest_unavailable"),
+            "guest_kit_changed"
+            if status == KIT_CHANGED_EXIT
+            else "guest_kit_older"
+            if status == KIT_OLDER_EXIT
+            else "guest_kit_of_another_version"
+            if status == KIT_ANOTHER_EXIT
+            else "guest_kit_unconfirmed"
+            if status == KIT_UNCONFIRMED_EXIT
+            else "guest_unavailable",
         )
     return reply["stdout"].strip()
 
@@ -414,8 +416,7 @@ def stage_inputs(manager, worker, row, net):
             raise
         member["guest_kit"] = before  # Nothing was written under the guest that runs.
         manager._store(worker, row)
-        why = {"reason": KIT_REASONS[KIT_ANOTHER_EXIT]}
-        raise BridgeError(ANOTHER_VERSION, code="environment_unverified", details=why) from exc
+        require(False, ANOTHER_VERSION, "guest_kit_of_another_version")
     fingerprint, _, digest = staged.partition(" ")
     require(re.fullmatch("[a-f0-9]{64}", fingerprint), "Guest CA fingerprint unavailable.")
     require(fingerprint == published_pin, "Staged guest proxy CA pin differs from the approved publication.")

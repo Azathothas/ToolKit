@@ -1809,7 +1809,6 @@ def projection(
     `names`: `env_names`. A file that is not among them is not looked for. `folder`: the resolved home as text. `off`:
     whether the connections are switched off."""
     from .compute_admission import unfinished
-    from .compute_guest import ANOTHER_VERSION, of_another_version
     from .compute_maintenance import held, publication_notice, waiting_launcher
     from .compute_platform import shown_routes
     from .compute_platform import warnings as route_warnings
@@ -1935,11 +1934,7 @@ def projection(
     if row.get("state") == "running" and (message := publication_notice(row, waiting=waiting or waiting_launcher)):
         out["timer_publication"] = message
         out["warning"] = " ".join(filter(None, (out.get("warning"), message)))
-    elif text := (
-        (row.get("state") == "running" and of_another_version(member) and ANOTHER_VERSION)
-        or held(home, row, out["name"] or worker)
-        or unfinished(row, out["name"] or worker)
-    ):
+    elif text := held(home, row, out["name"] or worker) or unfinished(row, out["name"] or worker):
         out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
     for finding in compute_tls.findings(member, out["name"] or worker):
         out["warning"] = " ".join(filter(None, (out.get("warning"), finding["text"])))
@@ -2095,6 +2090,12 @@ STATUS_TIMES = (
 def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=False, saved_source=None):
     report, code = _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
     if action == "status":
+        # Not in `projection`: `compute top` reads it for each lease and loads nothing of the guest.
+        from .compute_guest import ANOTHER_VERSION, of_another_version
+
+        row = manager.record(report.get("handle") or worker) or {}
+        if row.get("state") == "running" and of_another_version(row.get("compute") or {}):
+            report["warning"] = " ".join(filter(None, (report.get("warning"), ANOTHER_VERSION)))
         text = profile_lead(manager.home)[1] if report.get("service_expires_at") else None
         if text and text not in (report.get("warning") or ""):
             report["warning"] = " ".join(filter(None, (report.get("warning"), text)))
