@@ -293,3 +293,26 @@ def test_recovered_timer_stops_rereading_the_journal(tmp_path, recent):
         assert json.loads(path.read_text())["recent"] == recent
     else:
         assert not path.exists()
+
+
+def test_overdue_step_is_retried_after_a_failed_note(tmp_path, monkeypatch):
+    import errno
+    from dot_bridge.env_access import Environments
+
+    worker = "env-" + "a" * 32
+    manager = Environments(tmp_path, None, None)
+    manager._store(worker, dict(row(time.time()), mode="draft"))
+    visits = timer.Visits(lambda: manager)
+    visits.threads[worker] = SimpleNamespace(is_alive=lambda: True)
+    visits.started[worker] = time.monotonic() - timer.VISIT_BUDGET_S - 1
+    visits.progress[worker] = {"step": "checking the machine"}
+
+    def full(*args):
+        raise OSError(errno.ENOSPC, "full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_save", full)
+        visits.look()
+    assert "skipped" not in manager.record(worker)["compute"]["timer"]
+    visits.look()
+    assert manager.record(worker)["compute"]["timer"]["skipped"]["reason"] == "lease_visit_overdue"

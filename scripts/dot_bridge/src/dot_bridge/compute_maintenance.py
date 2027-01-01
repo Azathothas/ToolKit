@@ -627,14 +627,15 @@ def note(manager, worker, **fields):
         with state(manager, worker, wait=5):
             row = manager.record(worker)
             if row is None or not isinstance(row.get("compute"), dict) or other_build(row):
-                return
+                return False
             if row.get("state") == "starting":
-                return  # Its creator owns the whole record until the allocation is confirmed.
+                return False  # Its creator owns the whole record until the allocation is confirmed.
             timer = row["compute"].get("timer")
             row["compute"]["timer"] = {**(timer if isinstance(timer, dict) else {}), **fields, "noted_at": time.time()}
             manager._store(worker, row)
+            return True
     except (BridgeError, OSError, ValueError):
-        pass
+        return False
 
 
 def retry_delay(row, count):
@@ -870,8 +871,8 @@ class Visits:
             if progress.get("reported") != step:
                 skipped = dict(at=now, reason="lease_visit_overdue", detail=f"Visit still working on {step}.")
                 with request_deadline(time.monotonic()):
-                    note(self.manager(), worker, skipped=skipped)
-                progress["reported"] = step
+                    if note(self.manager(), worker, skipped=skipped):
+                        progress["reported"] = step
         for worker in sorted(leases, key=lambda key: self.started.get(key, float("-inf"))):
             row = leases[worker]
             thread = self.threads.get(worker)
