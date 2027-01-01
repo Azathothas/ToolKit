@@ -1038,10 +1038,14 @@ class Receipt:
         self.data = {}
 
     def dispatch(self):
-        message = str(uuid.uuid4())
-        self.save(**(self.data | {"phase": "dispatching", "client_message_id": message}))
+        message, before = str(uuid.uuid4()), self.data
+        self.save(**(before | {"phase": "dispatching", "client_message_id": message}))
         # After a power cut the record before this one would say that nothing was sent, and the turn would run twice.
-        settle_rename(self.path)
+        try:
+            settle_rename(self.path)
+        except OSError:
+            self.save(**before)  # Nothing was sent, so the same request may simply come again.
+            raise
         return message
 
     def admitted(self, turn_id):

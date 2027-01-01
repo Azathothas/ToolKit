@@ -379,8 +379,8 @@ def settle_rename(path: Path) -> None:
     try:
         os.fsync(fd)
     except OSError as exc:
-        # Some network file systems cannot force a folder. They keep working as before.
-        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+        # Some file systems cannot force a folder, and say so with one of these. They keep working as before.
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EBADF):
             raise
     finally:
         os.close(fd)

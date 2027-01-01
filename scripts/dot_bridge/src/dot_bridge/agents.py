@@ -5004,6 +5004,8 @@ class AgentTeam:
                 if helper is not None:
                     current["threads"] = {**(current.get("threads") or {}), helper: tid}
                 self._save(current)
+                # The submission follows at once. After a power cut the state before would allow it again.
+                settle_rename(self._path(name))
 
         def progress(
             phase,

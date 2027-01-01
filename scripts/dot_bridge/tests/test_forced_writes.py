@@ -8,15 +8,17 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from dot_bridge import fileio, model_health, worker_plane
+from dot_bridge import fileio, model_health, replay, worker_plane
 from dot_bridge.errors import BridgeError
 from test_fix20_g2b import call
-from test_fix_f import finish_batch
-from test_limit_wait import CAP, PATH, clock, completed, h, person  # noqa: F401
+from test_fix_f import finish_batch, server, tool
+from test_limit_wait import CAP, PATH, clock, completed, follow_up, h, person  # noqa: F401
+from test_qa_blind_fixes import make_bundle
 from test_round3_core import dispatcher  # noqa: F401
 from test_round12_integrity import respond
 from test_worker_plane import FakeAsb, FakeBackend, make_pool, notif
@@ -125,10 +127,59 @@ def test_a_started_worker_outlives_a_power_cut_before_the_submission(dispatcher,
     assert safe == [True, True]
 
 
-def test_a_folder_that_cannot_be_forced_stops_nothing_and_a_broken_disk_does(tmp_path, monkeypatch):
+def test_a_tool_result_outlives_a_power_cut_before_it_is_sent(h, clock, monkeypatch):  # noqa: F811
+    h.service.tools = True
+    call_ = completed(h.post(PATH, CAP["body"], person(1)))["output"][-1]
+    h.service.tools = False
+    steps, safe = [], []
+    record_renames(monkeypatch, steps)
+    answer = h.asb.respond_server_request
+
+    def respond_(*args, **kwargs):
+        safe.append(outlives_a_power_cut(steps, lambda path: path.parent.name == "replay"))
+        return answer(*args, **kwargs)
+
+    monkeypatch.setattr(h.asb, "respond_server_request", respond_)
+    completed(h.post(PATH, follow_up(CAP["body"], call_, "done"), person(1)))
+    assert safe == [True]
+
+
+def test_a_started_codex_worker_outlives_a_power_cut_before_the_submission(tmp_path, monkeypatch):
+    asb = FakeAsb()
+    bundle = make_bundle(asb)
+    bundle.sessions.model_resolver.resolve.return_value = ("gpt-6.3-astra", "medium", 872000)
+    bundle.sessions.model_resolver.get_catalog.return_value = []
+    steps, safe = [], []
+
+    def run(prompt, **options):
+        options["on_thread_ready"]("thread")
+        safe.append(outlives_a_power_cut(steps, lambda path: path == d.team._path("team")))
+        return SimpleNamespace(status="completed", text="DONE", usage={}, turn_id="turn", thread_id="thread")
+
+    asb.run_turn = run
+    d = server(tmp_path, bundle, allow_codex=True, result_root=tmp_path)
+    record_renames(monkeypatch, steps)
+    assert not tool(d, "spawn", name="team", prompt="first", backend="codex")["isError"]
+    finish_batch(d, "team")
+    d.close()
+    assert safe == [True]
+
+
+def test_a_rename_that_cannot_be_forced_leaves_the_request_unsent(tmp_path, monkeypatch):
+    receipt = replay.Receipt(tmp_path / "receipt.json")
+    receipt.save(state="submitting", phase="prepared", created_at=1)
+    monkeypatch.setattr(replay, "settle_rename", Mock(side_effect=PermissionError("another program has it open")))
+    with pytest.raises(PermissionError):
+        receipt.dispatch()
+    saved = json.loads(receipt.path.read_text(encoding="utf-8"))
+    assert saved["phase"] == receipt.data["phase"] == "prepared" and "client_message_id" not in saved
+
+
+@pytest.mark.parametrize("answer", [errno.EINVAL, errno.EBADF])
+def test_a_folder_that_cannot_be_forced_stops_nothing_and_a_broken_disk_does(tmp_path, monkeypatch, answer):
     path = tmp_path / "record"
     path.write_text("x")
-    monkeypatch.setattr(os, "fsync", Mock(side_effect=OSError(errno.EINVAL, "not here")))
+    monkeypatch.setattr(os, "fsync", Mock(side_effect=OSError(answer, "not here")))
     fileio.settle_rename(path)
     monkeypatch.setattr(os, "fsync", Mock(side_effect=OSError(errno.EIO, "disk")))
     with pytest.raises(OSError, match="disk"):

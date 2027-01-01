@@ -5145,6 +5145,8 @@ class WorkerBridge:
                 attempted = set(receipt.data.get("attempted", receipt.data.get("submitted", ())))
                 if calls[call_id] not in attempted:
                     receipt.save(**(receipt.data | {"attempted": sorted(attempted | {calls[call_id]})}))
+                    # As before a submission: after a power cut the record before would say that it was never sent.
+                    replay.settle_rename(receipt.path)
             wait = TOOL_REPLY_S + _reply_bytes(output) / TOOL_REPLY_BYTES_S
             try:
                 with request_deadline(time.monotonic() + wait):
