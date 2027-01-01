@@ -426,6 +426,23 @@ def test_manual_move_single_folder_requires_two_lease_endpoints():
     assert [(end.kind, end.host) for end in ends] == [("lease", "dev.dbr"), ("lease", "dev-2.dbr")]
 
 
+def test_lease_copy_examples_stay_on_leases_when_an_alias_disappears():
+    from dot_bridge.compute_copy import endpoint
+
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    operands = []
+    for line in manual.splitlines():
+        if "dot_bridge compute copy " in line:
+            operands.extend(
+                re.findall(r"(?:dev|other|build|\$\{first\}|\$\{name\})(?:\.dbr)?:/workspace/[\w.-]+", line)
+            )
+    assert operands
+    no_leases = SimpleNamespace(records=lambda **_: {})
+    for operand in operands:
+        expanded = re.sub(r"\$\{\w+\}", "work-1", operand)
+        assert endpoint(expanded, no_leases).kind == "lease", operand
+
+
 def test_retirement_commands_use_the_source_handle_after_an_alias_collision():
     from dot_bridge import compute_replace_old, compute_session
 

@@ -70,7 +70,7 @@ def test_retirement_guide_explains_save_scope():
 
 def test_fleet_distribution_example_uploads_to_the_elected_source():
     example = reference.COMPUTE.split("**Spread your code", 1)[1].split("```powershell", 1)[1].split("```", 1)[0]
-    assert example.index("$first, $rest = $names") < example.index('"${first}:/workspace/code"')
+    assert example.index("$first, $rest = $names") < example.index('"${first}.dbr:/workspace/code"')
 
 
 def test_setup_script_limit_appears_with_the_option():

@@ -527,7 +527,7 @@ def manual_prose(text):
         (
             "4. Use the workers or full MCP tool set. One call starts up to four independently named workers",
             "4. From PowerShell in the local project directory, stage the input first with "
-            "`dot_bridge compute copy . dev:/workspace/project`. Use a fresh destination and check the copy succeeded. "
+            "`dot_bridge compute copy . dev.dbr:/workspace/project`. Use a fresh destination and check the copy succeeded. "
             "Give each assignment /workspace/project as its absolute input path. "
             "Under /workspace/outputs, give each one its own output directory. Enter the following call in the MCP client with the workers or full tool set. "
             "One call starts up to four independently named workers",
@@ -2513,12 +2513,12 @@ PowerShell. Paths starting with `/workspace` belong to Linux.
 
 ```powershell
 Set-Content -LiteralPath './lease note.txt' -Value 'hello from the PC' -Encoding ascii
-dot_bridge compute copy './lease note.txt' dev:/workspace/lease-note.txt
+dot_bridge compute copy './lease note.txt' dev.dbr:/workspace/lease-note.txt
 dot_bridge compute job start dev --name check -- cat /workspace/lease-note.txt
 dot_bridge compute job wait dev check
 $LASTEXITCODE
 dot_bridge compute job log dev check
-dot_bridge compute copy dev:/workspace/lease-note.txt './returned note.txt'
+dot_bridge compute copy dev.dbr:/workspace/lease-note.txt './returned note.txt'
 Get-Content -LiteralPath './returned note.txt'
 dot_bridge compute each --this-profile -- uptime
 ```
@@ -2920,7 +2920,7 @@ An upload waits up to 120 seconds for a slot, or less under a deadline.
 It proceeds without a slot if the wait expires or the lock directory is unusable.
 Repeatable upload steps can retry after a temporary transport or service failure.
 
-For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
+For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev.dbr:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
 Use `--dir` to choose an existing working directory there. Use an absolute Linux path for predictable results.
 
@@ -3235,7 +3235,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
 ```powershell
 $first, $rest = $names
-dot_bridge compute copy ./code "${first}:/workspace/code"
+dot_bridge compute copy ./code "${first}.dbr:/workspace/code"
 foreach ($name in $rest) {
     dot_bridge compute ssh $first -- rsync -a /workspace/code/ "${name}:/workspace/code/"
 }
@@ -3256,7 +3256,7 @@ foreach ($name in $names) {
 ```powershell
 while ($true) {
     foreach ($name in $names) {
-        dot_bridge compute copy "${name}:/workspace/results" "./results/$name"
+        dot_bridge compute copy "${name}.dbr:/workspace/results" "./results/$name"
     }
     Start-Sleep 600
 }
@@ -3283,17 +3283,17 @@ Run `dot_bridge compute status LEASE` before taking further action.
 Give the source first and the destination second. Reverse the operands to copy the other way.
 
 In the examples, data must already exist on the source. The names dev, other and build refer to ready
-leases in the same profile. Any other name before the colon is one of your SSH configuration, such as host, box1 and box2. A single-letter lease
-name on Windows needs the .dbr suffix in a copy operand, for example `a.dbr:/workspace/data`.
+leases in the same profile. The .dbr suffix requires a lease. An unqualified name such as box1 can select an ordinary SSH host.
+Use the suffix for a single-letter lease on Windows, for example `a.dbr:/workspace/data`.
 Quote each operand with spaces as one PowerShell argument. Use single quotes for literal dollar signs.
 
 | From and to | Command |
 | --- | --- |
-| Lease to PC | `dot_bridge compute copy dev:/workspace/data ./data` |
-| Lease to lease | `dot_bridge compute copy dev:/workspace/data other:/workspace/data` |
-| Lease to outside Linux | `dot_bridge compute copy dev:/workspace/data ssh://host/data` |
+| Lease to PC | `dot_bridge compute copy dev.dbr:/workspace/data ./data` |
+| Lease to lease | `dot_bridge compute copy dev.dbr:/workspace/data other.dbr:/workspace/data` |
+| Lease to outside Linux | `dot_bridge compute copy dev.dbr:/workspace/data ssh://host/data` |
 | Any two Linux machines that SSH reaches | `dot_bridge compute copy box1:/srv/data box2:/srv/data` |
-| PC to several leases | `dot_bridge compute copy ./data dev:/workspace/data --to build:/workspace/data` |
+| PC to several leases | `dot_bridge compute copy ./data dev.dbr:/workspace/data --to build.dbr:/workspace/data` |
 
 A PC copy uses SSH from this PC. Between two other machines, the file goes over the public relay
 of podnet, straight from one to the other. SSH carries only setup and progress through the PC, so keep the
@@ -3316,8 +3316,8 @@ delete everything of the copy. Only the podnet program stays, in `~/.cache/dot-b
 downloads it.
 
 You can also stage a copy on the PC. For example, run
-`dot_bridge compute copy dev:/workspace/data ./staged-data`, then
-`dot_bridge compute copy ./staged-data other:/workspace/data`.
+`dot_bridge compute copy dev.dbr:/workspace/data ./staged-data`, then
+`dot_bridge compute copy ./staged-data other.dbr:/workspace/data`.
 An outside host needs a known host key and noninteractive login. Use its alias or `ssh://user@host:port/path`.
 SSH starts a temporary helper with Python 3.10 or later on Linux. The command supplies the helper.
 
