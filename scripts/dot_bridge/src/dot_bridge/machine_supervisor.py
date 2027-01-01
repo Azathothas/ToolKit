@@ -224,6 +224,7 @@ class Gateway:
                         conn.close()
                 except ValidationError as exc:
                     busy = exc.code == "gateway_busy"
+                    forget_gateway(self.root)
                 except (OSError, HTTPException, ValueError):
                     forget_gateway(self.root)
             if time.monotonic() > end:

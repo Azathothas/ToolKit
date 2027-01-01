@@ -227,3 +227,25 @@ def test_an_ended_process_with_an_open_handle_has_no_start():
     assert machine_link._born(child.pid) is None
     child.wait()
     assert machine_link._born(None) is None
+
+
+@pytest.mark.parametrize("code", ["validation_error", "gateway_busy"])
+def test_supervisor_rechecks_socket_ownership_after_a_refusal(computer, monkeypatch, code):
+    from dot_bridge import gateway_client, machine_supervisor
+    from dot_bridge.errors import ValidationError
+
+    now = 100.0
+    monkeypatch.setattr(machine_link, "time", SimpleNamespace(monotonic=lambda: now))
+    assert computer.find()
+    now += 1
+    computer.listening = False
+    gateway = Gateway(computer.root.parent)
+    monkeypatch.setattr(machine_supervisor, "GATEWAY_WAIT_S", -1)
+
+    def refuse(*args):
+        raise ValidationError("refused", code=code)
+
+    monkeypatch.setattr(gateway_client, "verified_connection", refuse)
+    with pytest.raises(machine_supervisor.HttpError):
+        asyncio.run(gateway.connect())
+    assert computer.find() is None
