@@ -1925,3 +1925,25 @@ def test_nested_job_keeper_has_an_independent_environment(machine):
         assert f"DOT_BRIDGE_JOB_RUN={inherited}".encode() not in environ
     finally:
         machine("stop", name="inner")
+
+
+@LINUX
+def test_marked_processes_respect_login_ownership(tmp_path, monkeypatch):
+    from dot_bridge import job_remote
+
+    token = "a" * 32
+    procs = tmp_path / "proc"
+    procs.mkdir()
+    owner = os.getuid()
+    for pid, uid in ((101, owner), (102, owner + 1)):
+        proc = procs / str(pid)
+        proc.mkdir()
+        (proc / "environ").write_bytes(b"DOT_BRIDGE_JOB_RUN=" + token.encode() + b"\0")
+        (proc / "status").write_text(f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+    sent = []
+    with monkeypatch.context() as patch:
+        patch.setattr(job_remote, "Path", lambda _: procs)
+        patch.setattr(os, "pidfd_open", lambda pid: os.open(procs / str(pid), os.O_DIRECTORY))
+        patch.setattr(signal, "pidfd_send_signal", lambda fd, sig: sent.append(Path(f"/proc/self/fd/{fd}").resolve()))
+        assert job_remote.marked_processes({"process_mark": token}, signal.SIGTERM)
+    assert sent == [procs / "101"]

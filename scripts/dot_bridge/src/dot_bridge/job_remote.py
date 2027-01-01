@@ -115,6 +115,7 @@ def marked_processes(meta, number=None):
     if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
         return False
     mark = b"DOT_BRIDGE_JOB_RUN=" + token.encode()
+    owner = str(os.getuid()).encode()
     found = False
     for proc in Path("/proc").iterdir():
         if not proc.name.isdecimal():
@@ -125,6 +126,12 @@ def marked_processes(meta, number=None):
                     fd = os.pidfd_open(int(proc.name))
                     stack.callback(os.close, fd)
                 if mark in (proc / "environ").read_bytes().split(b"\0"):
+                    # A privileged login can also see a service that changed user after inheriting the mark.
+                    if not any(
+                        line.split()[:3] == [b"Uid:", owner, owner]
+                        for line in (proc / "status").read_bytes().splitlines()
+                    ):
+                        continue
                     if number is None:
                         return True
                     signal.pidfd_send_signal(fd, number)
