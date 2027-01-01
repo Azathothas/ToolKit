@@ -3683,7 +3683,7 @@ def main(argv: list[str] | None = None) -> int:
                 codex_home=args.codex_home,
                 profile=args.profile,
                 config_path=args.cg_config,
-                require_existing_codex_home=args.backup_action == "list",
+                require_existing_codex_home=False,
             ).codex_home
             review = dict(
                 include_unindexed=getattr(args, "include_unindexed", False), confirm=getattr(args, "confirm", None)

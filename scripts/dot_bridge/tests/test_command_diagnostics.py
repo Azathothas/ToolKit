@@ -8,7 +8,7 @@ from dot_bridge import cli, status
 
 @pytest.mark.parametrize("command", [["status"], ["backups", "list"]])
 @pytest.mark.parametrize("via_env", [False, True])
-def test_missing_selected_home_fails(tmp_path, monkeypatch, capsys, command, via_env):
+def test_missing_selected_home(tmp_path, monkeypatch, capsys, command, via_env):
     home = tmp_path / "missing"
     if via_env:
         monkeypatch.setenv("CODEX_HOME", str(home))
@@ -16,9 +16,15 @@ def test_missing_selected_home_fails(tmp_path, monkeypatch, capsys, command, via
     else:
         flags = ["--codex-home", str(home)]
     run = status.quick_status if command == ["status"] else cli.main
-    assert run([*flags, *command, "--json"]) != 0
+    rc = run([*flags, *command, "--json"])
     captured = capsys.readouterr()
-    assert str(home) in json.loads(captured.out)["error"] and not captured.err
+    result = json.loads(captured.out)
+    assert not captured.err
+    if command == ["status"]:
+        assert rc != 0 and str(home) in result["error"]
+    else:
+        assert rc == 0
+        assert result["targets"] and all(target["count"] == 0 for target in result["targets"].values())
     assert not home.exists()
 
 
