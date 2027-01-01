@@ -53,7 +53,9 @@ def arm(fault, tag):
 
         def suspend_install(self, argv, *rest, **kwargs):
             start(self, argv, *rest, **kwargs)
-            if isinstance(argv, (tuple, list)) and list(argv[1:5]) == ["tool", "install", "--python", "3.13"]:
+            # Windows counts suspensions, and site can load this fault twice. One resume has to wake the installer.
+            installs = isinstance(argv, (tuple, list)) and list(argv[1:5]) == ["tool", "install", "--python", "3.13"]
+            if installs and not (home / "installer-pid").exists():
                 psutil.Process(self.pid).suspend()
                 note = home / "installer-pid.tmp"
                 note.write_text(str(self.pid))

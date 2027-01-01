@@ -46,6 +46,7 @@ def pc(tmp_path_factory, request):
         "SYSTEMDRIVE",
         "WINDIR",
         "COMSPEC",
+        "OS",  # install.ps1 refuses a system that does not name itself Windows.
         "TEMP",
         "TMP",
         "TMPDIR",
@@ -60,6 +61,7 @@ def pc(tmp_path_factory, request):
         "UV_FIND_LINKS",
     }
     env = {k: v for k, v in os.environ.items() if k.upper() in inputs}
+    env.setdefault("UV_CACHE_DIR", str(tmp_path / "uv"))  # Else uv makes the data folder that one profile lacks.
     env.update(
         HOME=str(home),
         USERPROFILE=str(home),
@@ -253,6 +255,20 @@ def test_installed_upgrade_preserves_released_home(pc):
     pc.run(python, "-IB", FIXTURES / "managed_conversation.py", "resume", home)
 
 
+def settled_update(pc, *args):
+    """Update as a person does who just installed 0.2.2 over 0.1.15 on Windows. 0.2.2 refuses a second update while its
+    helper still replaces the first installation, and says to repeat it. Other commands keep working."""
+    deadline = time.monotonic() + 90
+    while True:
+        done = pc.run(pc.launcher, "update", *args, "--json", expected=None)
+        report = json.loads(done.stdout)
+        if os.name != "nt" or "still replaces the first installation" not in report.get("error", ""):
+            return done.returncode, report
+        assert time.monotonic() < deadline, report["error"]
+        assert json.loads(pc.run(pc.launcher, "version", "--json").stdout)["version"] == "0.2.2"
+        time.sleep(1)
+
+
 @pytest.mark.parametrize("pc", ["legacy", "legacy-missing-appdata"], indirect=True)
 def test_installation_started_at_0115(pc):
     cli = pc.launcher
@@ -260,7 +276,8 @@ def test_installation_started_at_0115(pc):
         assert Path(pc.env[name]).is_dir() == (not pc.missing_appdata)
     # 0.2.2 publishes the selected release before trying to replace the first installation.
     expected = 13 if pc.missing_appdata and os.name == "nt" else 0
-    report = json.loads(pc.run(cli, "update", "--to", TAG, "--json", expected=expected).stdout)
+    code, report = settled_update(pc, "--to", TAG)
+    assert code == expected, redact_text(str(report.get("error")))
     if expected == 13:
         assert report["first_installation"]["status"] == "manual" and report["retry"]
         assert "WinError 2" in report["error"] and Path(pc.env["LOCALAPPDATA"]).name in report["error"]
