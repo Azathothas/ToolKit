@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-from dot_bridge import compute_autostart, compute_lifecycle as life, compute_maintenance, compute_top
+from dot_bridge import __version__, compute_autostart, compute_lifecycle as life, compute_maintenance, compute_top
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_repair import running  # noqa: F401
 
@@ -9,6 +9,7 @@ def test_keep_pause_views(running, monkeypatch):  # noqa: F811
     monkeypatch.setattr(compute_top, "homes", lambda home: {home: "current"})
     # The promise needs a timer that lives and at least the lead left.
     monkeypatch.setattr(compute_maintenance, "alive", lambda home: True)
+    monkeypatch.setattr(compute_maintenance, "holder", lambda path: {"version": __version__})
     monkeypatch.setattr(compute_maintenance, "held", lambda *args: None)
     row = manager.record(HANDLE)
     row["compute"]["grant"] = 30_000

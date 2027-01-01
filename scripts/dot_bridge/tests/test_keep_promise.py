@@ -135,3 +135,11 @@ def test_keep_waits_for_the_timer_that_it_has_just_started(running, monkeypatch)
     monkeypatch.setattr(timer, "alive", lambda home: next(looks, True))
     report, code = life.keep(manager, HANDLE)
     assert not code and report["least_left_seconds"] == life.KEEP_LEAD_S, report["before_pause"]
+
+
+def test_a_released_timer_cannot_promise_a_five_hour_lead(running, monkeypatch):  # noqa: F811
+    manager = arrange(running, monkeypatch, 21_600)
+    monkeypatch.setattr(timer, "holder", lambda path: {"action": "lease timer", "version": "0.2.4", "schema": 2})
+    report, code = life.keep(manager, HANDLE, renew_below="5h")
+    assert code == 0 and "least_left_seconds" not in report
+    assert "0.2.4" in report["least_left_reason"]

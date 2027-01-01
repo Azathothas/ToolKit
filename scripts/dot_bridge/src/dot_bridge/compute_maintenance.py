@@ -71,11 +71,11 @@ def alive(home):
         return True
 
 
-def living(home):
-    """`alive`, asked once for a report of many leases: each question takes the lock of the timer."""
+def living(home, check=None):
+    """Cache liveness and, when needed, the timer owner for one profile report."""
     from functools import cache
 
-    return cache(lambda: alive(home))
+    return cache(lambda *, owner=False: holder(timer_lock(home).lock_file) if owner else (check or alive)(home))
 
 
 HELD = "Another program holds the lease timer of this profile and does not visit this machine"

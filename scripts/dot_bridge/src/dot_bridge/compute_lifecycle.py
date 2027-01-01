@@ -399,7 +399,8 @@ def no_promise(home, worker, row, grant, now, lead, living=None):
     if stopping or row.get("release_pending") or member.get("replacement_retire"):
         return "its end has begun"
     name = alias_of(member) or worker
-    if not (living() if living else compute_maintenance.alive(home)):
+    living = living or compute_maintenance.living(home)
+    if not living():
         return f"no lease timer runs, so nothing renews it (dot_bridge compute up --resume {name} starts it)"
     if compute_maintenance.held(home, row, name):
         return "another program holds the lease timer, so nothing renews it"
@@ -407,6 +408,16 @@ def no_promise(home, worker, row, grant, now, lead, living=None):
         return "the last renewal failed"
     if grant - service_time(now) < lead:
         return f"less than {span_text(lead)} are left now"
+    if lead > QUIET_LEAD_S + compute_maintenance.VISIT_WORK_S:
+        # 0.2.4 renews at its fixed keep lead plus one visit budget.
+        from . import __version__
+
+        owner = living(owner=True) or {}
+        if owner.get("version") != __version__:
+            version = owner.get("version") or "of unknown version"
+            return (
+                f"timer {version} has not confirmed the chosen lead. Run compute extend {name} --to-most before pausing"
+            )
     return None
 
 
@@ -1189,7 +1200,7 @@ def timer_lives(home, ensured):
 def keep(manager, lease, *, duration=None, until=None, off=False, request=None, renew_below=None):
     """`compute keep`: the timer renews the service grant until the given time, or until --off."""
     from .compute_draft import state
-    from .compute_maintenance import ensure
+    from .compute_maintenance import ensure, living
     from .compute_session import resolve_handle
 
     out = result(manager.home)
@@ -1223,7 +1234,7 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None, 
             member["keep"] = request
             manager._store(worker, row)
         timer = ensure(manager.home)
-        out = projection(manager.home, worker, row, living=lambda: timer_lives(manager.home, timer))
+        out = projection(manager.home, worker, row, living=living(manager.home, lambda home: timer_lives(home, timer)))
         out.update(reason="keep_off" if off else "lease_kept", timer_process=timer)
         out.update(pause_summary([out], out.get("name") or worker))
         if off:
