@@ -20,8 +20,8 @@ def park(group):
                 ["sudo", "-n", "systemctl", "disable", "--now", group.UNIT], check=True, capture_output=True, timeout=90
             )
         group.shut()
-        group.door.end(lambda: group.door.descendants(group.dials()))
-        if group.running() or any(group.dials()):
+        _, left = group.door.end(lambda: group.door.descendants(group.dials()))
+        if left or group.running() or any(group.dials()):
             raise RuntimeError("Group access is still open.")
         group.door.clear(group.TOP / "pair")
         group.ssh_config(None)

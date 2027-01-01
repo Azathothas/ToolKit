@@ -574,3 +574,11 @@ def test_group_recovers_a_missing_process_record_from_its_lock(tmp_path, monkeyp
         finally:
             group.communicate()
     assert group_door.running() is None
+
+
+def test_group_shutdown_reports_surviving_processes(monkeypatch):
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door.door, "end", lambda find: (1, {45}))
+    with pytest.raises(OSError, match="1 group process"):
+        group_door.shut()

@@ -221,8 +221,14 @@ def running():
     return None
 
 
+def end_group(find):
+    _, left = door.end(find)
+    if left:
+        raise OSError(f"{len(left)} group processes did not end. Check the remaining processes and retry.")
+
+
 def shut():
-    door.end(lambda: door.descendants([pid]) if (pid := running()) else set())
+    end_group(lambda: door.descendants([pid]) if (pid := running()) else set())
 
 
 def run():
@@ -472,7 +478,7 @@ def leave():
             order = 'systemctl disable --now "$1"; rm -f "/etc/systemd/system/$1"; systemctl daemon-reload'
             subprocess.run(["sudo", "-n", "sh", "-c", order, "_", UNIT], stdin=subprocess.DEVNULL, capture_output=True)
         shut()
-        door.end(lambda: door.descendants(dials()))
+        end_group(lambda: door.descendants(dials()))
         ssh_config(None)
         shutil.rmtree(TOP)
     return {"left": True}

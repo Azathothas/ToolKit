@@ -95,7 +95,7 @@ def test_withdrawn_group_keeps_source_identity_for_cancellation(tmp_path):
         ssh_config=lambda spec: left.append("config"),
     )
     group.door = SimpleNamespace(
-        clear=lambda path: path.unlink(missing_ok=True), end=lambda fn: fn(), descendants=lambda p: p
+        clear=lambda path: path.unlink(missing_ok=True), end=lambda fn: (0, set(fn())), descendants=lambda p: p
     )
     compute_clone_group.park(group)
     assert (top / "host").read_text() == (top / "client").read_text() == "fixture"
