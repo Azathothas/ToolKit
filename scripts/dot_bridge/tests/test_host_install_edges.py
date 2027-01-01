@@ -333,10 +333,34 @@ def test_only_our_entry_is_compared_after_the_client_wrote(tmp_path, monkeypatch
     install_claude(_ctx(tmp_path), "claude-code", tmp_path, "user", "workers", False, False)
     doc = json.loads(path.read_bytes())
     ours = doc["mcpServers"]["dot_bridge"]
-    assert ours["args"][-3:] == ["mcp", "--tool-set", "workers"] and "other" in doc["mcpServers"]
+    assert ours["args"][-1] == "mcp" and "other" in doc["mcpServers"]
     again = json.loads(path.read_bytes())
     write(again, again["mcpServers"]["dot_bridge"])
     assert again == doc  # The writing of the client is still there.
+
+
+def test_the_client_may_remove_the_empty_list_of_servers(tmp_path, monkeypatch):
+    path = tmp_path / ".claude.json"
+    path.write_text('{"theme": "dark"}')
+    executable = tmp_path / "claude.exe"
+    executable.write_bytes(pe_header())
+    executable.chmod(0o755)
+    monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: str(executable))
+
+    def fake_claude(command, **kwargs):
+        if command[1:] != ["--version"]:
+            doc = json.loads(path.read_text())
+            if command[2] == "add-json":
+                doc["mcpServers"] = {command[-2]: json.loads(command[-1])}
+            else:
+                del doc["mcpServers"]
+            path.write_text(json.dumps(doc))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("dot_bridge.hosts.subprocess.run", fake_claude)
+    install_claude(_ctx(tmp_path), "claude-code", tmp_path, "user", "workers", False, False)
+    install_claude(_ctx(tmp_path), "claude-code", tmp_path, "user", "workers", True, False)
+    assert json.loads(path.read_bytes()) == {"theme": "dark"}
 
 
 def test_install_mcp_cli_takes_the_chat_folder_by_its_canonical_name(tmp_path, capsys, no_claude_cli):

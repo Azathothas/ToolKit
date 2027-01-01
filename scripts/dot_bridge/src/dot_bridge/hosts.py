@@ -555,7 +555,7 @@ def install_claude(
                 else legacy_original is not None and "mcpServers" not in legacy_original[1]
             )
             if created_servers and not servers:
-                host.pop("mcpServers")
+                host.pop("mcpServers", None)  # The client can have removed the empty one.
             if project and record and not host and record.get("project_existed") is False:
                 del doc["projects"][project]
                 if not doc["projects"] and record.get("projects_existed") is False:
@@ -567,7 +567,7 @@ def install_claude(
         else:
             settings.write(rendered.encode(), raw if existed else None)
         applied = read_servers(_config(path))
-        if MCP_SERVER_NAME in applied if uninstall else applied.get(MCP_SERVER_NAME) != entry:
+        if MCP_SERVER_NAME in applied if uninstall else not _entry_holds(applied.get(MCP_SERVER_NAME), entry):
             raise ValidationError(
                 "Claude entry verification failed. Check the project and config directory before retrying."
             )
