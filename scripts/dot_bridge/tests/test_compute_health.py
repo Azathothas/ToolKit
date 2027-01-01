@@ -156,7 +156,8 @@ def test_health_checks_recorded_lease_faults_without_contact(live, monkeypatch):
         return {f["code"] for f in compute_health.lease_faults(m.home, "work", HANDLE, record, now, True, [])}
 
     assert "traffic_readable" not in codes()
-    assert "traffic_readable" in codes(tls="readable")
+    assert "traffic_readable" not in codes(tls="readable")  # The usual way. `look` has one remark for all.
+    assert "traffic_readable" in codes(tls="readable", guest_options={"via": "warp"})
     assert "traffic_readable" not in codes(tls=True)
     assert "ends_soon" in codes(grant=now + 300, keep={"off": True}, ttl_seconds=1)
     assert "renewal_failed" in codes(renewal={"verified_grant": now + 2000, "observed_grant": now + 2000})
@@ -248,3 +249,26 @@ def test_guide_explains_notification_claims_and_timing():
     guide = reference.COMPUTE.split("To receive changes,", 1)[1].split("### Compute history", 1)[0]
     assert "once a minute" in guide
     assert "claimed before" in guide and "can lose" in guide
+
+
+def test_a_change_of_the_service_and_readable_traffic_are_told_once(live, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_disturbance, compute_health
+
+    m = live.m
+    write_auth_json(m.home)
+    row = facts(m)
+    row["compute"]["tls"] = {"state": "readable", "at": time.time()}
+    m._store(HANDLE, row)
+    second = "env-" + "2" * 32
+    other = json.loads(json.dumps(row))
+    other["compute"].update(alias="second", generation=second)
+    m._store(second, other)
+    finding = dict(kind="field", old="spec.lease_expires_at", seen="spec.ends")
+    found = {row["account"]: dict(finding, detail=compute_disturbance.contract_detail(finding))}
+    monkeypatch.setattr(compute_disturbance, "contract_findings", lambda rows: found)
+    report = compute_health.look(m.home, places={m.home: "work"}, local=False)
+    (fault,) = [f for f in report["faults"] if f["code"] == "contract_changed"]
+    assert fault["lease"] is None and "spec.ends" in fault["text"]
+    (remark,) = [r for r in report["remarks"] if r["code"] == "traffic_readable"]
+    assert "dev, second" in remark["text"] and "--via warp" in remark["text"]
+    assert not [f for f in report["faults"] if f["code"] == "traffic_readable"]

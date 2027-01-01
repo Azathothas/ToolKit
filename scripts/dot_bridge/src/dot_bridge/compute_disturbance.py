@@ -134,3 +134,35 @@ def login(manager, worker, exc):
                 member["service_failure"] = stamp
                 manager._store(worker, row)
         return report.get("disturbance")
+
+
+def contract_detail(change):
+    action = "Inspect the configured proxy." if change["kind"] == "proxy_tls" else "Run dot_bridge contract."
+    return f"Renewal contract ({change['kind']}): expected {change['old']}, observed {change['seen']}. {action}"
+
+
+def contract_findings(records):
+    """One cached read per distinct lease account. Never open a sign-in for an inventory."""
+    import json
+    import re
+    from pathlib import Path
+    from .fileio import read_shared
+
+    findings = {}
+    for account in {
+        row["account"] for row in records.values() if isinstance(row.get("account"), str) and row.get("compute")
+    }:
+        if not re.fullmatch("[0-9a-f]{64}", account):
+            continue
+        path = Path.home() / ".dot_bridge" / "compute" / account / "service-contract.json"
+        with suppress(OSError, ValueError, TypeError, KeyError, AttributeError):
+            change = json.loads(read_shared(path, deadline=time.monotonic())).get("active")
+            if change and all(isinstance(change[k], str) and change[k].isprintable() for k in ("kind", "old", "seen")):
+                fields = {k: change[k] for k in ("kind", "old", "seen")}
+                findings[account] = dict(**fields, detail=contract_detail(fields))
+    return findings
+
+
+def contract_summary(rows):
+    changes = {r["service_drift"]["detail"]: r["service_drift"] for r in rows if r.get("service_drift")}
+    return {"service_drift": list(changes.values())} if changes else {}

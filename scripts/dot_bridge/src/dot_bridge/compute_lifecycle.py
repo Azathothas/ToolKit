@@ -212,7 +212,17 @@ def lifetime(allocated, ttl, grant, now, *, requested=None):
 def machine_spec(manager, row):
     """The service's specification of this machine. It holds the installer that the machine was made with."""
     env = row["environment_id"]
-    reply = manager.asb.unary(wire.table("asb.methods")["READ_ENVIRONMENT_SPEC"], {"environment_id": env}, timeout=20)
+    observer = getattr(manager, "contract_monitor", None)
+    try:
+        reply = manager.asb.unary(
+            wire.table("asb.methods")["READ_ENVIRONMENT_SPEC"], {"environment_id": env}, timeout=20
+        )
+    except AsbRpcError as exc:
+        if observer:
+            observer.sample(row, failure=exc)
+        raise
+    if observer:
+        observer.sample(row, reply)
     spec = field(reply, "spec")
     # The request names the environment. The reply carries no environment id in the sampled responses
     # (MEASURED 2026-12-18); if one is present it must match. A draft's spec names its own source config and

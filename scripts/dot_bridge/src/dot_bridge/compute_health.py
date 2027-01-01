@@ -8,7 +8,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import compute_autostart, compute_machine, compute_top
+from . import compute_autostart, compute_machine, compute_tls, compute_top
 from .compute_draft import other_build
 from .compute_lifecycle import another_machine, utc
 from .errors import BridgeError
@@ -40,6 +40,7 @@ ACTIONS = {
     "signin_ended": ("Sign in again for this profile.", None),
     "signin_ending": ("Renew this profile's sign-in before its grant needs renewal.", None),
     "traffic_readable": ("Traffic is readable. Configure an encrypted route before sending private data.", None),
+    "contract_changed": ("The service answers a renewal in another way than this version expects.", None),
     "publication_deferred": ("Close the programs holding the previous launchers so publication can finish.", None),
 }
 
@@ -151,7 +152,12 @@ def lease_faults(place, profile, handle, row, now, running, remarks, *, stale=Fa
     if tls is not None:
         status = tls.get("state") if isinstance(tls, dict) else tls
         if status is False or status in ("readable", "plaintext", "unencrypted"):
-            yield fault("traffic_readable", seen)
+            # A guest that asked for another way is at fault. On the usual way the platform's proxy reads the traffic of
+            # every guest, which `look` says once.
+            if compute_tls.wish(member) == "warp":
+                yield fault("traffic_readable", seen)
+            else:
+                remarks.append(dict(profile=profile, lease=name, code="traffic_readable", text=name))
         else:
             remarks.append(
                 dict(profile=profile, lease=name, code="tls", text=f"Recorded traffic protection: {status}.")
@@ -295,7 +301,11 @@ def look(home, *, places=None, local=True):
                         )
                 except READ_ERRORS as exc:
                     error(profile, "autostart", type(exc).__name__)
+            from .compute_disturbance import contract_findings
             from .compute_maintenance import silent
+
+            for finding in contract_findings(rows).values():  # Once for an account, not for each of its leases.
+                faults.append(issue(place, profile, None, "contract_changed", detail=finding["detail"]))
 
             ours = {key: row for key, row in rows.items() if not other_build(row)}
             try:
@@ -327,6 +337,13 @@ def look(home, *, places=None, local=True):
                         oldest = min(at, oldest or at)
                 except READ_ERRORS as exc:
                     error(profile, handle, getattr(exc, "code", str(exc)))
+            if names := [r["text"] for r in remarks if r["profile"] == profile and r["code"] == "traffic_readable"]:
+                remarks[:] = [r for r in remarks if r["profile"] != profile or r["code"] != "traffic_readable"]
+                text = (
+                    f"The proxy of the platform can read the HTTPS of {', '.join(names)}. That is the usual way of a "
+                    "guest. To use another one, start it with --via warp."
+                )
+                remarks.append(dict(profile=profile, lease=None, code="traffic_readable", text=text))
         except READ_ERRORS as exc:
             error(profile, "leases", getattr(exc, "code", str(exc)))
         try:

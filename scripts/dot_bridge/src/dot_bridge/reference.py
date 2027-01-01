@@ -2794,6 +2794,15 @@ For matching failures within three minutes, `compute ssh`, `compute check` and `
 Connection failures can come from the network of this PC or the service.
 The message gives the last good contact and a time to try again. A key refusal or an expired lease still gets its own explanation.
 
+The lease timer samples the fields used for renewal about hourly. Per account it can also make three read-only
+checks per rolling day, plus three for failed renewals or confirmation. Matching observations at least 15 minutes apart
+confirm an address, RPC, field or TLS change. A proxy-route TLS failure leaves the origin certificate unconfirmed.
+Read the confirmed evidence in `doctor`, `compute top` and `compute list`. JSON and MCP inventory include
+`service_drift` with the expected and observed values. The events feed records `service.contract_changed` and
+`service.contract_restored` once per transition.
+The timer sends credentials only to the configured endpoint. It records a redirect as evidence and never adopts its destination.
+An expired sign-in, lost connection or temporary service failure does not establish a contract change. Commands read local findings.
+
 Repeated portal checks reuse the existing portal keeper. They start one if it is missing.
 
 The port of a machine can be another one after a new disk. Keep no copy of it in your own programs, and use NAME.dbr.
@@ -3926,7 +3935,8 @@ A null timestamp means the record has no time for that observation. A null repai
 | `replacement_old` | Inspect the old machine and save remaining outputs before retirement. |
 | `signin_ended` | Sign in again for this profile. |
 | `signin_ending` | Renew this profile's sign-in before its grant needs renewal. |
-| `traffic_readable` | Traffic is readable. Configure an encrypted route before sending private data. |
+| `traffic_readable` | A guest that asked for WARP has readable traffic. Traffic is readable. Configure an encrypted route before sending private data. |
+| `contract_changed` | The service answers a renewal in another way than this version expects. |
 | `publication_deferred` | Close the programs holding the previous launchers so publication can finish. |
 
 To receive changes, set `on_fault = ["program", "arg"]` under `[dot_bridge.compute]` in the profile's

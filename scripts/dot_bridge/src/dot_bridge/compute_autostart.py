@@ -245,6 +245,10 @@ def timer_health(home):
         rows = leases(home)
         texts = (held(home, row, alias_of(row["compute"]) or worker) for worker, row in rows.items())
         found = {"leases": len(rows), "running": alive(home), "autostart": state(home)}
+        from .compute_disturbance import contract_findings
+
+        if findings := contract_findings(rows):
+            found["service_drift"] = list(findings.values())
         now = time.time()
         from .compute_fitness import verdict
         from .compute_lifecycle import pause_summary, pause_window, profile_lead

@@ -29,8 +29,11 @@ from .registry import process as bridge_env
 
 LIMIT = 512 * 1024
 MAX_LINE = 4096
+CONTRACT_EVENTS = ("service.contract_changed", "service.contract_restored")
 ROUTE_EVENTS = ("machine.route_fallback", "machine.route_restored")
 MESSAGES = {
+    "service.contract_changed": "renewal contract changed",
+    "service.contract_restored": "renewal contract restored",
     "machine.route_fallback": "guest route failed",
     "machine.route_restored": "guest route restored",
     "machine.unfit": "machine is unfit",
@@ -81,6 +84,8 @@ AUXILIARY = (*ROUTE_EVENTS, "lease.revived", "lease.journal_failed")
 
 def journal(home, fitness=False):
     # Older readers reject unknown event kinds, even while appending. Keep their sequence readable.
+    if fitness == "contract":
+        return Path(home) / ".dot_bridge" / "events-contract.jsonl"
     if fitness == "route":
         return Path(home) / ".dot_bridge" / "events-route.jsonl"
     return Path(home) / ".dot_bridge" / ("events-fitness.jsonl" if fitness else "events.jsonl")
@@ -174,7 +179,7 @@ def _decode(line):
         raise ValidationError("Invalid event journal record.")
     row["subject"] = _label(row["subject"])
     result = {key: row[key] for key in ("seq", "at", "kind", "subject", "value") if key in row}
-    if row["kind"] in ROUTE_EVENTS and isinstance(row.get("detail"), str):
+    if row["kind"] in (*ROUTE_EVENTS, *CONTRACT_EVENTS) and isinstance(row.get("detail"), str):
         result["detail"] = " ".join(redact_text(row["detail"]).split())[:400]
     if row["kind"] == "lease.ending":
         result.update(_ending_fields(row.get("unsaved"), row.get("handle")))
@@ -224,7 +229,9 @@ def _recorded_period(path, previous, kind, start):
 
 
 def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, on_recorded=None):
-    path = journal(home, fitness="route" if kind in AUXILIARY else kind in FITNESS)
+    path = journal(
+        home, fitness="contract" if kind in CONTRACT_EVENTS else "route" if kind in AUXILIARY else kind in FITNESS
+    )
     previous = path.with_suffix(".1")
     try:
         make_directory(path.parent, mode=0o700, parents=True, exist_ok=True)
@@ -266,7 +273,7 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
                 row.update(_fitness_fields(value))
             elif kind == "lease.ending" and isinstance(value, dict):
                 row.update(_ending_fields(value, value.get("handle")))
-            elif kind in ROUTE_EVENTS:
+            elif kind in (*ROUTE_EVENTS, *CONTRACT_EVENTS):
                 row["detail"] = str(value)[:400]
             elif value is not None:
                 row["value"] = value
@@ -468,7 +475,7 @@ def _stamp(home, fitness=False):
 
 
 def _cursor(positions):
-    positions = {k: v for k, v in positions.items() if v or not k.endswith((".fitness", ".route"))}
+    positions = {k: v for k, v in positions.items() if v or not k.endswith((".fitness", ".route", ".contract"))}
     return "e1." + base64.urlsafe_b64encode(json.dumps(positions, separators=(",", ":")).encode()).decode().rstrip("=")
 
 
@@ -483,7 +490,9 @@ def _start(since, homes):
             saved = json.loads(base64.urlsafe_b64decode(since[3:] + "==="))
             if (
                 isinstance(saved, dict)
-                and {k for k in positions if not k.endswith((".fitness", ".route"))} <= saved.keys() <= positions.keys()
+                and {k for k in positions if not k.endswith((".fitness", ".route", ".contract"))}
+                <= saved.keys()
+                <= positions.keys()
                 and all(type(v) is int and v >= 0 for v in saved.values())
             ):
                 return positions | saved, None
@@ -546,6 +555,7 @@ def _run(args):
         home = profile.codex_home.resolve()
         key = hashlib.sha256(os.fsencode(os.path.normcase(str(home)))).hexdigest()[:16]
         homes.setdefault(key, (_label(profile.name), home))
+        homes.setdefault(key + ".contract", (_label(profile.name), home))
         homes.setdefault(key + ".route", (_label(profile.name), home))
         homes.setdefault(key + ".fitness", (_label(profile.name), home))
     positions, cutoff = _start(args.since, homes)
@@ -560,7 +570,7 @@ def _run(args):
         while True:
             batches = []
             for key, (_, home) in homes.items():
-                fitness = "route" if key.endswith(".route") else key.endswith(".fitness")
+                fitness = key.split(".")[1] if key.endswith((".contract", ".route")) else key.endswith(".fitness")
                 if fitness and not positions[key] and not any(_stamp(home, fitness)):
                     positions[key] = 0
                     continue
@@ -592,8 +602,8 @@ def _run(args):
                 profile = homes[key][0]
                 stamp = datetime.fromtimestamp(row["at"], UTC).isoformat(timespec="seconds")
                 cursor = _cursor(positions)
-                if key.endswith(".route"):
-                    row["stream"] = "route"
+                if key.endswith((".contract", ".route")):
+                    row["stream"] = key.split(".")[1]
                 if key.endswith(".fitness"):
                     row["stream"] = "fitness"
                 if row["kind"] in ("machine.unfit", "machine.replaced_has_changes"):

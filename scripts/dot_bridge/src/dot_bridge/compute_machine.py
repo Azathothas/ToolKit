@@ -915,6 +915,7 @@ def table(report):
             lines.append(f"{resource.get('configuration') or resource['name']}: {resource['reason']}")
     # The command itself says once that the sign-in was revoked, in place of a line for each source.
     codes = {source: code for source, code in report["errors"].items() if code != "reauth_required"}
+    lines.extend(item["detail"] for item in report.get("service_drift", []))
     if incident := report.get("disturbance"):
         lines.append(incident["detail"])
         for row in leases:

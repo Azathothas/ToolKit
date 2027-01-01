@@ -3389,6 +3389,7 @@ def _doctor_report(args, pctx, cli_info, binary):
                 timer["last_task_result"] = result
                 if result:
                     advisories.append(f"Lease timer task last result: {result}. Run {hint(pctx.codex_home, 'check')}")
+    advisories.extend(item["detail"] for item in timer.get("service_drift", []))
     advisories.extend(timer.get("uptime_warnings", []))
     advisories.extend(timer.get("unfit", []))
     from .updater import old_kernels_line
@@ -4429,6 +4430,8 @@ def main(argv: list[str] | None = None) -> int:
                         print(issue)
                 if pause := report.get("lease_timer", {}).get("before_pause"):
                     print(pause)
+                for item in report.get("lease_timer", {}).get("service_drift", []):
+                    print(item["detail"])
                 for warning in report.get("lease_timer", {}).get("setting_warnings", []):
                     print(warning)
                 print("Repeat this command with --json for the full report.")

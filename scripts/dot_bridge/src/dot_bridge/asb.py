@@ -1807,9 +1807,10 @@ class AsbClient:
     def __exit__(self, *args: object) -> None:
         self.close()
 
-    def _headers(self, *, accept: str = "application/json") -> tuple[dict[str, str], str]:
-        self._pin.check(self.auth.read(refresh_if_expired=False))
-        creds = self._pin.check(self.auth.read(refresh_if_expired=True))
+    def _headers(self, *, accept: str = "application/json", refresh: bool = True) -> tuple[dict[str, str], str]:
+        creds = self._pin.check(self.auth.read(refresh_if_expired=False))
+        if refresh:
+            creds = self._pin.check(self.auth.read(refresh_if_expired=True))
         settings = wire.active()
         names = settings.value("asb.headers")
         headers = asb_headers(settings, self.user_agent, self.originator, accept)
@@ -1867,10 +1868,21 @@ class AsbClient:
                         self.asb_url,
                         json=payload,
                         headers=headers,
+                        follow_redirects=False,
                         timeout=budget.remaining(change=not safe),
                     ) as resp,
                 ):
                     upstream.require_identity(resp)
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        from .service_drift import redirect
+
+                        change = redirect(self.asb_url, resp.headers.get("Location"))
+                        raise AsbRpcError(
+                            f"HTTP {resp.status_code} for {full_method} at {change['old']}. Redirect destination: {change['seen']}. Run dot_bridge contract.",
+                            method=full_method,
+                            status_code=resp.status_code,
+                            details={"contract_redirect": change},
+                        )
                     check_status(self.auth, resp)
                     if resp.status_code >= 400:
                         diagnostic = _diagnostic_text(resp)
@@ -2352,7 +2364,14 @@ class AsbClient:
                 raise upstream.LocalCancel()
             with (
                 rpc_log.rpc(full_method, 2 if refreshed else 1, "HTTP 401" if refreshed else None, correlation),
-                client.stream("POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()) as resp,
+                client.stream(
+                    "POST",
+                    self.asb_url,
+                    json=payload,
+                    headers=headers,
+                    timeout=budget.remaining(),
+                    follow_redirects=False,
+                ) as resp,
             ):
                 upstream.require_identity(resp)
                 check_status(self.auth, resp)

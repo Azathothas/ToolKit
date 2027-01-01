@@ -148,7 +148,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     error_classes = {}
     sign_in = {}
     contacts = {}
-    from .compute_disturbance import detect, kind
+    from .compute_disturbance import contract_findings, contract_summary, detect, kind
 
     def read(source, load, default):
         try:
@@ -785,12 +785,16 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     incident, affected = (
         detect(leases, contacts, offline=offline or not contacts) if not configurations_only else ({}, set())
     )
+    findings = contract_findings(leases) if not configurations_only else {}
     for item in rows:
+        if item["kind"] == "lease" and (finding := findings.get(leases.get(item["name"], {}).get("account"))):
+            item["service_drift"] = finding
         if item["kind"] == "lease" and item["name"] in affected:
             item["service_unreachable"] = True
     return dict(
         **incident,
         **warnings,
+        **contract_summary(rows),
         status="partial" if offline or errors else "complete",
         coverage=dict(
             requested="offline" if offline else "live",

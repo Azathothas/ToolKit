@@ -574,6 +574,8 @@ def _stdio_inventory(report, rows, owned):
             if row.get("holder"):
                 occupied.append(dict(state=row.get("state"), holder=row["holder"]))
         visible.append(row)
+    from .compute_disturbance import contract_summary
+
     out = dict(report)
     if "previous_reservations" in out:
         out["previous_reservations"] = [
@@ -581,6 +583,8 @@ def _stdio_inventory(report, rows, owned):
             for item in out["previous_reservations"]
             if item["holder"]["kind"] == "worker" or item["holder"]["handle"] in owned
         ]
+    out.pop("service_drift", None)
+    out.update(contract_summary(visible))
     if not any(r.get("service_unreachable") for r in visible):
         out.pop("disturbance", None)
     for key in ("errors", "error_classes"):
@@ -617,6 +621,9 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
             ],
             "error_count": len(report.get("errors") or {}),
         }
+        from .compute_disturbance import contract_summary
+
+        out.update(contract_summary(kept))
         if report.get("disturbance") and any(r.get("service_unreachable") for r in kept):
             out["disturbance"] = report["disturbance"]
         if report.get("sign_in"):

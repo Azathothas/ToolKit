@@ -770,7 +770,7 @@ FILES = {
         "D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp",
         "Local changes",
         "events",
-        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. events-route.jsonl and events-route.1 record route changes, revived leases and lease journal failures. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
+        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. events-contract.jsonl and events-contract.1 record renewal contract changes and recoveries, with service.contract_*.stamp for duplicate suppression. events-route.jsonl and events-route.1 record route changes, revived leases and lease journal failures. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
     ),
     "D/fitness-outbox/{prepare.json,*.ready,sender.lock}": FileFamily(
         "D/fitness-outbox/{prepare.json,*.ready,sender.lock}",
@@ -1142,6 +1142,12 @@ FILES = {
         "Workers and cloud",
         "compute_configurations",
         "Reserve a configuration by name from publication through the first start",
+    ),
+    "~/.dot_bridge/compute/{account}/service-contract.json[.lock]": FileFamily(
+        "~/.dot_bridge/compute/{account}/service-contract.json[.lock]",
+        "Workers and cloud",
+        "service_drift",
+        "Read-only probe budget, pending observations and confirmed renewal contract changes",
     ),
     "~/.dot_bridge/compute/{account}/draft.lock": FileFamily(
         "~/.dot_bridge/compute/{account}/draft.lock",

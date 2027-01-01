@@ -783,13 +783,15 @@ class Renewal(threading.Thread):
             left = grant - service_time() if isinstance(grant, (int, float)) else 0
             self.retry_at = time.time() + next_try(delay, left)
             note(manager, self.worker, failed=self.failed)
+            if monitor := getattr(manager, "contract_monitor", None):
+                monitor.failed.set()
 
 
 class Visits:
     """The visits of one timer process. `manager` makes a fresh lease manager for each thread."""
 
-    def __init__(self, manager):
-        self.manager = manager
+    def __init__(self, manager, monitor=None):
+        self.manager, self.monitor = manager, monitor
         self.threads, self.started, self.due, self.failures = {}, {}, {}, {}
         self.renewals, self.calm_at = {}, 0
         self.ended = {}  # The looks at machines whose lease ended (compute_revive).
@@ -984,6 +986,8 @@ class Visits:
         self.requests(leases)
         # Renewals come before the work slots, also those of leases under repair.
         self.begin_renewals(leases, now)
+        if self.monitor:
+            self.monitor.tick(leases)
         with suppress(AttributeError, KeyError, TypeError, ValueError, OSError, BridgeError):
             self.tell_outage(leases, now)
         if elapsed >= self.next_comparison:
@@ -1392,7 +1396,16 @@ def run(home):
         predecessor = holder(lock.lock_file)
         own = noted(lock.lock_file, "lease timer", schema=SCHEMA, version=__version__, build=running_build())
         with own, DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
-            visits = Visits(lambda: Environments(home, backend, asb))
+            from .service_drift import Monitor
+
+            monitor = Monitor(home, asb)
+
+            def manager():
+                envs = Environments(home, backend, asb)
+                envs.contract_monitor = monitor
+                return envs
+
+            visits = Visits(manager, monitor)
             snapshot = prepare_handover(visits.manager())
             readable, empty = time.monotonic(), 0
             files, program = Home(lock), Program(predecessor)
