@@ -680,8 +680,9 @@ echo "child $(command cat "$R"/passt.pid)"
 
 def test_supervisor_note_requires_the_command_of_this_guest(vm):
     body = """
-bash -c 'read -rt 20 <> "$0"' "$W/never" _run & echo $! > "$R/super.pid"
-sleep 0.1
+mkfifo "$W/never.up"
+bash -c 'echo > "$0.up"; read -rt 20 <> "$0"' "$W/never" _run & echo $! > "$R/super.pid"
+read -rt 20 < "$W/never.up" || exit 2
 if super; then exit 1; fi
 """
     assert bash(vm, body)[0] == 0

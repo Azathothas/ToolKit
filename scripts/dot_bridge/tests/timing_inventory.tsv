@@ -168,6 +168,7 @@ test_change_feed.py	311	test_follow_duration_survives_clock_rollback	events.time
 test_change_feed.py	393	test_ten_writers_and_reader_retry_windows_sharing	REPLACE_BACKOFF_SECONDS	0.0
 test_ci_shards.py	28	test_a_shard_that_is_red_or_silent_makes_the_result_red	summary.update(seconds)	1.0
 test_ci_shards.py	61	test_a_pass_over_its_limit_that_ends_by_itself_still_gets_its_summary	embedded time.sleep	0.05
+test_clone_activation.py	127	test_plain_network_restart_rejects_a_portal_in_another_directory	embedded time.sleep	60.0
 test_clone_command_flow.py	18	test_clone_selects_fastest_clean_candidate_even_when_source_is_faster	sample(seconds)	2.0
 test_clone_paths.py	108	test_interrupted_clone_control_login_reaps_its_proxy	embedded time.sleep	30.0
 test_clone_paths.py	114	test_interrupted_clone_control_login_reaps_its_proxy	embedded time.sleep	30.0
@@ -304,8 +305,8 @@ test_compute_fleet_look.py	576	test_side_by_side_keeps_every_result_and_its_limi
 test_compute_fleet_look.py	596	test_speed_comparison_preserves_measured_precision	seconds	0.0
 test_compute_group.py	224	test_a_look_starts_what_ended_and_learns_a_new_pair	time.time() + offset	1.0
 test_compute_group.py	509	test_a_cut_session_is_an_error_and_is_not_repeated	group_door.time.sleep	replacement
+test_compute_group.py	735	test_group_retry_budget_includes_backoff	group_door.time.sleep	replacement
 test_compute_guest_reboot.py	457	test_manual_restart_and_first_login_join_the_same_recovery	admission.time.sleep	replacement
-test_compute_guest_reboot.py	475	test_manual_restart_and_first_login_join_the_same_recovery	admission.time.sleep	replacement
 test_compute_guest_reboot.py	512	test_two_logins_can_wait_for_one_admission	admission.time.sleep	replacement
 test_compute_guest_review.py	416	test_guest_failure_keeps_cause_and_scrubs_credentials	compute_guest.execute(timeout)	1.0
 test_compute_guide.py	21	test_upload_guide_explains_what_happens_after_waiting	upload_slots.upload_slot(wait_s)	0.0
@@ -1147,6 +1148,7 @@ test_h6_update.py	460	test_same_number_gateway_is_kept_only_for_the_target_build
 test_h6_update.py	986	test_staging_lease_outlives_an_updater_killed_during_install	embedded time.sleep	0.02
 test_h6_update.py	1006	test_staging_lease_outlives_an_updater_killed_during_install	time.sleep	0.02
 test_h6_update.py	1018	test_staging_lease_outlives_an_updater_killed_during_install	time.sleep	0.02
+test_h6_update.py	1425	test_both_old_listeners_have_restart_commands	dict(idle_seconds)	1.0
 test_hotfix_pid.py	43	test_a_reused_pid_never_blocks_the_installer	shell sleep	60.0
 test_hotfix_pid.py	43	test_a_reused_pid_never_blocks_the_installer	shell sleep	1.0
 test_hotfix_pid.py	73	test_a_live_installer_still_blocks_a_second_one	shell sleep	60.0
@@ -1462,6 +1464,8 @@ test_ownerless_binding.py	47	test_cleanup_interrupt_on_the_http_writer	time.slee
 test_ownerless_binding.py	57	test_cleanup_interrupt_on_the_http_writer.contender	gate.wait	2.0
 test_ownerless_binding.py	61	test_cleanup_interrupt_on_the_http_writer.contender	time.sleep	0.05
 test_ownerless_binding.py	77	test_recovery_protects_admission_before_exchange_and_surviving_reader	ORPHAN_GRACE_S	0.0
+test_pending_publication_cuts.py	61	interrupt.held	timeout	0.0
+test_pending_publication_windows.py	123	test_open_clients_across_install_preview_and_pin	time.sleep	0.25
 test_phase3_sessions_analytics.py	82	_FakeBroadcastAsbState.__init__	self.delay_seconds	0.0
 test_phase3_sessions_analytics.py	243	_FakeBroadcastAsbState.make_client.handler._AttachByteStream.__iter__	ev.wait(timeout)	0.02
 test_phase3_sessions_analytics.py	246	_FakeBroadcastAsbState.make_client.handler._AttachByteStream.__iter__	time.sleep	state.delay_seconds
@@ -1729,6 +1733,8 @@ test_relay_copy.py	782	test_relay_child_that_ignores_termination_is_reaped	CLOSE
 test_relay_copy.py	785	test_relay_child_that_ignores_termination_is_reaped	embedded time.sleep	2.0
 test_relay_copy.py	833	test_a_stalled_receiver_reconnects_without_publishing_partial_bytes	embedded time.sleep	2.0
 test_relay_copy.py	912	test_keeper_killed_after_publication_does_not_repeat_copy	embedded time.sleep	0.01
+test_relay_copy.py	969	test_exit_75_retries_only_before_data	relay.time.sleep	0.0
+test_relay_copy.py	994	test_busy_node_stops_at_retry_deadline	relay.time.sleep	replacement
 test_remote_ssh.py	141	test_invalid_machine	connect_timeout	0.0
 test_remote_ssh.py	155	test_transfer_repeats_only_the_first_connection	shell sleep	5.0
 test_remote_ssh.py	155	test_transfer_repeats_only_the_first_connection	shell sleep	0.0
@@ -1977,6 +1983,10 @@ test_share_door.py	522	test_the_owner_closes_the_way_over_the_tailnet_and_opens_
 test_share_door.py	550	test_a_job_that_was_started_with_sudo_ends_too	shell sleep	300.0
 test_share_door.py	551	test_a_job_that_was_started_with_sudo_ends_too	shell sleep	300.0
 test_share_door.py	581	test_senseless_files_of_one_receiver_hold_back_no_end	shell sleep	303.0
+test_share_door.py	628	test_a_note_cannot_claim_an_unrelated_process	shell sleep	60.0
+test_share_door.py	641	test_a_note_cannot_claim_an_unrelated_process	share_door.time.sleep	0.0
+test_share_door.py	660	test_protected_roots_do_not_open_their_subtrees	shell sleep	60.0
+test_share_door.py	664	test_protected_roots_do_not_open_their_subtrees	share_door.time.sleep	0.0
 test_shared_connection.py	120	test_a_thread_switch_after_the_stream_id_breaks_no_call.slow	time.sleep	0.005
 test_shared_connection.py	132	test_a_call_that_times_out_ends_no_other_call	executor.submit(timeout)	0.3
 test_shared_connection.py	144	test_silent_streams_hold_up_no_short_call	time.monotonic() - start	3.0
