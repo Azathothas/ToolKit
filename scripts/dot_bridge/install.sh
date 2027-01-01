@@ -1479,7 +1479,7 @@ needs_uv() (
     [ "${version%%.*}" -eq 0 ] && [ "${tail%%.*}" -lt 12 ]
 )
 hint=${UV_TOOL_DIR:-"${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools"}
-hint_bin=${UV_TOOL_BIN_DIR:-"${XDG_BIN_HOME:-$HOME/.local/bin}"}
+hint_bin=${UV_TOOL_BIN_DIR:-"${XDG_BIN_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/../bin}"}
 if [ -n "$uv" ]; then
     if found=$("$uv" tool dir 2>/dev/null); then hint=$found
     elif ! needs_uv; then fail "Cannot identify the uv tool directory." 5; fi
@@ -1487,6 +1487,25 @@ if [ -n "$uv" ]; then
     elif ! needs_uv; then fail "Cannot identify the public bin directory." 5; fi
 fi
 lock_existing "$hint" "$hint_bin"
+# uv removes the tool first and its commands after that, and it installs the commands last. In a folder that it
+# cannot write, a removal would leave dead links and an installation half a tool. Ask before the first change.
+writable() {
+    folder=$1
+    while [ ! -e "$folder" ] && [ ! -L "$folder" ]; do folder=$(dirname "$folder"); done
+    if [ ! -d "$folder" ] || [ ! -w "$folder" ] || [ ! -x "$folder" ]; then
+        fail "Cannot write in $folder. Nothing was changed. Restore write access to it, then repeat this command." 5
+    fi
+}
+if [ -f "$hint/dot-bridge/uv-receipt.toml" ]; then
+    # A published installation switches inside its own folder, and its commands stay as they are.
+    if [ "$remove" = yes ] || [ "$(readlink "$hint_bin/dot_bridge")" != "$hint/dot-bridge/.bridge-first/commands/dot_bridge" ]; then
+        writable "$hint_bin"
+    fi
+    if [ "$remove" = yes ]; then writable "$hint"; fi
+elif [ "$remove" = no ]; then
+    writable "$hint_bin"
+    writable "$hint"
+fi
 if [ "$dry" = yes ]; then
     echo "Preview only. uv ${version:-missing}."
     if [ -n "$sha256" ]; then echo "Required release ZIP SHA-256: $sha256"; fi
@@ -1509,6 +1528,7 @@ elif needs_uv; then
         x86_64-apple*) PINNED_SHA256=75e3ab5a3697d6dcc63c1a164d22e1737b7f3d14f81ee0a139eae6727f95def5 ;;
         aarch64-apple*) PINNED_SHA256=fd5de59c5e2bb987ee79ecfc4176973a0ad0befa8a8833e2dbf09a17678a6c21 ;;
     esac
+    writable "$root/tools"
     mkdir -p "$root/tools"
     tmp=$(mktemp -d "$root/tools/stage.XXXXXXXX")
     trap 'rm -rf "$tmp"' EXIT
@@ -1594,9 +1614,36 @@ if [ -f "$tools/dot-bridge/uv-receipt.toml" ]; then
     published_by_installer=yes
     receipt=
 else
-    if [ "$remove" = yes ]; then echo "No installed tool to remove."; exit 0; fi
+    # Without a receipt uv knows no tool. A command that leads into its folder is what an interrupted run left.
+    ours() { case $(readlink "$bin/$1") in "$tools/dot-bridge/"*) return 0 ;; *) return 1 ;; esac; }
+    drop_commands() { for name in cg_profile dot-bridge dot_bridge; do if ours "$name"; then rm -f "$bin/$name"; fi; done; }
+    left=
+    for name in cg_profile dot-bridge dot_bridge; do
+        if ours "$name"; then left="$left $bin/$name"
+        elif [ "$remove" = no ] && { [ -e "$bin/$name" ] || [ -L "$bin/$name" ]; }; then
+            fail "$bin/$name belongs to another program. Nothing was changed. Move it away, then repeat this command." 5
+        fi
+    done
+    if [ "$remove" = yes ]; then
+        if [ -d "$tools/dot-bridge" ]; then left="$left $tools/dot-bridge"; fi
+        if [ -z "$left" ]; then echo "No installed tool to remove."; exit 0; fi
+        echo "An earlier run stopped before its end. Left over:$left"
+        if [ "$dry" = yes ]; then echo "Would remove them."; exit 0; fi
+        if [ -d "$tools/dot-bridge/.bridge-first" ]; then
+            fail "$tools/dot-bridge has no receipt, and programs can still use its versions. Inspect it before you delete it." 5
+        fi
+        writable "$bin"
+        writable "$tools"
+        confirm "Remove them?"
+        if [ -d "$tools/dot-bridge" ]; then UV_TOOL_DIR="$tools" UV_TOOL_BIN_DIR="$bin" "$uv" tool uninstall dot-bridge; fi
+        drop_commands
+        echo "Removed."
+        exit 0
+    fi
+    if [ -n "$left" ]; then echo "An earlier run stopped before its end. This installation replaces:$left"; fi
     if [ "$dry" = yes ]; then echo "Initial install planned. Setup preview requires an installed tool."; exit 0; fi
     resolve_source
+    drop_commands
     "$uv" tool install --python 3.13 "$source"
     lock_existing "$tools" "$bin"
 fi
