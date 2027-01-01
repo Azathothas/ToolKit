@@ -310,6 +310,35 @@ def another_machine(member):
     return bool(found) and not has_new_disk(member) and not found.get("unmarked")
 
 
+LAST_TIME = 253402300799  # The last second of the year 9999, which every text of a time can still show.
+
+
+def keep_end(keep):
+    """The end of a keep that is on. A record is a file that anything can have written: what is no time counts as
+    "until turned off", because in doubt a lease is renewed."""
+    until = keep.get("until")
+    return until if type(until) in (int, float) and -LAST_TIME <= until <= LAST_TIME else FOREVER
+
+
+def damaged_keep(row, name):
+    """What is wrong with the end of a keep that is on, with the commands that set it right, or None."""
+    keep = (row.get("compute") or {}).get("keep") or {}
+    until = keep.get("until")
+    if until is None or promised(row) != FOREVER:
+        return None
+    if isinstance(until, float) and until != until:
+        kind = "NaN"
+    elif type(until) in (int, float):
+        kind = "a number outside the calendar"
+    else:
+        kinds = {str: "a text", bool: "true or false", list: "a list", dict: "an object"}
+        kind = kinds.get(type(until), "of an unknown kind")
+    return (
+        f"The stored end of keep is {kind}, not a time, so the lease is renewed until you turn that off. Set it right "
+        f"with dot_bridge compute keep {name} --for 48h, or with dot_bridge compute keep {name} --off."
+    )
+
+
 def kept_until(row):
     """The end of a requested keep: a timestamp, FOREVER, or None for a lease that nobody asked to keep."""
     keep = (row.get("compute") or {}).get("keep") or {}
@@ -318,7 +347,7 @@ def kept_until(row):
         return None  # Compatibility hold for timers that predate the final inspection.
     if not keep or keep.get("off") or another_machine(row["compute"]):
         return None
-    return FOREVER if keep.get("until") is None else keep["until"]
+    return keep_end(keep)
 
 
 def is_kept(row, now):
@@ -1800,6 +1829,8 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
         if warning := expiry_warning(row, deadline, now, worker):
             out["warning"] = warning
+        if text := damaged_keep(row, out["name"] or worker):
+            out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
     now = time.time()
     if isinstance(row.get("create_at"), (int, float)):
         out["age_seconds"] = max(0, int(now - row["create_at"]))

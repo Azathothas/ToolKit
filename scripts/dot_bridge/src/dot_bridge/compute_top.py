@@ -13,7 +13,7 @@ import time
 from . import compute_download, compute_fitness, compute_machine, compute_tls
 from .compute_draft import other_build
 from .compute_fleet_mark import claim, refuse_open_replacement, shown, spare
-from .compute_lifecycle import expiry_warning, projection, utc
+from .compute_lifecycle import damaged_keep, expiry_warning, projection, utc
 from .compute_machine import STALE_S, amount, span
 from .compute_session import NewDisk
 
@@ -114,6 +114,8 @@ def machine(home, profile, handle, row, now, workers=None, setting=None, living=
         found += compute_machine.findings(seen, name)
 
         found += compute_tls.findings(row["compute"], name)
+        if text := damaged_keep(row, name):
+            found.append({"reason": "keep_damaged", "text": text})
     if other_build(row):
         text = "Another build of dot_bridge looks after this lease. Its values are in the reports of that build."
         found = [{"reason": "other_build", "text": text}]
