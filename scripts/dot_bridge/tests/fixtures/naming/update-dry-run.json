@@ -42,5 +42,7 @@
     "managed client hashes",
     "gateway health"
   ],
-  "profile_errors": 0
+  "profile_errors": 0,
+  "guest_kits": [],
+  "finished": false
 }
