@@ -361,13 +361,24 @@ def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path,
     assert share_door.close(folder) == 1 and not folder.exists() and job.wait(5) < 0
 
 
-def test_the_end_cuts_a_running_session_and_a_later_end_does_not(machine):
-    machine.apply({A: machine.door("bob", minutes=0.05), B: machine.door("eve", minutes=0.05)})
+def test_the_end_cuts_a_running_session_and_a_later_end_does_not(machine, tmp_path, monkeypatch):
+    # Advance the keeper's clock only after both sessions are open and the renewal is published.
+    # Key generation, two SSH handshakes and the update may take longer than the original grant.
+    advance = tmp_path / "past-original-deadline"
+    program = tmp_path / "door.py"
+    original = 'float(read(folder / "until") or 0) - time.time()'
+    clock = f"(4 if Path({str(advance)!r}).exists() else 0)"
+    source = compute_share.PROGRAM.read_text()
+    assert source.count(original) == 1
+    program.write_text(source.replace(original, original.replace("time.time()", clock)))
+    monkeypatch.setattr(compute_share, "PROGRAM", program)
+    machine.apply({A: machine.door("bob", until=3), B: machine.door("eve", until=3)})
     mine, other = (machine.ssh(i, who, "echo up; sleep 60", popen=True) for i, who in ((A, "bob"), (B, "eve")))
     try:
         assert mine.stdout.readline() == other.stdout.readline() == "up\n"
-        machine.apply({A: machine.door("bob", minutes=0.05), B: machine.door("eve")})  # the owner moved the end of eve
-        assert mine.wait(20) != 0 and "sleep" not in machine.ssh(A, "bob", "true").stdout
+        machine.apply({A: machine.door("bob", until=3), B: machine.door("eve", until=60)})
+        advance.touch()
+        assert mine.wait(20) != 0 and machine.ssh(A, "bob", "true").returncode != 0
         time.sleep(2)
         assert other.poll() is None and machine.ssh(B, "eve", "true").returncode == 0
     finally:
