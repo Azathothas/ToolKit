@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=63f726a907c1c53227a7b4868bf3cceea10b417ff759cd85762f1a0754f1d00f -->
+<!-- bridge-sha256: PinnedSha256=e66322f2fae3b28c71be24367e7e9775115f7919b77f6bbc3bf47c0724bc441a -->
 
 # dot-bridge-compute
 
@@ -247,12 +247,12 @@ PowerShell. Paths starting with `/workspace` belong to Linux.
 
 ```powershell
 Set-Content -LiteralPath './lease note.txt' -Value 'hello from the PC' -Encoding ascii
-dot_bridge compute copy './lease note.txt' dev:/workspace/lease-note.txt
+dot_bridge compute copy './lease note.txt' dev.dbr:/workspace/lease-note.txt
 dot_bridge compute job start dev --name check -- cat /workspace/lease-note.txt
 dot_bridge compute job wait dev check
 $LASTEXITCODE
 dot_bridge compute job log dev check
-dot_bridge compute copy dev:/workspace/lease-note.txt './returned note.txt'
+dot_bridge compute copy dev.dbr:/workspace/lease-note.txt './returned note.txt'
 Get-Content -LiteralPath './returned note.txt'
 dot_bridge compute each --this-profile -- uptime
 ```
@@ -1463,7 +1463,7 @@ dot_bridge env history
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--limit N` | `optional, default 50` | `limit` |
+| `--limit N` | `optional, default 50` | `Maximum entries from the end of the local audit log. Values below 1 select one.` |
 
 ### dot-worker
 

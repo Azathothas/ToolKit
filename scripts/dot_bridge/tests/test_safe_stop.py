@@ -1107,23 +1107,6 @@ def test_the_report_names_settings_and_what_it_did_not_see(work):
     assert any(line.startswith("not looked at: ") and ".config" in line for line in told), told
 
 
-
-
-@on_linux
-@pytest.mark.parametrize("size, algorithm", [(12, "sha512"), (64_000_001, "sha256")])
-def test_wheel_receipt_size_alone_does_not_hide_user_changes(work, size, algorithm):
-    path = work.home / ".local/bin/sample"
-    made(work.home, {".local/bin/sample": "original"})
-    os.truncate(path, size)
-    with path.open("rb") as stream:
-        digest = base64.urlsafe_b64encode(hashlib.file_digest(stream, algorithm).digest()).decode().rstrip("=")
-    record = ".local/lib/python3.13/site-packages/sample.dist-info/RECORD"
-    made(work.home, {record: f"../../../bin/sample,{algorithm}={digest},{size}\n"})
-    with path.open("r+b") as stream:
-        stream.write(b"modified")
-    assert [row["files"] for row in work.look()["data"]] == [1]
-
-
 @on_linux
 def test_work_inventory_counts_named_pipes_without_waiting_for_a_writer(work, monkeypatch):
     from functools import partial

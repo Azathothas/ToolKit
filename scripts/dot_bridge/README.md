@@ -236,7 +236,7 @@ Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Az
 
 Upgrading from 0.1.15? If its updater missed a profile, run `dot_bridge update` for that profile. Register older custom Claude profiles again with `install-mcp`. An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`.
 
-Updating to this release replaces the older first installation and leaves its open programs running. If a Windows program holds a launcher, publication resumes after the program releases it. On POSIX, `dot_bridge version` shows the public version while `uv tool list` can still show the retained installation. The POSIX installer checks the published commands and uses the original uv receipt for uninstall.
+Updating to this release replaces the older first installation and leaves its open programs running. If a Windows program holds a launcher, publication resumes after the program releases it. On POSIX, `dot_bridge version` shows the public version while `uv tool list` can still show the retained installation. After a version in the original installation has been inactive for 24 hours and its last client closes, the next ordinary launch with the installation writer lock free removes that version. The POSIX installer checks the published commands and uses the original uv receipt for uninstall.
 
 If an installation was interrupted, update and doctor list unowned staging directories with a removal command. An earlier updater can report no change for client entries it repairs. From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version.
 
@@ -4061,7 +4061,7 @@ dot_bridge env history
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--limit N` | `optional, default 50` | `limit` |
+| `--limit N` | `optional, default 50` | `Maximum entries from the end of the local audit log. Values below 1 select one.` |
 
 ### dot-worker
 
@@ -4689,7 +4689,7 @@ The combined server checks the selected homes at startup. Their wire overrides m
 3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels.
 
    A client with this entry sees results from all four homes. Use distinct sign-ins for distinct upstream identities. Two homes can use the same sign-in. They share the remote account and its member limit. Use an explicit profile for work of a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
-4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`. These leave the installed skill and `AGENTS.md` text. `dot_bridge post-install --uninstall` removes those.
+4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`. To remove the skills and managed instructions too, run `dot_bridge install-skill --target codex --uninstall` for Codex or `dot_bridge install-skill --target claude-code --uninstall` for Claude Code. For a custom Claude directory, add `--claude-config-dir DIR`. For project or local scope, use the project's `.claude` directory.
 
    Then restore or re-enable the saved entries. Include any original entry named `dot_bridge`. Reconnect the client. Restore individual entries to preserve intervening unrelated settings.
 
@@ -4752,7 +4752,7 @@ dot_bridge serve --token-file FILE
 | `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model for requests that name none.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort for requests that name none.` |
-| `--mcp-tool-set {workers,full,legacy,compute}` | `optional` | `Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full (workers plus dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
+| `--mcp-tool-set {workers,full,legacy,compute}` | `optional, default workers` | `Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full (workers plus dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
 | `--mcp-result-root MCP_RESULT_ROOT` | `optional` | `Folder on THIS host for path inputs and result writes over /mcp. Without it, send files as {path, content} objects and use extract_files for client-side writes. save_to requires a root.` |
 | `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `Default and advertised window. Use a token count of at least 32000 or default for the standard window.` |
 | `--standard-context-window` | `optional` | `Advertise each model's standard catalog window instead of its max (room plane only).` |
@@ -6971,6 +6971,7 @@ A warning shows when the work was submitted and when the gateway last observed p
 
 Even after an hour of silence, use `dot_bridge replay stop REF` to preview an explicit stop.
 Repeat with `--yes` to request the stop. Check the original result if the service cannot confirm it.
+If the service no longer shows a turn that the bridge asked it to stop, this conversation stays closed. Start a new conversation.
 
 For independent work, start a new conversation without a worker environment. Use a regular model and the header `x-dot-bridge-environment: none`.
 Retrying a warning leaves the running turn alone.
@@ -7598,12 +7599,12 @@ PowerShell. Paths starting with `/workspace` belong to Linux.
 
 ```powershell
 Set-Content -LiteralPath './lease note.txt' -Value 'hello from the PC' -Encoding ascii
-dot_bridge compute copy './lease note.txt' dev:/workspace/lease-note.txt
+dot_bridge compute copy './lease note.txt' dev.dbr:/workspace/lease-note.txt
 dot_bridge compute job start dev --name check -- cat /workspace/lease-note.txt
 dot_bridge compute job wait dev check
 $LASTEXITCODE
 dot_bridge compute job log dev check
-dot_bridge compute copy dev:/workspace/lease-note.txt './returned note.txt'
+dot_bridge compute copy dev.dbr:/workspace/lease-note.txt './returned note.txt'
 Get-Content -LiteralPath './returned note.txt'
 dot_bridge compute each --this-profile -- uptime
 ```
@@ -8001,7 +8002,7 @@ An upload waits up to 120 seconds for a slot, or less under a deadline.
 It proceeds without a slot if the wait expires or the lock directory is unusable.
 Repeatable upload steps can retry after a temporary transport or service failure.
 
-For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
+For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev.dbr:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
 Use `--dir` to choose an existing working directory there. Use an absolute Linux path for predictable results.
 
@@ -8241,7 +8242,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    Run `dot_bridge compute replace NAME --end-old --yes` after checking the new machine.
    Edits, commits and deletions on the new machine do not block retirement.
    This refuses to end the old lease if work remains only there. Stop writers first. A save in the last seconds can escape detection.
-   Use `dot_bridge compute keep NAME-old` if you need more time.
+   If you need more time, run `dot_bridge compute keep SOURCE_HANDLE`. Use the `source` handle from the completed replacement report.
 
    Add `--json` for handles and timings. In MCP, preview with `compute_replace` and set `yes=true` only after review.
 
@@ -8310,7 +8311,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
 ```powershell
 $first, $rest = $names
-dot_bridge compute copy ./code "${first}:/workspace/code"
+dot_bridge compute copy ./code "${first}.dbr:/workspace/code"
 foreach ($name in $rest) {
     dot_bridge compute ssh $first -- rsync -a /workspace/code/ "${name}:/workspace/code/"
 }
@@ -8331,7 +8332,7 @@ foreach ($name in $names) {
 ```powershell
 while ($true) {
     foreach ($name in $names) {
-        dot_bridge compute copy "${name}:/workspace/results" "./results/$name"
+        dot_bridge compute copy "${name}.dbr:/workspace/results" "./results/$name"
     }
     Start-Sleep 600
 }
@@ -8358,17 +8359,17 @@ Run `dot_bridge compute status LEASE` before taking further action.
 Give the source first and the destination second. Reverse the operands to copy the other way.
 
 In the examples, data must already exist on the source. The names dev, other and build refer to ready
-leases in the same profile. Any other name before the colon is one of your SSH configuration, such as host, box1 and box2. A single-letter lease
-name on Windows needs the .dbr suffix in a copy operand, for example `a.dbr:/workspace/data`.
+leases in the same profile. The .dbr suffix requires a lease. An unqualified name such as box1 can select an ordinary SSH host.
+Use the suffix for a single-letter lease on Windows, for example `a.dbr:/workspace/data`.
 Quote each operand with spaces as one PowerShell argument. Use single quotes for literal dollar signs.
 
 | From and to | Command |
 | --- | --- |
-| Lease to PC | `dot_bridge compute copy dev:/workspace/data ./data` |
-| Lease to lease | `dot_bridge compute copy dev:/workspace/data other:/workspace/data` |
-| Lease to outside Linux | `dot_bridge compute copy dev:/workspace/data ssh://host/data` |
+| Lease to PC | `dot_bridge compute copy dev.dbr:/workspace/data ./data` |
+| Lease to lease | `dot_bridge compute copy dev.dbr:/workspace/data other.dbr:/workspace/data` |
+| Lease to outside Linux | `dot_bridge compute copy dev.dbr:/workspace/data ssh://host/data` |
 | Any two Linux machines that SSH reaches | `dot_bridge compute copy box1:/srv/data box2:/srv/data` |
-| PC to several leases | `dot_bridge compute copy ./data dev:/workspace/data --to build:/workspace/data` |
+| PC to several leases | `dot_bridge compute copy ./data dev.dbr:/workspace/data --to build.dbr:/workspace/data` |
 
 A PC copy uses SSH from this PC. Between two other machines, the file goes over the public relay
 of podnet, straight from one to the other. SSH carries only setup and progress through the PC, so keep the
@@ -8391,8 +8392,8 @@ delete everything of the copy. Only the podnet program stays, in `~/.cache/dot-b
 downloads it.
 
 You can also stage a copy on the PC. For example, run
-`dot_bridge compute copy dev:/workspace/data ./staged-data`, then
-`dot_bridge compute copy ./staged-data other:/workspace/data`.
+`dot_bridge compute copy dev.dbr:/workspace/data ./staged-data`, then
+`dot_bridge compute copy ./staged-data other.dbr:/workspace/data`.
 An outside host needs a known host key and noninteractive login. Use its alias or `ssh://user@host:port/path`.
 SSH starts a temporary helper with Python 3.10 or later on Linux. The command supplies the helper.
 

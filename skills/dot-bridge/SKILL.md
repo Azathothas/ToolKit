@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=957d667b5cbb3bf95b07229521c7b4da2251a92f95099095e7d089451d29207b -->
+<!-- bridge-sha256: PinnedSha256=4413f5300af40c15b9780be97d771ebd5dba07b285584803526ea3f8251bb8eb -->
 
 # dot-bridge
 
@@ -1020,6 +1020,6 @@ The combined server checks the selected homes at startup. Their wire overrides m
 3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels.
 
    A client with this entry sees results from all four homes. Use distinct sign-ins for distinct upstream identities. Two homes can use the same sign-in. They share the remote account and its member limit. Use an explicit profile for work of a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
-4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`. These leave the installed skill and `AGENTS.md` text. `dot_bridge post-install --uninstall` removes those.
+4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`. To remove the skills and managed instructions too, run `dot_bridge install-skill --target codex --uninstall` for Codex or `dot_bridge install-skill --target claude-code --uninstall` for Claude Code. For a custom Claude directory, add `--claude-config-dir DIR`. For project or local scope, use the project's `.claude` directory.
 
    Then restore or re-enable the saved entries. Include any original entry named `dot_bridge`. Reconnect the client. Restore individual entries to preserve intervening unrelated settings.
