@@ -2097,6 +2097,7 @@ A warning shows when the work was submitted and when the gateway last observed p
 
 Even after an hour of silence, use `dot_bridge replay stop REF` to preview an explicit stop.
 Repeat with `--yes` to request the stop. Check the original result if the service cannot confirm it.
+If the service no longer shows a turn that the bridge asked it to stop, this conversation stays closed. Start a new conversation.
 
 For independent work, start a new conversation without a worker environment. Use a regular model and the header `x-dot-bridge-environment: none`.
 Retrying a warning leaves the running turn alone.

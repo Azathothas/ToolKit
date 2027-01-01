@@ -99,6 +99,11 @@ def test_compute_only_delayed_cleanup(spec):
 
 def test_local_work_and_replay_guidance(spec):
     outputs = dict(docs.outputs(spec))
+    guide = outputs[docs.BRIDGE / "README.md"].split("## Retry identity and local titles", 1)[1].split("\n## ", 1)[0]
+    assert (
+        "If the service no longer shows a turn that the bridge asked it to stop, this conversation stays closed. "
+        "Start a new conversation."
+    ) in guide
     for path in (
         docs.BRIDGE / "README.md",
         docs.SKILLS / "dot-bridge-compute/SKILL.md",
