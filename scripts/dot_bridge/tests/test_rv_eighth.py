@@ -13,7 +13,7 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_save import machine as machine
 from test_lease_locks import live  # noqa: F401
-from test_rv_seventh import MARK, ORDINARY, SECRETS, lost, marked
+from test_rv_seventh import MARK, ORDINARY, SECRETS, lost
 from test_rv_sixth import everything, files, listing, out, restored
 from test_rv_third import end as end
 from test_rv_third import pushed, repos, venv
@@ -115,13 +115,55 @@ def test_a_comment_of_the_settings(machine, end, tmp_path):
     assert any(path == "Git settings" for path, _, _ in rows)
 
 
-@pytest.mark.xfail(strict=True, reason="known limit Z4: a file is judged by its name only")
 def test_settings_in_a_file_that_the_settings_include(machine, end, tmp_path):
     app = pushed(machine.work / "app")
     (app / ".git/more").write_text(f"[sendemail]\n\tsmtpPass = {PW}\n")
     git(app, "config", "include.path", "more")
     ended, saved, rows = end()
-    assert MARK not in everything(restored(machine, tmp_path))
+    after = restored(machine, tmp_path)
+    assert ended and MARK not in everything(after)
+    (included,) = (after / "patches/workspace/app/.saved").glob("git-config-include-*")
+    assert b"sendemail.smtppass" in included.read_bytes()
+
+
+@pytest.mark.parametrize("credentials", [False, True])
+def test_nested_settings_in_the_work_folder(machine, end, tmp_path, credentials):
+    app = pushed(machine.work / "app")
+    (app / "more").write_text(f"# {PW}\n[user]\n\tname = Ordinary\n[sendemail]\n\tsmtpPass = {PW}\n")
+    (app / ".git/inner").write_text("[include]\n\tpath = ../more\n")
+    git(app, "config", "include.path", "inner")
+    ended, saved, rows = end(*(["--include-credentials"] if credentials else []))
+    after = restored(machine, tmp_path)
+    assert ended and (MARK in everything(after)) == credentials
+    assert b"Ordinary" in everything(after)
+
+
+@pytest.mark.parametrize("through_external", [False, True])
+def test_settings_of_a_dependency_clone_include_a_file_in_the_home(machine, end, tmp_path, through_external):
+    clone = pushed(venv(machine.work / "app") / "lib")
+    (machine.home / "extra-settings").write_text(f"[sendemail]\n\tsmtpPass = {PW}\n")
+    include = "~/extra-settings"
+    if through_external:
+        outside = tmp_path / "outside-settings"
+        outside.write_text(f"[include]\n\tpath = {include}\n")
+        include = str(outside)
+    git(clone, "config", "include.path", include)
+    ended, saved, rows = end()
+    assert ended and MARK not in everything(restored(machine, tmp_path))
+    assert not repos(saved)
+
+
+@pytest.mark.parametrize("pointer", ["", "gitdir: missing\n"])
+def test_an_old_broken_gitfile_does_not_interrupt_a_save(machine, end, pointer):
+    from test_compute_save import begin_lease
+
+    old = Path(machine.places[2]) / "installed"
+    old.mkdir(parents=True)
+    (old / ".git").write_text(pointer)
+    begin_lease(machine)
+    (machine.work / "notes").write_text("work")
+    ended, saved, rows = end()
+    assert "workspace/notes" in files(saved)
 
 
 # --- (3) what a remote is ---------------------------------------------------------------------------------------------
@@ -187,11 +229,7 @@ def test_a_clone_of_a_folder_of_this_machine_can_not_be_made_again(machine, end,
 
 @pytest.mark.parametrize(
     "name",
-    marked(
-        ("notes", "hooks/pre-commit", "info/attributes", "info/exclude", "hooks/pre-push.sample"),
-        ("info/exclude", "hooks/pre-push.sample"),
-        "Z5",
-    ),
+    ("notes", "hooks/pre-commit", "info/attributes", "info/exclude", "hooks/pre-push.sample"),
 )
 def test_a_file_of_the_user_in_a_clean_clone(machine, end, name):
     clone = pushed(venv(machine.work / "app") / "lib")

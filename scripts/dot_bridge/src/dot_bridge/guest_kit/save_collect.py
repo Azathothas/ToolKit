@@ -25,27 +25,33 @@ from .save_rules import (
     BROUGHT_BY,
     extra_root,
     CHANGED,
+    CUT,
     dependency_children,
     GIT_MOVES,
     IGNORE,
     inside,
     inside_remade,
-    kept_setting,
-    LOGIN,
-    NOT_SAVED,
+    screen_settings,
+    read_included_settings,
     job_files,
     JOBS,
     LEFT,
     machine_start,
     made_by_git,
     NAME,
+    NAMELESS,
+    UNREACHED,
+    UNREACHED_COUNT,
+    UNREACHED_BYTES,
+    WITHHELD,
+    nested_includes,
     newer,
     outside,
     remote_refs,
     private_file,
     own_work,
+    omitted_includes,
     parent_directory,
-    safe_setting,
     SAVE,
     secret_path,
     SETUP,
@@ -53,27 +59,13 @@ from .save_rules import (
     stopped,
     store_of,
     TEMPORARY,
+    TOO_LONG,
+    FILE_LIMIT,
     verdict,
 )
 
-FILE_LIMIT = 128 * 1024 * 1024
 TOTAL_LIMIT = 256 * 1024 * 1024
 BLOCK = 512 * 1024
-# Git objects that no name leads to: so many of them, the small ones first, and so many bytes go into a save.
-UNREACHED_COUNT, UNREACHED_BYTES = 20_000, 16 * 1024 * 1024
-UNREACHED = "Git objects that nothing reaches"
-NAMELESS = (
-    "Git objects without a name, for example a file that was staged and dropped. Nobody can tell whether one is a "
-    "credential, so only --include-credentials saves them"
-)
-TOO_LONG = (
-    f"larger than the {FILE_LIMIT // 1024**2} MiB for one file, and no remote has it. Push it, or copy the folder"
-)
-WITHHELD = (
-    "values and comments of Git settings that can hold a login or run a program. Their names are in the save, only "
-    "--include-credentials saves them"
-)
-CUT = "older history, which is on the remote"
 LFS_LINE = re.compile(rb"^version https://git-lfs\.github\.com/spec/v1\r?$", re.M)
 
 
@@ -380,6 +372,8 @@ class Collection:
         self.hardlinks, self.tracked = {}, set()
         self.stores, self.commons, self.private = [], {}, {}
         self.histories, self.screened, self.withheld = {}, set(), 0
+        self.includes = {}
+        self.included = scan["included_settings"] = set()
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
         )
@@ -490,6 +484,8 @@ class Collection:
         return None if action == SAVE else (reason, action == NAME)
 
     def file(self, path, *, replace_tracked=False, repo=True):
+        if path in self.included:
+            return  # Already collected as Git settings.
         size, where = None, self.private.get(path)
         try:
             if repo and (why := self.exclusion(path)):
@@ -789,41 +785,49 @@ class Collection:
             if (private / name).exists():
                 self.omit(private / name, "unfinished Git operation", True)
 
-    def settings(self, repo, source, name, safe=None):
+    def settings(self, repo, source, name, safe=None, *, data=None):
         """The settings of one file. The ones in `safe` are restored, the others are kept to be read."""
-        defaults = {
-            "core.repositoryformatversion",
-            "core.filemode",
-            "core.bare",
-            "core.logallrefupdates",
-            "extensions.objectformat",
-        }
-        if not source.is_file():
+        if data is None and not source.is_file():
             return
-        while os.path.lexists(source.parent / name.rpartition("/")[2]):
+        while data is None and os.path.lexists(source.parent / name.rpartition("/")[2]):
             name += "-settings"  # The user has a file of that name there.
-        others = []
-        for entry in filter(None, self.git(repo, "config", "--file", str(source), "--list", "-z").split(b"\0")):
-            key, _, value = os.fsdecode(entry).partition("\n")
-            if key in defaults:
-                continue
-            name_kept, kept = (key, value) if self.scan["credentials"] else kept_setting(key, value)
-            if (name_kept, kept) != (key, value):
-                self.withheld += 1
-            # An address works without its login: whoever restores it has one.
-            usable = value if kept == value else LOGIN.sub(r"\1", value) if kept else None
-            if safe is not None and usable is not None and safe_setting(key, usable):
-                safe.append([key, usable])
-                if usable == value:
-                    continue
-            others.append(os.fsencode(f"{name_kept}\n{NOT_SAVED if kept is None else kept}"))
-        notes = [line for line in source.read_bytes().splitlines() if line.lstrip()[:1] in (b"#", b";")]
+        entries = self.git(
+            repo, "config", "--no-includes", "--file", str(source) if data is None else "-", "--list", "-z", data=data
+        )
+        contents = source.read_bytes() if data is None else data
+        others, notes, withheld, includes = screen_settings(source, entries, contents, self.scan["credentials"], safe)
+        self.withheld += withheld
+        self.includes.update(dict.fromkeys(includes, repo))
+        if includes and data is None:
+            self.includes.update(dict.fromkeys(nested_includes(self.git, repo, source), repo))
         if notes and self.scan["credentials"]:
             self.extra(repo, name + "-comments", b"\n".join(notes) + b"\n")  # git config --list leaves them out.
         else:
             self.withheld += len(notes)
         if others:  # They can run programs, so the restore does not put them into force.
             self.extra(repo, name, b"\0".join(others) + b"\0")
+
+    def collect_includes(self):
+        """Screen included settings only where the survey would otherwise collect a file."""
+        candidates = {*self.scan["loose"], *self.scan["told"], *self.private}
+        occupied = set(self.private.values())
+        while self.includes:
+            path, repo = self.includes.popitem()
+            if path in self.included:
+                continue
+            if path in candidates and not self.exclusion(path):
+                try:
+                    info, data = read_included_settings(path, FILE_LIMIT)
+                    name = f"git-config-include-{len(self.included) + 1}"
+                    prefix = f"patches/{self.location(repo)}/.saved/"
+                    while any(item == prefix + name or item.startswith(prefix + name + "/") for item in occupied):
+                        name += "-settings"
+                    self.settings(repo, path, name, data=data)
+                    self.scan["observations"][str(path)] = signature(info)
+                    self.omit(path, f"screened as included Git settings ({name})", False)
+                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    self.omit(path, self.problem(exc))
+            self.included.add(path)
 
     def git_folder(self, repo, store, under=""):
         """What the user put or changed in a folder that Git keeps for itself. It goes beside the hooks, to be read.
@@ -1170,16 +1174,21 @@ class Collection:
                     bare=self.git(repo, "rev-parse", "--is-bare-repository").strip() == b"true",
                 )
                 self.metadata(repo, row)
-                if not row["bare"]:
-                    try:
-                        with tempfile.TemporaryDirectory(dir=self.directory) as temporary:
-                            self.changes(repo, Path(temporary), row)
-                    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-                        self.omit(repo, "worktree: " + self.problem(exc), True)
                 waiting.append((repo, row))
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 self.omit(repo, self.problem(exc), True)
         self.git_folders()
+        if not self.scan["credentials"]:
+            self.includes.update(omitted_includes(self.scan, self.git))
+        if self.includes:
+            self.collect_includes()
+        for repo, row in waiting:
+            if not row["bare"]:
+                try:
+                    with tempfile.TemporaryDirectory(dir=self.directory) as temporary:
+                        self.changes(repo, Path(temporary), row)
+                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    self.omit(repo, "worktree: " + self.problem(exc), True)
         if self.withheld:
             row = dict(path="Git settings", reason=WITHHELD, partial=False, files=self.withheld)
             self.scan["skipped"].append(row)

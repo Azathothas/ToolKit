@@ -100,6 +100,22 @@ LOGIN = re.compile(r"((?:\bhttps?://(?=[^/\s@]+@)|\b[a-z][a-z0-9+.-]*://(?=[^/\s
 # What is still one after that: a password with a slash in it.
 REST = re.compile(r"https?://[^\s]*@|://[^\s@]*:[^\s@]*@", re.I)
 SECRET_SETTING = re.compile(r"token|secret|pass|private|extraheader|api-?key|cookie|auth$", re.I)
+FILE_LIMIT = 128 * 1024 * 1024
+TOO_LONG = (
+    f"larger than the {FILE_LIMIT // 1024**2} MiB for one file, and no remote has it. Push it, or copy the folder"
+)
+CUT = "older history, which is on the remote"
+# Git objects that no name leads to: so many of them, the small ones first, and so many bytes go into a save.
+UNREACHED_COUNT, UNREACHED_BYTES = 20_000, 16 * 1024 * 1024
+UNREACHED = "Git objects that nothing reaches"
+NAMELESS = (
+    "Git objects without a name, for example a file that was staged and dropped. Nobody can tell whether one is a "
+    "credential, so only --include-credentials saves them"
+)
+WITHHELD = (
+    "values and comments of Git settings that can hold a login or run a program. Their names are in the save, only "
+    "--include-credentials saves them"
+)
 NOT_SAVED = "(not saved)"
 # Settings that hold no password and run no program. Of every other one only the name is kept.
 HARMLESS = re.compile(
@@ -262,6 +278,104 @@ def safe_setting(key, value):
     if scheme.lower() in ("http", "https"):
         return not login and "?" not in rest  # A token can stand in place of the name.
     return scheme.lower() in ("ssh", "git", "file") and ":" not in login
+
+
+def screen_settings(source, entries, contents, credentials, safe):
+    """Separate settings that may be restored, settings to read, comments, and further includes."""
+    others, includes, withheld = [], [], 0
+    defaults = {
+        "core.repositoryformatversion",
+        "core.filemode",
+        "core.bare",
+        "core.logallrefupdates",
+        "extensions.objectformat",
+    }
+    for entry in filter(None, entries.split(b"\0")):
+        key, _, value = os.fsdecode(entry).partition("\n")
+        if not credentials and (key == "include.path" or key.startswith("includeif.") and key.endswith(".path")):
+            try:
+                target = (source.parent / Path(value).expanduser()).resolve()
+            except (OSError, RuntimeError):
+                pass  # A dangling include, for example an unknown home.
+            else:
+                includes.append(target)
+        if key in defaults:
+            continue
+        name_kept, kept = (key, value) if credentials else kept_setting(key, value)
+        if (name_kept, kept) != (key, value):
+            withheld += 1
+        # An address works without its login: whoever restores it has one.
+        usable = value if kept == value else LOGIN.sub(r"\1", value) if kept else None
+        if safe is not None and usable is not None and safe_setting(key, usable):
+            safe.append([key, usable])
+            if usable == value:
+                continue
+        others.append(os.fsencode(f"{name_kept}\n{NOT_SAVED if kept is None else kept}"))
+    notes = [line for line in contents.splitlines() if line.lstrip()[:1] in (b"#", b";")]
+    return others, notes, withheld, includes
+
+
+def nested_includes(git, repo, source):
+    """Git resolves includes relative to the file which named them, even outside the survey roots."""
+    rows = git(
+        repo,
+        "config",
+        "--file",
+        str(source),
+        "--includes",
+        "--show-origin",
+        "--type=path",
+        "-z",
+        "--get-regexp",
+        r"^(include|includeif\..+)\.path$",
+        optional=True,
+    )
+    parts = iter(rows.rstrip(b"\0").split(b"\0"))
+    for origin, setting in zip(parts, parts):
+        if origin.startswith(b"file:"):
+            parent = Path(os.fsdecode(origin[5:])).parent
+            yield (parent / os.fsdecode(setting.partition(b"\n")[2])).resolve()
+
+
+def omitted_includes(scan, git):
+    """An unchanged dependency clone may include a settings file in a folder that will be saved."""
+    retained = {row["path"] for row in scan["lost"]}
+    for row in scan["repos"]:
+        if row["path"] in retained:
+            continue
+        repo = Path(row["path"])
+        store = repo / ".git"
+        gitfile = store.is_file()
+        if gitfile and not store.stat().st_size:
+            continue  # Package caches use an empty .git as a boundary.
+        for name in ("config", "config.worktree"):
+            if gitfile:
+                try:
+                    location = git(repo, "rev-parse", "--path-format=absolute", "--git-path", name)
+                except ValueError:
+                    break  # A stale gitfile supplies no repository settings.
+                source = Path(os.fsdecode(location[:-1]))
+            else:
+                source = (store if store.is_dir() else repo) / name
+            if source.is_file():
+                with source.open("rb") as stream:
+                    if any(line.lstrip().lower().startswith(b"[include") for line in stream):
+                        yield from ((target, repo) for target in nested_includes(git, repo, source))
+
+
+def read_included_settings(path, limit):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        raise ValueError("included Git settings exceed the file limit or are not a regular file")
+    with parent_directory(path) as parent:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            if signature(info) != signature(os.fstat(fd)):
+                raise ValueError(CHANGED)
+            data = stream.read(info.st_size)
+            if len(data) != info.st_size or signature(info) != signature(os.fstat(fd)):
+                raise ValueError(CHANGED)
+    return info, data
 
 
 def signature(info):
@@ -604,7 +718,9 @@ def made_by_git(scan, path, base=None):
         if not os.path.lexists(path):
             return bool(GIT_MOVES.fullmatch(name))  # It was there a moment ago.
         if path.is_symlink() or not path.is_file():
-            return parts[0] == "hooks" and len(parts) == 2 and path.is_symlink()  # Kept with the other hooks.
+            return (
+                parts[0] == "hooks" and len(parts) == 2 and path.is_symlink() and not name.endswith(".sample")
+            )  # Kept with the other hooks.
         if name in scan["fresh"]:
             expected = scan["fresh"][name]
             with path.open("rb") as stream:
@@ -635,12 +751,14 @@ def made_by_git(scan, path, base=None):
         return False
 
 
-# The names that git, libgit2 (Cargo) and JGit give to the files of a new repository. Their texts differ by version.
-TEMPLATE = re.compile(
-    r"description|info/exclude|hooks/(README|applypatch-msg|commit-msg|fsmonitor-watchman|post-update|pre-applypatch"
-    r"|pre-commit|pre-merge-commit|pre-push|pre-rebase|pre-receive|prepare-commit-msg|push-to-checkout"
-    r"|sendemail-validate|update)\.sample"
-)
+# Cargo also creates clones with libgit2, whose stock files differ from git init.
+LIBGIT2_TEMPLATES = {
+    "info/exclude": (
+        b"# File patterns to ignore; see `git help ignore` for more information.\n"
+        b"# Lines that start with '#' are comments.\n"
+    ),
+    "hooks/README.sample": b"#!/bin/sh\n#\n# Place appropriately\n",
+}
 
 
 def private_file(scan, store):
@@ -650,8 +768,12 @@ def private_file(scan, store):
         if place.parent.name == "objects" and re.fullmatch("[0-9a-f]{2}", place.name):
             continue
         for name in [*files, *(name for name in names if (place / name).is_symlink())]:
-            if TEMPLATE.fullmatch((place / name).relative_to(store).as_posix()):
-                continue
+            path = place / name
+            if expected := LIBGIT2_TEMPLATES.get(path.relative_to(store).as_posix()):
+                if not path.is_symlink() and path.is_file():
+                    with path.open("rb") as stream:
+                        if stream.read(len(expected) + 1) == expected:
+                            continue
             hook = place == store / "hooks" and not name.endswith(".sample")
             if hook or not made_by_git(scan, place / name, store):
                 return True
@@ -772,6 +894,8 @@ def extra_root(scan, path):
 
 def secret_path(scan, path):
     """If a part of a path has the name of a credential, below the folder that the save begins with."""
+    if path in scan.get("included_settings", ()):
+        return True
     if inside(path, scan["closed"]):
         return True  # The link that led here has the name of a credential.
     root = inside(path, (scan["home"] / JOBS, *scan["roots"], *scan["temporary"]))
