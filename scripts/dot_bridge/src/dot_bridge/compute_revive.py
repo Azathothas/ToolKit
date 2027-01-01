@@ -102,10 +102,28 @@ def wait_for_renewal(manager, worker, row):
         time.sleep(0.25)
 
 
-def after_sending(manager, worker):
+def before_sending(manager, worker, row):
+    """Store the identities of the machine beside the record. A program of 0.2.4 that still runs can end the lease now,
+    and its receipt does not name the machine that this renewal brings back. Nor does a sender that is killed."""
+    with suppress(BridgeError, OSError, ValueError):
+        if known := identities(row):
+            now = time.time()
+            _write(
+                manager.home,
+                worker,
+                {"machine": known, "sent": now, "since": now, "due": now + SENT_S, "left": LOOKS},
+            )
+
+
+def after_sending(manager, worker, answered):
     """The lease ended here while this renewal was on its way, for example in a PC that slept: look at it again."""
     with suppress(BridgeError, OSError, ValueError):
-        if manager.record(worker) is None and machine(manager.home, worker):
+        row = manager.record(worker)
+        if row is not None:
+            if answered and not row.get("release_pending"):
+                (folder(manager.home) / worker).unlink(missing_ok=True)  # The record names the machine.
+            return
+        if machine(manager.home, worker):
             arm(manager.home, worker)
             from .compute_maintenance import ensure_for_leases
 
@@ -143,8 +161,11 @@ def receipt(home, worker, *, strict=False):
 
 def machine(home, worker, *, strict=False):
     """The identities in the receipt, or None: releases before 0.2.5 stored none."""
-    found = receipt(home, worker, strict=strict).get("machine")
-    return found if isinstance(found, dict) and all(identity(found.get(key)) for key in IDENTITY) else None
+    for source in (receipt, entry):
+        found = (source(home, worker, strict=strict) or {}).get("machine")
+        if isinstance(found, dict) and all(identity(found.get(key)) for key in IDENTITY):
+            return found
+    return None
 
 
 def entry(home, worker, *, strict=False):
@@ -255,6 +276,8 @@ def look(manager, worker):
         row = manager.record(worker)
         if known and row and row.get("release_pending"):
             return None  # The release armed these checks before removing the active row.
+        if row is not None and 0 <= now - (found.get("sent") or 0) < SENT_S:
+            return None  # A renewal is on its way, and another program can still remove the record.
         if known is None or row is not None:
             (folder(home) / worker).unlink(missing_ok=True)
             return None

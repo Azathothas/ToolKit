@@ -449,3 +449,36 @@ def test_transient_read_error_does_not_consume_the_remaining_looks(service, monk
         assert s.visit(5)
     s.arrive()
     assert s.visit(61) and s.phase == "deleted"
+
+
+@pytest.mark.parametrize("sender", ["goes on", "is killed"])
+def test_a_024_program_that_ends_the_lease_cannot_hide_the_machine(service, monkeypatch, sender):
+    """It does not wait for a renewal of this version, and its receipt names no machine. The renewal arrives last."""
+    from dot_bridge import compute_revive
+
+    s = service
+
+    def end_by_024():
+        s.phase = "deleted"
+        s.log.append("ended by 0.2.4")
+        released = s.m.home / ".dot_bridge/env/released"
+        released.mkdir(exist_ok=True)
+        (released / HANDLE).write_text(json.dumps({"worker": HANDLE, "owner": None, "status": "released"}))
+        s.m._store(HANDLE, None)
+
+    s.on_resume = end_by_024
+    if sender == "is killed":
+        monkeypatch.setattr(compute_revive, "after_sending", lambda *args: None)
+    compute_lifecycle.compute_extend(s.m, HANDLE)
+    s.on_resume = lambda: None
+    assert s.phase == "running" and s.m.record(HANDLE) is None
+    s.visit(5 if sender == "goes on" else compute_revive.SENT_S + 1)
+    assert s.phase == "deleted" and s.log == ["ended by 0.2.4", "resume", "discard"]
+
+
+def test_a_renewal_leaves_no_look_behind(service):
+    from dot_bridge import compute_revive
+
+    s = service
+    out, code = compute_lifecycle.compute_extend(s.m, HANDLE)
+    assert code == 0 and not compute_revive.entries(s.m.home), out

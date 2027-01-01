@@ -814,10 +814,13 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
                     "The lease is retiring or has been replaced. Check its current status.", code="lease_changed"
                 )
             with authority_check(manager, worker, row):
+                answered = False
+                compute_revive.before_sending(manager, worker, row)
                 try:
                     ask_to_renew(manager, row, grant)
+                    answered = True
                 finally:
-                    compute_revive.after_sending(manager, worker)
+                    compute_revive.after_sending(manager, worker, answered)
                 observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
