@@ -851,3 +851,25 @@ def test_editor_save_between_rename_attempts(tmp_path, monkeypatch):
     with pytest.raises(ValidationError, match="changed while staging"):
         documentation.refresh(tmp_path, force=True)
     assert path.read_text() == "latest edit"
+
+
+def test_uninstall_preserves_save_after_last_snapshot(tmp_path, monkeypatch):
+    documentation.refresh(tmp_path)
+    path = tmp_path / "skills/dot-bridge/SKILL.md"
+    read = Path.read_bytes
+    snapshots = 0
+
+    def editor_save(source):
+        nonlocal snapshots
+        data = read(source)
+        if source == path:
+            snapshots += 1
+            if snapshots == 2:  # The plan has been checked and uninstall will now take ownership.
+                source.write_bytes(b"latest edit")
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", editor_save)
+    with pytest.raises(ValidationError, match="changed"):
+        documentation.refresh(tmp_path, remove=True)
+    backups = path.parent.glob(path.name + ".dot_bridge-backup-*")
+    assert any(p.read_bytes() == b"latest edit" for p in (path, *backups) if p.exists())

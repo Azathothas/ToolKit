@@ -362,14 +362,26 @@ def reconcile(
                 backup = state / ("skill-link-" + secrets.token_hex(6))
                 path.parent.rename(backup)
                 row["backup_path"] = str(backup)
+            elif action == "uninstall" and not payload:
+                # Keep the actual directory entry, including an editor's last save or open descriptor.
+                with tempfile.NamedTemporaryFile(
+                    dir=path.parent, prefix=path.name + ".dot_bridge-backup-", delete=False
+                ) as tmp:
+                    backup = Path(tmp.name)
+                try:
+                    path.replace(backup)
+                except OSError:
+                    backup.unlink(missing_ok=True)
+                    raise
+                row["backup_path"] = str(backup)
+                if linked(backup) or snapshot(backup) != before:
+                    raise ValueError(f"{key} changed during uninstall. Recover the saved file from {backup}")
+                continue
             elif before is not None:
                 backup = path.with_name(path.name + ".dot_bridge-backup-" + secrets.token_hex(6))
                 atomic(backup, before)
                 row["backup_path"] = str(backup)
-            if action in ("uninstall", "detach-link") and not payload:
-                if action != "detach-link":
-                    path.unlink()
-            else:
+            if action != "detach-link" or payload:
                 atomic(path, payload, previous=None if action == "detach-link" else before)
         for key, (row, path, _, payload) in plans.items():
             if not row["problem"] and (snapshot(path) or b"") != payload:
