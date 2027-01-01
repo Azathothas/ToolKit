@@ -479,7 +479,60 @@ if asked.get("inputs") and older() and (sys.argv[3]=="restart" or not runs()):
 import runpy
 sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
 runpy.run_path(str(root/"guest_up.py"))["main"](receipt=True)
+# A running guest keeps its inputs, so they name its kernel. The kit of an earlier version cannot tell it.
+try:
+    engine=(root.parent/"vm/engine").read_text().strip()
+    rows=[l.split() for l in (root.parent/"in/kit.pin").read_text().splitlines()]
+    print(json.dumps({"kernel":next(r[1] for r in rows if r[:1]==["file=linux"]) if engine=="inproc" else engine}))
+except (OSError,StopIteration,IndexError): pass
 """
+# These show old private memory in place of a mapped file when a program comes near the limit of memory areas.
+OLD_KERNELS = frozenset(
+    {
+        "e50f96ed036180240d4f1870450d1ba0e632e7737bce00b6585d30c64e2a984b",  # PinnedSha256, 0.2.0 to 0.2.4
+        "d1ba50ca419b7cc5df1e589d55e9bb9fe560c038506014b098ae2b9798074b2f",  # PinnedSha256
+        "6c794d3ab40b9e35079ce4df64954e1d0b1ee5f1de71af0ebeb2eb64cd127424",  # PinnedSha256
+    }
+)
+
+
+def runs_old_kernel(row):
+    """Whether the guest of this lease runs a kernel of OLD_KERNELS, from the records of this PC."""
+    member = row.get("compute")
+    if (
+        row.get("state") != "running"
+        or not isinstance(member, dict)
+        or "guest_options" not in member
+        or not member.get("uml_identity")
+        or member.get("guest_stopped")
+        or member.get("replaced")
+    ):
+        return False
+    if (kernel := member.get("guest_kernel")) is not None:
+        return kernel in OLD_KERNELS
+    # Versions before this one did not note the kernel, and the usual engine had one of these.
+    return member.get("guest_engine") in (None, "inproc")
+
+
+def old_kernel_text(names):
+    """One calm line for `compute top`, `doctor` and the end of an update."""
+    count = f"{len(names)} guests run" if len(names) > 1 else "1 guest runs"
+    which = names[0] if len(names) == 1 else "NAME"
+    more = "" if len(names) == 1 else f" NAME: {', '.join(names[:8])}{' and more' if len(names) > 8 else ''}."
+    return (
+        f"{count} a kernel that can show old memory in a mapped file. dot_bridge compute guest restart {which} ends "
+        f"{'its' if len(names) == 1 else 'the'} programs in the guest and starts the new one.{more}"
+    )
+
+
+def old_kernels(home):
+    """That line for the leases of one profile, or None."""
+    from .compute_session import alias_of
+    from .env_access import Environments
+
+    rows = Environments(home, None, None).records(errors={})
+    names = [alias_of(row["compute"]) or handle for handle, row in rows.items() if runs_old_kernel(row)]
+    return old_kernel_text(sorted(names)) if names else None
 
 
 def start_current(manager, worker, row, action, *options, **environment):
@@ -513,7 +566,8 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
     extra = {"environment": environment} if environment else {}
     try:
         answer = execute(manager, row, argv, 2100 if action in {"up", "restart", "router"} else 180, **extra)
-        data = json.loads(answer)
+        text, _, kernel = answer.partition("\n")
+        data = json.loads(text)
     except BridgeError as exc:
         if exc.details.get("reason") == "guest_kit_older":
             return start_current(manager, worker, row, action, *options, **environment)
@@ -524,6 +578,9 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
         raise
     require(isinstance(data, dict), "Invalid guest kit response.", "unreadable_answer")
     local(manager, worker, row)
+    if kernel and "host_key" in data and (kernel := json.loads(kernel)["kernel"]) != row["compute"].get("guest_kernel"):
+        row["compute"]["guest_kernel"] = kernel
+        manager._store(worker, row)
     if data.get("error") == "guest_capacity_changed":
         raise BridgeError(
             "Recorded guest CPU, memory or task affinity changed. Check capacity before restarting.",

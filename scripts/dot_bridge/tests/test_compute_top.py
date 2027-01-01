@@ -72,6 +72,7 @@ KEYS = [
     "given_out",
     "shares",
     "group",
+    "kernel_old",
     "warnings",
 ]
 

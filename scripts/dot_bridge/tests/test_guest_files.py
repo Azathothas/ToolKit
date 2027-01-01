@@ -249,6 +249,46 @@ def test_a_running_guest_keeps_its_files_until_its_restart(machine):
     assert f.actions()[3:] == [("restart", sha(KERNEL))]  # With current files it is one call, as before.
 
 
+def old_release_runs(f):
+    """A guest that 0.2.4 started and that runs: the files of its start, and a record without its kernel."""
+    f.prepare()
+    for name, data in f.old.items():
+        (f.root / "in" / name).write_bytes(data)
+    f.row["compute"].update(alias="dev", uml_identity={"name": "g", "machine_id": "1" * 32, "host_key": "k"})
+    f.m._store(HANDLE, f.row)
+
+
+@linux
+def test_the_user_learns_that_a_guest_still_runs_the_old_kernel(machine, monkeypatch):
+    from dot_bridge import compute_top
+
+    f = machine
+    old_release_runs(f)
+    line = updater.old_kernels_line(f.m.home)
+    assert line.startswith("1 guest runs a kernel that can show old memory in a mapped file. ")
+    assert "compute guest restart dev ends its programs" in line
+    monkeypatch.setattr(compute_top, "homes", lambda home: {home: "current"})
+    with guest_runs(f):
+        for action in ("ident", "up"):  # A look of the timer, and `compute guest up` of a guest that runs.
+            guest.control(f.m, HANDLE, f.row, action)
+        assert f.m.record(HANDLE)["compute"]["guest_kernel"] == OLD_KERNEL
+        assert updater.old_kernels_line(f.m.home) == line
+        answer = compute_top.look(f.m.home)
+        assert answer["machines"][0]["kernel_old"] and compute_top.table(answer).splitlines()[-1] == line
+    guest.control(f.m, HANDLE, f.row, "restart")
+    assert f.m.record(HANDLE)["compute"]["guest_kernel"] == sha(KERNEL)
+    assert updater.old_kernels_line(f.m.home) is None
+    assert "old memory" not in compute_top.table(compute_top.look(f.m.home))
+
+
+def test_several_guests_share_one_line():
+    text = guest.old_kernel_text(["a", "b"])
+    assert text.startswith("2 guests run a kernel") and text.endswith("NAME: a, b.") and "\n" not in text
+    for member in ({"guest_engine": "smp"}, {"guest_kernel": "f" * 64}, {"guest_stopped": True}):
+        row = {"state": "running", "compute": {"guest_options": {}, "uml_identity": {"name": "g"}, **member}}
+        assert not guest.runs_old_kernel(row)
+
+
 @linux
 def test_the_timer_starts_a_guest_that_is_down_with_the_current_files(machine):
     """A restart of the container ends the guest. The timer only says `up`."""

@@ -1058,6 +1058,15 @@ def older_images_line(home, launcher):
     return older_images_text(found, command_line(argv))
 
 
+def old_kernels_line(home):
+    from .compute_guest import old_kernels
+
+    try:
+        return old_kernels(home)
+    except (BridgeError, OSError, ValueError, LookupError, TypeError):
+        return None
+
+
 def leftovers(tools, launcher):
     """Print what an installer leaves to the user. It stops nothing and changes nothing.
 
@@ -1106,8 +1115,9 @@ def leftovers(tools, launcher):
         for pid, origin in clients_.items():
             print(f"dot_bridge process {pid}{origin} still runs the previous version. Close and reopen that program.")
         for home in homes:
-            if text := older_images_line(home, launcher):
-                print(text)
+            for text in (old_kernels_line(home), older_images_line(home, launcher)):
+                if text:
+                    print(text)
         rows = repair(list(map(str, homes)), str(launcher), apply=False, force=False, unattended=False)
         if any(doc["status"] == "stale" for row in rows.values() for doc in (row.get("documents") or {}).values()):
             print("Other profiles or Claude Code still have older skills. Run this once:")

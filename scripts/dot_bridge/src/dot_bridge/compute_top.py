@@ -94,6 +94,8 @@ def workers_on(home):
 
 def machine(home, profile, handle, row, now, workers=None):
     """One machine for the answer. Every key is always there, and null is a value that nobody knows."""
+    from .compute_guest import runs_old_kernel
+
     lease = projection(home, handle, row)
     seen = lease["machine"] or {}
     name = lease["name"] or handle
@@ -158,6 +160,7 @@ def machine(home, profile, handle, row, now, workers=None):
         "given_out": not row["compute"].get("fleet"),
         "shares": lease["shares"] or [],
         "group": lease["group"],
+        "kernel_old": runs_old_kernel(row),
         "warnings": found,
     }
 
@@ -263,6 +266,10 @@ def table(answer):
         if isinstance(who := row.get("assigned_to"), str) and who.isprintable() and len(who) <= 80:
             told.append(f"Assigned to {who}.")
         lines += [f"{row['name'] or row['handle']}: {text}" for text in told]
+    if names := [row["name"] or row["handle"] for row in machines if row.get("kernel_old")]:
+        from .compute_guest import old_kernel_text
+
+        lines.append(old_kernel_text(sorted(names)))
     return "\n".join([*lines, *(f"Could not read {what}: {code}" for what, code in answer["errors"].items())])
 
 

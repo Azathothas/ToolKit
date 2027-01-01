@@ -3531,6 +3531,7 @@ key. The bake copies bubblewrap or extracts it from the distribution's verified 
 namespaces.
 
 A guest keeps the files that started it. `compute guest restart LEASE` and a start by the lease timer take the current ones.
+A reboot inside the guest keeps its kernel. `compute top`, `doctor` and the end of an update name guests with a kernel that can show old memory in a mapped file.
 
 On the PC, use `dot_bridge compute guest ident LEASE` to inspect or manage an existing UML lease. After a
 restart, `compute up --resume LEASE` certifies its new listener and the same guest identity. Both `compute up` and

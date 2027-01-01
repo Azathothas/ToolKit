@@ -3273,6 +3273,10 @@ def _doctor_report(args, pctx, cli_info, binary):
                     advisories.append(f"Lease timer task last result: {result}. Run {hint(pctx.codex_home, 'check')}")
     advisories.extend(timer.get("uptime_warnings", []))
     advisories.extend(timer.get("unfit", []))
+    from .updater import old_kernels_line
+
+    if text := old_kernels_line(pctx.codex_home):
+        advisories.append(text)
     if timer["leases"] and not timer["running"]:
         issues.append(
             f"The lease timer does not run, so nothing renews {timer['leases']} lease(s) or copies their outputs. "
