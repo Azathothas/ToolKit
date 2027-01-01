@@ -16,6 +16,7 @@ import math
 import os
 import re
 import sys
+import threading
 import tomllib
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
 from contextvars import ContextVar
@@ -3615,10 +3616,19 @@ def supervised_serve():
 
 
 def tell_listening(host, port, **more):
-    """One line on stdout for the program that started this server, above all when --port 0 chose the port."""
+    """One line on stdout for the program that started this server, above all when --port 0 chose the port.
+
+    The server goes on whatever becomes of the line: after the first one nobody may read any more, and a graceful
+    restart says it again. So it is written past Python, which would try once more at its end, and beside the server,
+    which a full pipe would hold."""
     url = f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
-    sys.stdout.write(json.dumps({"status": "listening", "url": url, "host": host, "port": port, **more}) + "\n")
-    sys.stdout.flush()
+    line = json.dumps({"status": "listening", "url": url, "host": host, "port": port, **more}) + "\n"
+
+    def tell():
+        with suppress(OSError, ValueError, AttributeError):  # Closed, without a reader, or no stream at all.
+            os.write(sys.stdout.fileno(), line.encode())
+
+    threading.Thread(target=tell, daemon=True, name="tell-listening").start()
 
 
 def _no_folder(path) -> str | None:

@@ -6,8 +6,14 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
+import urllib.request
+from contextlib import contextmanager, suppress
+from types import SimpleNamespace
 
 import pytest
+from ports import free_port
 
 from dot_bridge import cli
 
@@ -244,7 +250,6 @@ def test_a_code_never_takes_the_place_of_another_field():
 def test_a_copy_that_lost_its_line_says_so_in_json(monkeypatch):
     """It ended with 75 and an empty stdout."""
     from contextlib import nullcontext
-    from types import SimpleNamespace
 
     from dot_bridge import compute_copy
 
@@ -311,39 +316,120 @@ def test_a_wrong_folder_for_files_stops_no_server(tmp_path):
     assert last == "MCP server closed: standard input reached EOF."
 
 
-@pytest.mark.parametrize("more", [[], ["--force-plane", "echo"]])
-def test_a_server_tells_its_port_as_json(tmp_path, more):
-    """With --port 0 a program had to read a sentence on stderr, and the two servers had different ones."""
-    import signal
-    import threading
-    import urllib.request
-
+@contextmanager
+def serving(tmp_path, *more, stdout=subprocess.PIPE):
+    """A real server without a sign-in on a port that it chooses, and its first line on stdout if that is a pipe."""
     (tmp_path / "token").write_text("made-up-for-this-test")
-    (tmp_path / "home/codex").mkdir(parents=True)
+    (tmp_path / "home/codex").mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DOT_BRIDGE_", "CG_PROFILE", "CODEX_"))}
     env.update(HOME=str(tmp_path / "home"), USERPROFILE=str(tmp_path / "home"), CODEX_HOME=str(tmp_path / "home/codex"))
-    words = ["serve", "--json", "--port", "0", "--token-file", str(tmp_path / "token"), *more]
+    words = ["serve", "--json", "--token-file", str(tmp_path / "token"), *more]
     server = subprocess.Popen(
-        [sys.executable, "-m", "dot_bridge", *words], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env
+        [sys.executable, "-m", "dot_bridge", *words], stdout=stdout, stderr=subprocess.DEVNULL, env=env
     )
     limit = threading.Timer(90, server.kill)  # A server without the line would leave this waiting for ever.
     limit.start()
     try:
-        said = json.loads(server.stdout.readline())
-        assert said["status"] == "listening" and said["url"].endswith(f":{said['port']}") and said["port"] > 0
-        ask = urllib.request.Request(
-            said["url"] + "/healthz", headers={"Authorization": "Bearer made-up-for-this-test"}
-        )
-        with urllib.request.urlopen(ask, timeout=20) as answer:
-            assert answer.status == 200
+        yield server, json.loads(server.stdout.readline()) if server.stdout else None
     finally:
         limit.cancel()
-        server.terminate() if os.name == "nt" else server.send_signal(signal.SIGINT)
+        server.terminate()
         try:
             server.wait(30)
         finally:
             server.kill()
-            server.stdout.close()
+            if server.stdout:
+                server.stdout.close()
+
+
+def healthy(url, within=60):
+    """The server answers, at the latest after `within` seconds."""
+    ask = urllib.request.Request(url + "/healthz", headers={"Authorization": "Bearer made-up-for-this-test"})
+    end = time.monotonic() + within
+    while True:
+        try:
+            with urllib.request.urlopen(ask, timeout=20) as answer:
+                return answer.status == 200
+        except OSError:
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.1)
+
+
+@pytest.mark.parametrize("more", [[], ["--force-plane", "echo"]])
+def test_a_server_tells_its_port_as_json(tmp_path, more):
+    """With --port 0 a program had to read a sentence on stderr, and the two servers had different ones."""
+    with serving(tmp_path, "--port", "0", *more) as (_, said):
+        assert said["status"] == "listening" and said["url"].endswith(f":{said['port']}") and said["port"] > 0
+        assert healthy(said["url"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptors")
+@pytest.mark.parametrize("more", [[], ["--force-plane", "echo"]])
+@pytest.mark.parametrize("stdout", ["nobody reads", "full", "held"])
+def test_a_server_lives_without_a_reader_of_its_line(tmp_path, stdout, more):
+    """The line is a service for the program that started it, and no reason to end or to stand still."""
+    if stdout == "full":
+        place = held = os.open("/dev/full", os.O_WRONLY)
+    else:
+        held, place = os.pipe()
+        if stdout == "nobody reads":
+            os.close(held)
+            held = place
+        else:  # A pipe that takes no byte more, and a reader that takes none out.
+            os.set_blocking(place, False)
+            with suppress(BlockingIOError):
+                while True:
+                    os.write(place, b"x" * 4096)
+            os.set_blocking(place, True)
+    port = free_port()
+    try:
+        with serving(tmp_path, "--port", str(port), *more, stdout=place) as (server, _):
+            assert healthy(f"http://127.0.0.1:{port}") and server.poll() is None
+    finally:
+        for number in {place, held}:
+            os.close(number)
+
+
+def test_a_graceful_restart_needs_no_reader_of_the_line(tmp_path):
+    """The program read the port and closed the pipe. Each later process of the server says the line again."""
+    from dot_bridge.gateway_restart import request_restart
+
+    with serving(tmp_path, "--port", "0") as (server, said):
+        server.stdout.close()
+        assert healthy(said["url"])
+        marker = tmp_path / f"home/codex/.dot_bridge/restart-{said['port']}.json"
+        end = time.monotonic() + 60
+        while not marker.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert request_restart(tmp_path / "home/codex", said["port"])["restarted"]
+        assert healthy(said["url"]) and server.poll() is None
+
+
+def test_the_address_of_a_server_is_a_url(monkeypatch):
+    reader, writer = os.pipe()
+    monkeypatch.setattr(sys, "stdout", os.fdopen(writer, "w"))
+    try:
+        for host, url in (("::1", "http://[::1]:7"), ("127.0.0.1", "http://127.0.0.1:7")):
+            cli.tell_listening(host, 7)
+            assert json.loads(os.read(reader, 4096))["url"] == url
+    finally:
+        sys.stdout.close()
+        os.close(reader)
+
+
+@pytest.mark.parametrize("option, code", [("--allowed-file-root", None), ("--mcp-result-root", "result_file_refused")])
+def test_a_gateway_with_a_wrong_folder(tmp_path, option, code):
+    (tmp_path / "file").write_text("x")
+    if code:
+        (tmp_path / "token").write_text("made-up-for-this-test")
+        words = ["--port", "0", "--token-file", str(tmp_path / "token"), option, str(tmp_path / "file")]
+        done = launch(tmp_path, "serve", *words, "--json")
+        answer = json.loads(done.stdout)
+        assert done.returncode == 1 and answer["code"] == code and option in answer["error"]
+    else:
+        with serving(tmp_path, "--port", "0", option, str(tmp_path / "file")) as (_, said):
+            assert healthy(said["url"])
 
 
 # --- answers that left out the one thing that mattered ---
