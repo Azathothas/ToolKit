@@ -239,6 +239,9 @@ test_codex_reserve.py	840	test_woken_stream_keeps_waiting_when_pool_slots_are_ta
 test_codex_reserve.py	845	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	_queue_s	0.0
 test_codex_reserve.py	1161	test_mixed_credit_pool_keeps_member_capacity	router._queue_s	0.0
 test_command_contract.py	328	test_interrupted_setup_keeps_the_ready_report	shell sleep	300.0
+test_compute_clone_inventory.py	284	test_recheck_selected_writers	guest.time.sleep	replacement
+test_compute_clone_inventory.py	344	test_writer_inspection_failure_blocks_clone	guest.time.sleep	0.0
+test_compute_clone_inventory.py	412	test_writer_reached_through_unselected_hardlink	guest.time.sleep	0.0
 test_compute_clone_proof.py	92	test_copy_a_prepared_pair_refreshes_source_and_checks_both_disks.send	routes.transfer(sample_seconds)	0.01
 test_compute_clone_routes.py	40	test_transfer_resumes_after_a_lost_ack_and_checks_bytes	routes.transfer(sample_seconds)	0.02
 test_compute_clone_routes.py	46	test_transfer_resumes_after_a_lost_ack_and_checks_bytes	routes.transfer(sample_seconds)	0.02
@@ -247,6 +250,9 @@ test_compute_clone_routes.py	94	test_slow_receipts_move_remaining_bytes_to_anoth
 test_compute_clone_routes.py	143	test_sixteen_streams_keep_working_past_a_slow_range.Sink.put	advanced.wait	2.0
 test_compute_clone_routes.py	167	test_repeated_breaks_resume_only_missing_bytes	routes.time.sleep	replacement
 test_compute_clone_routes.py	216	test_reconnect_repairs_an_earlier_gap_without_resending_other_ranges	routes.time.sleep	0.0
+test_compute_clone_routes.py	292	test_probe_cut_and_safe_diagnosis	routes.time.sleep	0.0
+test_compute_clone_routes.py	307	test_probe_falls_back_to_individual_relay_when_pool_fails	routes.time.sleep	0.0
+test_compute_clone_routes.py	308	test_probe_falls_back_to_individual_relay_when_pool_fails	routes.transfer(sample_seconds)	0.001
 test_compute_copy.py	28	relay	delay	0.0
 test_compute_copy.py	102	test_an_untouched_file_looks_the_same_by_path_and_when_open	time.sleep	0.05
 test_compute_copy.py	141	test_interrupted_or_changed	relay(delay)	0.015
@@ -279,6 +285,9 @@ test_compute_download.py	360	test_explicit_busy_looks_preserve_rates_without_dec
 test_compute_download.py	387	test_startup_measurements_show_rates_without_counting_as_slow_controls.execute	seconds	1.0
 test_compute_download.py	393	test_startup_measurements_show_rates_without_counting_as_slow_controls.execute	dict(seconds)	1.0
 test_compute_download.py	393	test_startup_measurements_show_rates_without_counting_as_slow_controls.execute	dict(seconds)	0.2
+test_compute_early.py	8	<module>	embedded time.sleep	0.08
+test_compute_early.py	8	<module>	embedded time.sleep	0.01
+test_compute_early.py	8	<module>	embedded time.sleep	0.08
 test_compute_evidence.py	43	single_attempts	PORTAL_RETRY_SECONDS	0.0
 test_compute_extend.py	221	test_quiet_lease_skips_visit_and_renews_beyond_original_lifetime.confirm	wait_s	0.05
 test_compute_fleet.py	54	Cloud.step	time.sleep	1.0
@@ -306,7 +315,6 @@ test_compute_fleet_look.py	596	test_speed_comparison_preserves_measured_precisio
 test_compute_group.py	224	test_a_look_starts_what_ended_and_learns_a_new_pair	time.time() + offset	1.0
 test_compute_group.py	515	test_a_cut_session_is_an_error_and_is_not_repeated	group_door.time.sleep	replacement
 test_compute_group.py	775	test_group_retry_budget_includes_backoff	group_door.time.sleep	replacement
-test_compute_guest_reboot.py	457	test_manual_restart_and_first_login_join_the_same_recovery	admission.time.sleep	replacement
 test_compute_guest_reboot.py	512	test_two_logins_can_wait_for_one_admission	admission.time.sleep	replacement
 test_compute_guest_review.py	416	test_guest_failure_keeps_cause_and_scrubs_credentials	compute_guest.execute(timeout)	1.0
 test_compute_guide.py	21	test_upload_guide_explains_what_happens_after_waiting	upload_slots.upload_slot(wait_s)	0.0
@@ -417,6 +425,8 @@ test_compute_platform.py	1172	test_two_ways_that_hang_get_the_tailnet_beside_the
 test_compute_platform.py	1172	test_two_ways_that_hang_get_the_tailnet_beside_them	race.took	4.0
 test_compute_platform.py	1289	test_a_short_fault_of_the_portal_is_repeated_before_the_platform_admits	admission.time.sleep	replacement
 test_compute_platform.py	1289	test_a_short_fault_of_the_portal_is_repeated_before_the_platform_admits	time.sleep	s
+test_compute_platform.py	1363	test_usable_is_published_from_the_first_proven_route	BESIDE_S	0.05
+test_compute_platform.py	1372	test_usable_is_published_from_the_first_proven_route.certify	released.wait	2.0
 test_compute_platform_linux.py	72	listening	time.sleep	0.05
 test_compute_platform_linux.py	145	ours	time.sleep	0.2
 test_compute_platform_linux.py	321	test_many_logins_at_the_same_moment_all_get_through	STANDIN_DELAY	2.0
@@ -467,6 +477,13 @@ test_compute_socket.py	159	test_what_crosses_an_upload_on_its_way_does_not_short
 test_compute_socket.py	174	test_what_crosses_an_upload_on_its_way_does_not_shorten_its_patience.Late.read	time.sleep	1.5
 test_compute_socket.py	201	test_a_machine_that_stands_still_keeps_its_session.session	time.sleep	0.3
 test_compute_socket.py	210	test_a_machine_that_stands_still_keeps_its_session.session	peer.stop.wait	0.05
+test_compute_spec_guest.py	70	test_interrupted_step_retains_lock	shell sleep	1.0
+test_compute_spec_guest.py	75	test_interrupted_step_retains_lock	time.sleep	0.01
+test_compute_spec_guest.py	82	test_interrupted_step_retains_lock	time.sleep	1.1
+test_compute_spec_guest.py	138	test_background_service_releases_lock	shell sleep	30.0
+test_compute_spec_guest.py	186	test_default_command_deadline	COMMAND_TIMEOUT	0.05
+test_compute_spec_guest.py	288	test_service_can_write_after_runner_closes_output	embedded time.sleep	2.0
+test_compute_spec_guest.py	302	test_service_can_write_after_runner_closes_output	time.sleep	0.05
 test_compute_switch.py	53	test_a_tunnel_is_ended_too	LOOK_S	0.1
 test_compute_tls.py	65	server	listener.settimeout	0.1
 test_compute_tls.py	106	connect_proxy	listener.settimeout	0.1
@@ -476,8 +493,8 @@ test_compute_top.py	310	test_watch_shows_it_again_until_ctrl_c	compute_top.time.
 test_compute_top.py	444	test_the_growth_of_the_disk_is_never_that_of_a_moment	dict(answer_s)	1.0
 test_compute_top.py	530	test_fleet_capture_deadline_includes_ssh_helpers	embedded time.sleep	60.0
 test_compute_top.py	536	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
-test_compute_top.py	537	test_fleet_capture_deadline_includes_ssh_helpers	time.monotonic() - started	2.5
 test_compute_top.py	543	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
+test_compute_top.py	537	test_fleet_capture_deadline_includes_ssh_helpers	time.monotonic() - started	2.5
 test_compute_top.py	656	test_machine_warning_command_selects_the_affected_lease	dict(observed_seconds_ago)	0.0
 test_concurrency_lifecycle.py	58	test_interrupt_reserves_idle_assignment	started.wait	2.0
 test_concurrency_lifecycle.py	62	test_interrupt_reserves_idle_assignment	replaced.wait	2.0
@@ -1088,9 +1105,9 @@ test_gateway_share.py	354	test_machine_waits_for_its_client_share	POLL_S	0.05
 test_gateway_share.py	392	test_machine_gets_temporary_zero_client_share_immediately	Harness(limit_wait_seconds)	1.0
 test_gateway_update_drain.py	57	test_idle_update_preserves_a_request_two_generations_back	time.sleep	5.5
 test_gateway_update_drain.py	70	test_idle_update_preserves_a_request_two_generations_back	time.sleep	0.1
+test_group_door.py	29	<module>	embedded time.sleep	16.0
 test_group_door.py	29	<module>	embedded time.sleep	0.1
 test_group_door.py	29	<module>	embedded time.sleep	0.3
-test_group_door.py	29	<module>	embedded time.sleep	16.0
 test_group_door.py	102	team.Service.execute	timeout_ms	0.0
 test_group_door.py	189	until	time.sleep	0.1
 test_group_door.py	250	test_a_machine_that_leaves_opens_nothing_any_more_and_its_sessions_end	shell sleep	300.0
@@ -1102,6 +1119,7 @@ test_guest_offline.py	93	Machine.boot	embedded time.sleep	600.0
 test_guest_offline.py	119	Machine.spawn	time.sleep	0.01
 test_guest_offline.py	132	Machine.call	time.sleep	0.01
 test_guest_offline.py	235	test_an_installer_is_known_by_its_run_word	embedded time.sleep	60.0
+test_guest_offline.py	240	test_an_installer_is_known_by_its_run_word	time.sleep	0.01
 test_guest_ownership.py	543	enrolled	NODE_WAIT_S	0.0
 test_guest_router_restart.py	52	link	time.sleep	1.0
 test_guest_router_restart.py	67	test_the_guest_connects_its_link_again_once_for_each_new_router	time.sleep	3.0
@@ -1164,6 +1182,7 @@ test_guest_supervisor.py	717	test_a_router_that_cannot_join_leaves_a_strict_gues
 test_guest_supervisor.py	717	test_a_router_that_cannot_join_leaves_a_strict_guest_running	shell sleep	2.0
 test_guest_supervisor.py	717	test_a_router_that_cannot_join_leaves_a_strict_guest_running	shell sleep	4.0
 test_guest_supervisor.py	717	test_a_router_that_cannot_join_leaves_a_strict_guest_running	shell sleep	8.0
+test_guest_supervisor.py	792	test_proxy_probe_only_connects_to_configured_socket	listener.settimeout	2.0
 test_guest_wall.py	215	test_the_question_itself_against_a_real_listener.listen.serve	time.sleep	0.2
 test_h16_worker_clock.py	82	test_worker_explicit_retry_after	parametrize(delay)	0.0
 test_h6_update.py	460	test_same_number_gateway_is_kept_only_for_the_target_build	dict(idle_seconds)	0.0
@@ -1827,6 +1846,8 @@ test_retirement_writers.py	445	test_session_inventory_distinguishes_idle_shell_a
 test_retirement_writers.py	453	test_session_inventory_distinguishes_idle_shell_and_editor_from_commands	shell sleep	30.0
 test_retirement_writers.py	563	test_open_session_gives_the_same_override_over_mcp.execute	shell sleep	30.0
 test_retirement_writers.py	625	test_retirement_recovers_a_running_job_after_lost_ack	shell sleep	0.05
+test_retirement_writers.py	698	test_existing_idle_login_cannot_outlive_clone_fence	writers.activity(clone_seconds)	1.0
+test_retirement_writers.py	701	test_existing_idle_login_cannot_outlive_clone_fence	writers.activity(clone_seconds)	1.0
 test_review_cli_output.py	47	test_local_lock_timeout_keeps_busy_diagnosis.contend	lock.acquire(timeout)	0.0
 test_review_window.py	128	test_legacy_rebuild_waits_for_the_catalog	time.sleep	0.2
 test_revoked_signin.py	148	test_the_quota_answers_although_every_program_is_slow	REVOKED_WAIT_SECONDS	1.0
