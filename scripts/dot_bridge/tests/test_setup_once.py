@@ -990,3 +990,30 @@ def test_replacement_resume_after_confirmed_nonstart(cloud, machine, setup_trans
             work.requested_setup(cloud.manager, item, script, None)
     work.requested_setup(cloud.manager, item, script, None)
     assert (machine.home / "count").read_text().splitlines() == ["run"]
+
+
+@LINUX
+def test_a_failed_supersession_can_retry_before_launch(tmp_path, monkeypatch):
+    import errno
+    from dot_bridge import job_remote
+
+    request, older = "2" * 32, "1" * 32
+    touch = Path.touch
+
+    def full(path, *args, **kwargs):
+        if path.name == older:
+            raise OSError(errno.ENOSPC, "full")
+        return touch(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "touch", full)
+        with pytest.raises(OSError) as error:
+            job_remote.reserve_request(tmp_path, request, [older])
+        assert error.value.errno == errno.ENOSPC
+
+    job_remote.reserve_request(tmp_path, request, [older])
+    assert (tmp_path / older).exists()
+    later = "3" * 32
+    with pytest.raises(job_remote.Refused, match="already received"):
+        job_remote.reserve_request(tmp_path, request, [later])
+    assert not (tmp_path / later).exists()

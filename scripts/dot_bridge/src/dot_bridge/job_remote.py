@@ -500,15 +500,18 @@ def reserve_request(directory, request, supersedes=()):
     ):
         raise Refused("invalid_request_id", "Use a start request ID of 32 lowercase hexadecimal digits.")
     try:
+        if supersedes and (directory / request).exists():
+            raise FileExistsError
+        for older in supersedes:
+            if older != request:
+                with suppress(FileExistsError):
+                    (directory / older).touch(mode=0o600, exist_ok=False)
         (directory / request).touch(mode=0o600, exist_ok=False)
     except FileExistsError:
         raise Refused(
             "request_used",
             f"Start request {request} was already received. Inspect the retained runs with dot_bridge compute job list --json.",
         ) from None
-    for older in supersedes:
-        with suppress(FileExistsError):
-            (directory / older).touch(mode=0o600, exist_ok=False)
     sync_directory(directory)
 
 
