@@ -207,11 +207,20 @@ def forward(name):
             except (OSError, ValueError):
                 pass  # Another launch or installer will retry.
             break
+    args = sys.argv[1:]
+    if (
+        os.name == "posix"
+        and hasattr(sys, "_dot_bridge_first_lease")
+        and "--dry-run" not in args
+        and "update" not in args
+    ):
+        # Publication moved the commands, but the original installation still owns its version store.
+        # A reader that exited while the publisher held the writer lock could not retire its release.
+        reconcile_releases(publication_anchor(root) / VERSIONS)
     versions = root / VERSIONS
     if not versions.is_dir():
         return
     # Keep the updater reachable after pinning a release that predates this command.
-    args = sys.argv[1:]
     if name == "dot_bridge" and "autostart" in args and "gateway" in args:
         options = parsed(args)
         if options and options.command == "gateway" and options.action == "autostart":

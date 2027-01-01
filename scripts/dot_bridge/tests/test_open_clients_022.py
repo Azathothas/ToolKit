@@ -547,6 +547,7 @@ def test_clients_survive_the_installed_upgrade(pc):
 
 def test_expired_release_waits_for_the_last_open_launcher(pc):
     from conftest import write_auth_json
+    from dot_bridge.updater import writer
 
     install_service(pc)
     home = Path(pc.env["CODEX_HOME"])
@@ -568,7 +569,8 @@ def test_expired_release_waits_for_the_last_open_launcher(pc):
     def selected():
         return json.loads(pc.run(pc.launcher, "version", "--json").stdout)["version"]
 
-    with connected(pc, "claude-code", "0.2.2") as first:
+    with ExitStack() as clients:
+        first = clients.enter_context(connected(pc, "claude-code", "0.2.2"))
         with connected(pc, "codex", "0.2.2") as second:
             readers = [psutil.Process(peer.proc.pid).children(recursive=True) for peer in (first, second)]
             assert all(any(Path(p.cmdline()[0]).is_relative_to(previous) for p in children) for children in readers)
@@ -583,7 +585,17 @@ def test_expired_release_waits_for_the_last_open_launcher(pc):
         assert second.proc.returncode == 0 and selected() == "0.2.5" and previous.is_dir()
         last = first.turn("long-session", "first-remains")
         assert json.loads(last["text"]) == ["from-second", "first-remains", "0.2.2"]
-    assert first.proc.returncode == 0 and selected() == "0.2.5"
+        # Finish publication before testing the new launcher's collection pass. A busy
+        # anchor writer can prevent the outgoing launcher from collecting on exit.
+        deadline = time.monotonic() + 60
+        while not pc.launcher.resolve().is_relative_to(pc.root / ".bridge-first"):
+            assert time.monotonic() < deadline, "The public launcher never switched to the new installation"
+            time.sleep(0.05)
+
+        with writer(pc.root, wait=True):
+            clients.close()
+            assert first.proc.returncode == 0 and previous.is_dir()
+    assert selected() == "0.2.5"
     assert not previous.exists() and not previous.with_name(previous.name + ".retired").exists()
     with connected(pc, "codex", "0.2.5") as next_client:
         reply = next_client.turn("long-session", "after-retirement")

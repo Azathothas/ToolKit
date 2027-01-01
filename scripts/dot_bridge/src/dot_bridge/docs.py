@@ -1749,6 +1749,8 @@ def requirements_text(known):
             "Updating to this release replaces the older first installation and leaves its open programs running. "
             "If a Windows program holds a launcher, publication resumes after the program releases it. "
             "On POSIX, `dot_bridge version` shows the public version while `uv tool list` can still show the retained installation. "
+            "After a version in the original installation has been inactive for 24 hours and its last client closes, "
+            "the next ordinary launch with the installation writer lock free removes that version. "
             "The POSIX installer checks the published commands and uses the original uv receipt for uninstall.",
             "If an installation was interrupted, update and doctor list unowned staging directories with a removal command. "
             "An earlier updater can report no change for client entries it repairs. "
