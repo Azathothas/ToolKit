@@ -368,7 +368,13 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
                         candidate, owner, overrides = _managed_args(root, instance, port, saved=True)
                     replacement = active.replace(candidate, deadline, overrides)
                 except (EOFError, OSError, ValueError, BridgeError) as exc:
-                    print(f"Gateway replacement failed: {exc}", file=sys.stderr)
+                    ended = isinstance(exc, (EOFError, ConnectionError))
+                    why = "The new gateway ended during its start. Its log says more." if ended else str(exc)
+                    print(f"Gateway replacement failed: {why}", file=sys.stderr)
+                    # The one who asked reads it here. The log of this gateway is not where anybody looks.
+                    record["refused"] = {"request": record["generation"], "why": why[:500]}
+                    with suppress(OSError):
+                        atomic_write_text(marker, json.dumps(record), private=True)
                 else:
                     # Its own deadline comes first. Then it closes its connections and its workers.
                     stop_by = time.monotonic() + drain + CLOSE_SECONDS
@@ -461,8 +467,13 @@ def request_restart(home, port=None, drain=None):
                         )
                     return dict(restarted=True, port=int(marker.stem.split("-")[1]), drain_seconds=drain)
             except FileNotFoundError:
-                break
+                raise BridgeError(
+                    "The gateway was stopped during the restart. Check gateway status, then start it if it should run."
+                ) from None
             if not pending:
+                refused = updated.get("refused") or {}
+                if refused.get("request") == record["generation"]:
+                    raise BridgeError(f"Not restarted, the gateway goes on as before. {refused['why']}")
                 break
             time.sleep(0.025)
         raise BridgeError("Replacement did not confirm readiness. Check gateway status.")
