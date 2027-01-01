@@ -15,6 +15,8 @@ def wish(member):
 
 def way_in_use(data):
     """Interpret only the route and startup reports. No certificate-based routing decisions."""
+    if data.get("offline"):
+        return "offline"
     network = data.get("network")
     if network == "passt":
         return "passt"
@@ -39,14 +41,17 @@ def way_in_use(data):
         return "passt" if "out" in skipped else "out" if "warp" in skipped else None
 
 
-def record(member, way, failures=()):
+def record(member, way, failures=(), *, cause=None, running=False):
+    """`running`: the guest goes on although it has no network."""
     previous = member.get("guest_route", {})
     if previous.get("way") == way:
+        if running and not previous.get("running"):
+            member["guest_route"] = {**previous, "running": True}
         return
-    cause = next(
+    cause = cause or next(
         (item.get("detail") for item in failures if isinstance(item, dict) and item.get("route") == wish(member)), None
     )
-    route = {"way": way, "since": time.time()}
+    route = {"way": way, "since": time.time(), **({"running": True} if running else {})}
     if isinstance(cause, str):
         route["cause"] = redact_addresses(redact_text(printable(cause)))[:180]
     member["guest_route"] = route
@@ -84,6 +89,11 @@ def warning(member, name):
     way = route.get("way")
     if not way or way == wish(member):
         return None
+    if way == "offline" and route.get("running"):
+        return (
+            f"The guest has had no network since {utc(route['since'])}. Fallback is disabled. "
+            "The guest keeps running and its router connects again by itself."
+        )
     if way == "offline":
         return f"The guest has no network. Fallback is disabled. Run dot_bridge compute guest restart {name}."
     why = route.get("cause") or "the router did not report a cause"

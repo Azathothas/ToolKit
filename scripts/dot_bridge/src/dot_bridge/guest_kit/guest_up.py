@@ -85,7 +85,11 @@ class PodnetUnavailable(RuntimeError):
 
 
 class NetworkOffline(RuntimeError):
-    """The only permitted network failed."""
+    """The only permitted network failed. `running`: the guest goes on without it."""
+
+    def __init__(self, *args, running=False):
+        super().__init__(*args)
+        self.running = running
 
 
 class CapacityLost(ValueError):
@@ -628,6 +632,37 @@ def check_guest(network, config, observed=None):
     return {**observed, "network": network, "engine": engine}
 
 
+def watch_guest(network, config, observed=None):
+    """check_guest for a guest that already runs. Without fallback a failed network is a report: nothing ends or
+    restarts the guest for it, and the router connects again by itself."""
+    try:
+        return check_guest(network, config, observed)
+    except (PodnetUnavailable, GuestBusy, subprocess.SubprocessError) as exc:
+        # A way that drops packets ends in a timeout, which the probe alone would call a busy guest.
+        egress_step = STEP["name"] == f"guest HTTPS egress ({network})"
+        if config.get("fallback", True) or not (isinstance(exc, PodnetUnavailable) or egress_step):
+            raise
+        detail = describe(exc)[:180]
+        try:
+            seen = observed or identity()
+        except (GuestStopped, GuestBusy):
+            raise
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            raise exc from None
+        if network in ROUTES:
+            seen = {**seen, "network": "podnet", "route": ROUTES[network]}
+        else:
+            seen = {**seen, "network": network}
+        return {**seen, "engine": guest_engine(), "offline": detail}
+
+
+def strict(root):
+    try:
+        return not json.loads((root / "settings.json").read_bytes()).get("fallback", True)
+    except (OSError, ValueError):
+        return False
+
+
 # The guest's packages are its user's: take the program that is there.
 FETCH = (
     'if [ -x /usr/bin/python3 ]; then exec /usr/bin/python3 -I -c "$1" "$2"; fi; '
@@ -702,7 +737,7 @@ def supervisor():
     if os.getpid() > 2 or Path.cwd() != LEASE or Path("/kit") != HERE:
         raise RuntimeError("invalid guest namespace")
     settings = json.loads((LEASE / "settings.json").read_bytes())
-    active = None
+    active, down = None, None
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(LEASE / CONTROL))
         listener.listen(1)
@@ -717,7 +752,7 @@ def supervisor():
                 try:
                     if action in ("passt", *ROUTES):
                         reply = boot(action, settings)
-                        active = action
+                        active, down = action, None
                     elif action == "check":
                         if active:
                             verify.verify_kit(INBOX, podnet=active in ROUTES)
@@ -725,15 +760,19 @@ def supervisor():
                             if active == "passt":
                                 identity()
                                 start_forward()
-                            reply = check_guest(active, settings)
+                            reply = watch_guest(active, settings)
+                            down = reply.get("offline")
                         else:
                             reply = {"state": "idle"}
                     elif action == "router":
-                        reply = check_guest(active, settings, restart_router())
+                        reply = watch_guest(active, settings, restart_router())
+                        down = reply.get("offline")
                     elif action in ("status", "ident"):
                         reply = identity()
                         if active:
                             reply["network"] = active
+                        if down:
+                            reply["offline"] = down  # Only a check says that the network is back.
                         if active == "passt":
                             record_router()
                     elif action == "stop":
@@ -1037,10 +1076,10 @@ def answer(root, args, *, receipt=False):
     """Run one lifecycle action. A busy guest ends the program with BUSY_EXIT and a one-line reason (CMP-40)."""
     try:
         return lifecycle(root, args)
-    except NetworkOffline:
+    except NetworkOffline as exc:
         if not receipt:
             raise
-        return {"error": "guest_network_offline"}
+        return {"error": "guest_network_offline", **({"running": True} if exc.running else {})}
     except CapacityLost:
         if not receipt:
             raise
@@ -1125,6 +1164,11 @@ def lifecycle(root, args):
     except PodnetUnavailable as exc:
         if action != "up":
             raise
+        if strict(root):  # Only a running guest is asked to check: it stays.
+            raise NetworkOffline(
+                f"Guest has no network. {str(exc)[:300]}. It keeps running and its router connects again by itself.",
+                running=True,
+            ) from exc
         call(root, "kill")
         failed = exc.network or "podnet"
         failures.append({"route": ROUTES[failed], "detail": str(exc)[:400]})

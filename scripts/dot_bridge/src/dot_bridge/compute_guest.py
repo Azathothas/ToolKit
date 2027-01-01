@@ -684,8 +684,14 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
         from . import compute_tls
 
         member = row["compute"]
-        compute_tls.record(member, "offline")
+        compute_tls.record(member, "offline", running=data.get("running") is True)
         manager._store(worker, row)
+        if data.get("running") is True:  # It says nothing about the lease: the last proof stays.
+            raise BridgeError(
+                compute_tls.warning(member, worker),
+                code="upstream_unavailable",
+                details={"reason": "guest_network_offline"},
+            )
         require(False, compute_tls.warning(member, worker), "guest_network_offline")
     if data.get("error") == "guest_capacity_changed":
         raise BridgeError(
@@ -730,9 +736,11 @@ def record_network(member, data):
         cfg = member.get("guest_options", {})
         if data.get("wish") in ("warp", "out") and "via" not in cfg:
             member["guest_options"] = {**cfg, "via": data["wish"]}
-        member["guest_net"] = "podnet" if way == "out" else way
+        if way != "offline":
+            member["guest_net"] = "podnet" if way == "out" else way
         member["guest_engine"] = data.get("engine", member.get("guest_engine", "inproc"))
-        compute_tls.record(member, way, data.get("fallback", []))
+        offline = data.get("offline")
+        compute_tls.record(member, way, data.get("fallback", []), cause=offline, running=bool(offline))
 
 
 def refresh_route(manager, worker, row):
@@ -741,7 +749,8 @@ def refresh_route(manager, worker, row):
 
     member = row["compute"]
     watched = member.get("guest_optional_route")
-    if not watched or member.get("guest_stopped"):
+    offline = member.get("guest_route", {}).get("way") == "offline"  # Only a check of the guest ends that.
+    if not watched or offline or member.get("guest_stopped"):
         return
     try:
         argv = ["python3", "-IB", "-c", ROUTER_ONLY, worker, watched["digest"], watched["birth"]]

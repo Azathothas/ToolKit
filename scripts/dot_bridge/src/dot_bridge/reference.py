@@ -3587,7 +3587,9 @@ If WARP fails at startup or loses connectivity, the guest tries out, then passt.
 Run `dot_bridge compute up dev --via warp --no-fallback` to keep the guest offline when WARP fails.
 This guest does not trust the proxy certificate. With `--via out`, `--no-fallback` rules out passt.
 Set `guest_fallback = false` in the same table to disable fallback for new guests.
-After an outage, try `dot_bridge compute guest restart dev`.
+A guest that already runs without fallback is never ended or restarted for its network.
+Its status says offline, and its router connects again by itself.
+If a guest did not start, try `dot_bridge compute guest restart dev`.
 
 The TLS column in `dot_bridge compute top` shows the result of a handshake from inside the machine.
 `READABLE` means the proxy certificate verified the connection. `whole` means public roots verified it without that certificate.
