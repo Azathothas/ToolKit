@@ -1852,15 +1852,20 @@ def test_stop_after_keeper_loss_asks_sudo_about_a_program_of_root(machine, comma
     assert lost.get("stop_unconfirmed") and not lives()
 
 
-SUDO = (
-    sys.platform.startswith("linux")
-    and subprocess.run(["sh", "-c", "sudo -n true"], capture_output=True).returncode == 0
-)
+def sudo_can(script):
+    return sys.platform.startswith("linux") and not subprocess.run(["sh", "-c", script], capture_output=True).returncode
+
+
+SUDO = sudo_can("sudo -n true")
+# sudo hides its process. Root reads it all the same, but not in a container without CAP_SYS_PTRACE.
+SEEN = sudo_can("sudo -n sh -c 'cat /proc/$PPID/environ'")
 
 
 @LINUX
 @pytest.mark.skipif(not SUDO, reason="Needs sudo without a password.")
-@pytest.mark.parametrize("keeper", [True, False])
+@pytest.mark.parametrize(
+    "keeper", [True, pytest.param(False, marks=pytest.mark.skipif(not SEEN, reason="Root cannot read sudo here."))]
+)
 def test_stop_ends_a_job_that_sudo_leads(machine, keeper):
     if keeper:
         machine("start", argv=["sudo", "-n", "sleep", "300"], name="alone")
