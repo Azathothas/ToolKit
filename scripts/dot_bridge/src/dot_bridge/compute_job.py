@@ -725,7 +725,7 @@ def same_disk(member, seen):
 SETUP_NOT_STARTED = ("not_started", "job_runs")
 
 
-def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=None, timeout=None):
+def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=None, timeout=None, retry_failed=False):
     """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it.
 
     The PC records the request ID and history identity before dispatch. A missing acknowledgement leaves the
@@ -792,7 +792,11 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             # the keeper the same first request for this lease and script.
             first = hashlib.sha256(f"setup:{lease}:{digest}".encode()).hexdigest()[:32]
             attempts[digest] = {"request_id": first, "phase": "prepared"}
-        elif prior.get("failed") and not pending and once_on is None:
+        elif (
+            prior.get("failed")
+            and not pending
+            and (once_on is None or retry_failed or prior.get("result", {}).get("state") == "not_started")
+        ):
             attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
         if limit and attempts[digest]["phase"] == "prepared":
             attempts[digest].update(phase="prepared_with_timeout", timeout_s=limit)

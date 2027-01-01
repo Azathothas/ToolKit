@@ -49,6 +49,7 @@ MESSAGES = {
     "lease.quiet_ended": "quiet period ended",
     "lease.journal_failed": "could not record the renewal (OS error {}). Check the lease journal volume",
     "lease.renewed": "lease was renewed",
+    "lease.checks_failed": "lease checks failed after first login became available",
     "lease.renewal_failed": "lease could not be renewed",
     "lease.closing": "its owner ends the lease. No answer from the machine is expected now",
     "lease.ended": "the service confirmed the lease ended",

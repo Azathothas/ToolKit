@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Explicit, journalled replacement of a named lease or a snapshot of the unfit leases."""
 
+import hashlib
 import time
 from contextlib import nullcontext
 
@@ -417,7 +418,11 @@ def advance(manager, plan, data, item, say):
         plan.save(data)
 
     while (stage := item["stage"]) != "complete":
-        needed = {"setup": item.get("setup"), "park": item.get("tailnet"), "doors": item.get("group")}
+        needed = {
+            "setup": "requested_setup" not in item and item.get("setup"),
+            "park": item.get("tailnet"),
+            "doors": item.get("group"),
+        }
         if stage in STEPS and needed.get(stage, True):
             say(f"{item.get('alias') or item['handle']}: {STEPS[stage]}")
         if stage == "reserve":
@@ -434,13 +439,22 @@ def advance(manager, plan, data, item, say):
         elif stage == "spares":
             candidates.spares(manager, item, save)
         elif stage == "setup":
-            work.setup(manager, item)
+            if "requested_setup" not in item:
+                work.setup(manager, item)  # Finish an existing plan that included replaying its original setup.
+            elif item.get("setup") and not item.get("requested_setup"):
+                say(f"The source used setup {item['setup']}. To run it on a replacement, supply --setup FILE.")
         elif stage == "copy":
             # A repeat can come an hour later. A job or an editor that began since then would only be found after it.
             with end.exclusion(manager, item):
                 end.holdings(manager, manager.record(item["handle"]), None)
                 work.workspace_idle(manager, item)
             work.copy(manager, item, save)
+            if item.get("requested_setup"):
+                say(f"{item.get('alias') or item['handle']}: {STEPS['setup']}")
+                try:
+                    work.requested_setup(manager, item, plan.setup_script, item["requested_setup"]["timeout"])
+                finally:
+                    save()
         elif stage == "trial":
             started = time.monotonic()
             work.trial(manager, item)
@@ -461,7 +475,7 @@ def advance(manager, plan, data, item, say):
                     "The handover records disagree. See both handles in dot_bridge compute list.", code="conflict"
                 )
         elif stage in ("inspect", "handover"):
-            if stage == "inspect" and item.get("inputs"):
+            if stage == "inspect" and item.get("inputs") and not item.get("requested_setup"):
                 work.copy(manager, item, save, remaining=True)
             with end.exclusion(manager, item):
                 if stage == "inspect":
@@ -758,6 +772,10 @@ def preview(manager, sources, *, confirmation=False):
             lines = ["Move " + ", ".join(moves) + "."]
             if stage:
                 lines.append(f"The journal resumes at {stage}.")
+        if request := item.get("requested_setup"):
+            lines.append(f"Run {request['name']} on the copied candidate before moving the name.")
+        elif member.get("setup_requests"):
+            lines.append("The source was started with setup. Supply --setup FILE to run it on the replacement.")
         if "tailnet" in seconds:
             lines.append(
                 "The name is released between renames, so another device could claim it. Avoid using it until ownership is confirmed."
@@ -893,6 +911,8 @@ def command(
     dry_run=False,
     yes=False,
     end_old=False,
+    setup_file=None,
+    setup_timeout=None,
     say=lambda text: None,
 ):
     compute_replace_gate.refuse()
@@ -906,6 +926,16 @@ def command(
             raise ValidationError("Use a workspace-relative path.")
     preview_only = dry_run or not yes
     plan = Plan.for_target(manager.path.parent, target)
+    if setup_timeout is not None:
+        if not setup_file:
+            raise ValidationError("--setup-timeout needs --setup FILE.")
+        compute_job.seconds_of(setup_timeout)
+    plan.setup_script = compute_job.setup_script(setup_file) if setup_file else None
+    requested = (
+        dict(name=setup_file.name, digest=hashlib.sha256(plan.setup_script).hexdigest(), timeout=setup_timeout)
+        if setup_file
+        else None
+    )
     machines = []
     try:
         with nullcontext() if preview_only else plan.lock:
@@ -915,12 +945,22 @@ def command(
                 if selection is not None:
                     return selection
                 selected = snapshot(manager, target, visible)
-                if any("released_machine" in s for s in selected) and (end_old or trial or expect or inputs):
+                if any("released_machine" in s for s in selected) and (
+                    end_old or trial or expect or inputs or requested
+                ):
                     raise ValidationError(
                         "The source disk was deleted. Request a fresh replacement without trial or retirement options."
                     )
                 return [
-                    dict(s, target=target, end_old=end_old, trial=trial, expect=list(expect), inputs=list(inputs))
+                    dict(
+                        s,
+                        target=target,
+                        end_old=end_old,
+                        trial=trial,
+                        expect=list(expect),
+                        inputs=list(inputs),
+                        requested_setup=requested,
+                    )
                     for s in selected
                 ]
 
@@ -983,7 +1023,7 @@ def command(
                 from .compute_replace_finish import command as finish
 
                 options = dict(visible=visible, preview_only=preview_only, dry_run=dry_run, say=say)
-                if (ended := finish(manager, plan, target, **options)) is not None:
+                if (ended := finish(manager, plan, target, setup_requested=bool(requested), **options)) is not None:
                     return ended
             if not preview_only:
                 give_up(
@@ -995,9 +1035,21 @@ def command(
             if any(s["stage"] != "complete" and bool(s.get("end_old")) != end_old for s in data["sources"]):
                 raise ValidationError("The saved --end-old decision differs. Resume with the original options.")
             resume = ["replace", target, *(["--end-old"] if end_old else [])]
+            if setup_file:
+                resume.extend(["--setup", str(setup_file.resolve())])
+                if setup_timeout:
+                    resume.extend(["--setup-timeout", setup_timeout])
+            if requested:
+                resume.append("--yes")
             recovery_error = batch_recovery_error(manager, data["sources"])
             pause_admission = False
             for index, item in enumerate(data["sources"]):
+                if item["stage"] != "complete" and item.get("requested_setup") != requested:
+                    if requested and item.get("setup_failed") and item["stage"] == "copy":
+                        item["requested_setup"] = requested
+                        plan.save(data)
+                    else:
+                        raise ValidationError("Resume with the original --setup FILE and timeout options.")
                 if pause_admission and item["stage"] in ("reserve", "admit"):
                     machines.append(
                         dict(
@@ -1129,6 +1181,12 @@ def command(
                     detail += (
                         f" No record confirms the end of {', '.join(lost)}. Look for it in dot_bridge compute list."
                     )
+                if not outcome and result.get("replacement"):
+                    from .compute_hooks import run
+
+                    if warning := run(manager, "after_replace", result["replacement"], item["handle"]):
+                        result["warning"] = warning
+                        detail += " " + warning
                 machines.append(dict(result, state="kept" if outcome else "replaced", reason=outcome, detail=detail))
             data["finished"] = all(s["stage"] == "complete" for s in data["sources"])
             plan.save(data)

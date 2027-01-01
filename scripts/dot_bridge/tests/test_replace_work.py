@@ -329,3 +329,26 @@ def test_pending_publication_is_reconciled_before_a_new_entry(monkeypatch):
     with pytest.raises(BridgeError, match="Competing save"):
         work.copy(None, item, lambda: None)
     assert "added" not in item.get("copied", {})
+
+
+def test_requested_setup_runs_after_copy_on_the_verified_disk(tmp_path, monkeypatch):
+    from dot_bridge import cli, compute_replace as swap
+
+    script = tmp_path / "configure.sh"
+    script.write_bytes(b"exit 0")
+    args = cli._build_parser().parse_args(
+        ["compute", "replace", "box", "--setup", str(script), "--setup-timeout", "2m"]
+    )
+    item = dict(
+        stage="inspect",
+        winner="winner",
+        candidates={"winner": {"handle": "new"}},
+        requested_setup={"name": script.name},
+        handle="old",
+    )
+    seen = []
+    monkeypatch.setattr(swap.work, "recorded_disk", lambda *a: ({}, {"workspace_id": "disk"}))
+    monkeypatch.setattr(swap.compute_job, "setup", lambda *a, **kw: seen.append((a, kw)) or {"exit_code": 1})
+    with pytest.raises(BridgeError, match="source keeps its name"):
+        swap.work.requested_setup(None, item, args.setup_file.read_bytes(), args.setup_timeout)
+    assert seen == [((None, "new", script.name, b"exit 0"), {"once_on": {"workspace_id": "disk"}, "timeout": "2m"})]

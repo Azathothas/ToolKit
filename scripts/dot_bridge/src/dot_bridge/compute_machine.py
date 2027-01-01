@@ -661,6 +661,8 @@ def condition(row):
         return "repairing"
     if member.get("guest_stopped"):
         return "guest stopped"
+    if member.get("failed_checks"):
+        return "checks failed (" + ", ".join(member["failed_checks"]) + ")"
     return "running" if member.get("admission", "admitted") == "admitted" else member["admission"]
 
 

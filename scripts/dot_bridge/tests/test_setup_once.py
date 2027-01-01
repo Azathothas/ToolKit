@@ -949,3 +949,26 @@ def test_unreadable_setup_reports_local_repair(tmp_path, capsys):
     assert error["reason"] == "validation_error" and error["error_class"] == "local_precondition"
     assert error["next_argv"] is None and error["argument"] == "--setup"
     assert str(path) in error["detail"] and "readable" in error["detail"]
+
+
+@LINUX
+def test_replacement_resume_after_confirmed_nonstart(cloud, machine, setup_transport, monkeypatch):
+    from dot_bridge import compute_replace_work as work
+
+    handle = cloud.lease("box")
+    monkeypatch.setattr(work, "recorded_disk", lambda *a: ({}, {"workspace": "w"}))
+    item = dict(winner="slot", candidates={"slot": {"handle": handle}}, requested_setup={"name": "setup.sh"})
+    script = b"echo run >> count"
+    with monkeypatch.context() as patch:
+        ask = compute_job.ask
+
+        def busy(manager, handle, verb, **options):
+            if verb == "start":
+                raise BridgeError("Setup busy.", code="job_runs")
+            return ask(manager, handle, verb, **options)
+
+        patch.setattr(compute_job, "ask", busy)
+        with pytest.raises(BridgeError, match="Setup busy"):
+            work.requested_setup(cloud.manager, item, script, None)
+    work.requested_setup(cloud.manager, item, script, None)
+    assert (machine.home / "count").read_text().splitlines() == ["run"]

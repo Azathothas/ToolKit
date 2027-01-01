@@ -76,6 +76,7 @@ def _emulate(folder, stop):
 
     if not manager.path.exists():
         script = b"echo prepared\n"
+        (folder / "init.sh").write_bytes(script)
         digest = hashlib.sha256(script).hexdigest()
         record(old, "work", setup_requests={digest: {"result": {"state": "ended", "exit_code": 0}}})
         script_dir = disk(old) / ".dot-bridge-setup" / digest
@@ -362,6 +363,7 @@ def _emulate(folder, stop):
         report, code = replace.command(
             manager,
             "work",
+            setup_file=folder / "init.sh",
             yes=True,
             end_old=not retained,
             trial="first/untracked",
@@ -400,7 +402,9 @@ def _emulate(folder, stop):
             assert "work.dbr" in found["detail"] and "credential" in found["detail"]
             assert manager.record(found["replacement"])["compute"]["alias"] == "work" and manager.record(old)
             mp.setattr(compute_guest_tailnet, "workers", rig.service)
-            report, code = replace.command(manager, "work", yes=True, end_old=not retained)
+            report, code = replace.command(
+                manager, "work", yes=True, end_old=not retained, setup_file=folder / "init.sh"
+            )
         if access and code and report["machines"][0]["stage"] == "doors":
             machine = report["machines"][0]
             assert machine["reason"] == "replacement_group_pending" and manager.record(old)
@@ -409,7 +413,9 @@ def _emulate(folder, stop):
                 and rig.machine(FOREIGN).list["known_hosts"].find(rig.machine(old).says["host"]) >= 0
             )
             replace.end.compute_group.tend(rig.remote, FOREIGN, rig.remote.record(FOREIGN))
-            report, code = replace.command(manager, "work", yes=True, end_old=not retained)
+            report, code = replace.command(
+                manager, "work", yes=True, end_old=not retained, setup_file=folder / "init.sh"
+            )
     if stop in ("no-capacity", "no-better", "job-runs", "interrupt-copy"):
         found = report["machines"][0]
         assert manager.record(old)["compute"]["alias"] == "work"

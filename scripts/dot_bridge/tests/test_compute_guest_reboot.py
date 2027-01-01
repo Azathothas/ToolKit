@@ -446,37 +446,25 @@ def test_another_guest_in_its_place_is_named_and_final(guest, capsys):
     assert session.run_proxy(guest.m, HANDLE) == 77 and guest.passes == 0
 
 
-def test_manual_restart_and_first_login_join_the_same_recovery(guest, monkeypatch):
+def test_manual_restart_certifies_before_returning(guest, monkeypatch):
     args = SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, ram_percent=None, size=None)
+    guest.takes = 0
+
+    def visit_after_checks(manager, worker, timer):
+        guest.visit()
+        return manager.record(worker)
+
+    monkeypatch.setattr(admission, "wait_for_timer", visit_after_checks)
     result, code = compute_guest.command(guest.m, args)
-    assert code == 0 and result.get("detail") == admission.GUEST_RESTARTS
-    assert "next_argv" not in result
-    assert lifecycle.waits_for_admission(guest.member)
-    from contextvars import Context
-
-    guest.boots()
-    started = guest.now
-
-    def timer(seconds):
-        guest.now += seconds
-        # During the pass the certification process uses its own ticket.
-        guest.takes = 0
-        if guest.now >= started + 240:
-            Context().run(guest.visit)
-
-    monkeypatch.setattr(admission.time, "sleep", timer)
-    assert session.run_proxy(guest.m, HANDLE) == 0, (
-        guest.noted,
-        guest.passes,
-        guest.member.get("admission"),
-        guest.member.get("restart"),
-    )
-    assert guest.passes == 1
+    assert code == 0 and admission.session_admitted(guest.member), result
+    assert session.run_proxy(guest.m, HANDLE) == 0 and guest.passes == 1
 
 
-def test_requested_restart_waits_through_the_last_poll(guest):
+def test_requested_restart_waits_through_the_last_poll(guest, monkeypatch):
+    # A restart interrupted before its own certification still gets timer recovery.
+    monkeypatch.setattr(lifecycle, "readmit", lambda *a: None)
     args = SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, ram_percent=None, size=None)
-    assert compute_guest.command(guest.m, args)[1] == 0
+    assert compute_guest.command(guest.m, args)[1] == 1
     started = guest.member["restart"]["at"]
     guest.now = started + admission.GUEST_BACK_S - 3
     admission.login_row(guest.m, HANDLE)
@@ -490,8 +478,10 @@ def test_two_logins_can_wait_for_one_admission(guest, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, Event
 
+    monkeypatch.setattr(lifecycle, "readmit", lambda *a: None)
+
     args = SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, ram_percent=None, size=None)
-    assert compute_guest.command(guest.m, args)[1] == 0
+    assert compute_guest.command(guest.m, args)[1] == 1
     waiting, admitted = Barrier(3), Event()
 
     def poll(seconds):
@@ -511,3 +501,30 @@ def test_two_logins_can_wait_for_one_admission(guest, monkeypatch):
             admitted.set()
         assert all(admission.session_admitted(login.result()["compute"]) for login in logins)
     assert guest.passes == 1
+
+
+def test_restart_without_time_for_checks_reports_incomplete(guest, monkeypatch):
+    args = SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, ram_percent=None, size=None)
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: guest.now + 1)
+    result, code = compute_guest.command(guest.m, args)
+    assert not admission.session_admitted(guest.member)
+    assert code == 1 and result["next_argv"][-3:] == ["up", "--resume", HANDLE]
+
+
+@pytest.mark.parametrize("age", [10, lifecycle.KEEP_PASS_S + 1])
+def test_timer_finishes_first_pass_after_early_process_exits(guest, age):
+    row = guest.m.record(HANDLE)
+    member = row["compute"]
+    member.pop("admitted_at")
+    member.update(
+        admission="certifying",
+        usable_at=guest.now - age - 1,
+        usable_revision=member.get("admission_revision", 0),
+        usable_route="portal",
+        checks_completed_at=guest.now - age,
+    )
+    guest.m._store(HANDLE, row)
+    guest.takes = 0
+    guest.visit()
+    assert admission.session_admitted(guest.member), guest.noted
+    assert guest.passes == int(age >= lifecycle.KEEP_PASS_S)

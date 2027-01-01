@@ -787,6 +787,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     )
     credential_help = "Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE)."
     up.add_argument("--tailscale-credential-file", metavar="FILE", help=credential_help)
+    up.add_argument(
+        "--usable",
+        action="store_true",
+        help="Return when a verified guest SSH route is usable. Remaining checks continue on this PC.",
+    )
     up.add_argument("--plain", action="store_true", help="Use the existing container SSH mode.")
     up.add_argument(
         "--direct-tailnet",
@@ -908,6 +913,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
             action="store_true",
             help="End the old lease after final checks. A file saved in the last seconds can be lost.",
         )
+
+        replace.add_argument(
+            "--setup",
+            dest="setup_file",
+            type=Path,
+            metavar="FILE",
+            help="Run this script on the copied candidate before moving the name.",
+        )
+        replace.add_argument("--setup-timeout", metavar="DURATION", help="Limit replacement setup, for example 10m.")
 
         def replacement_name(value):
             if not value or value == "--unfit":
@@ -4777,6 +4791,8 @@ def main(argv: list[str] | None = None) -> int:
                         trial=args.trial,
                         expect=args.expect or [],
                         inputs=args.input or [],
+                        **({"setup_file": args.setup_file} if args.setup_file else {}),
+                        **({"setup_timeout": args.setup_timeout} if args.setup_timeout is not None else {}),
                         end_old=args.end_old,
                         yes=args.yes,
                         dry_run=args.dry_run,

@@ -3,6 +3,7 @@
 
 import contextlib
 import functools
+from contextvars import ContextVar
 import os
 import subprocess
 import sys
@@ -130,12 +131,56 @@ def open_ssh(argv, *, launch=subprocess, **options):
                     stream.close()
 
 
+_probe = ContextVar("ssh_family_probe", default=None)
+
+
+class ProbeCancelled(TimeoutError):
+    """The preferred route passed while this optional SSH attempt was running."""
+
+
+class OptionalProbe:
+    """Cancel just the current SSH process of a speculative route check when the preferred route passes."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.process = None
+        self.cancelled = False
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled = True
+            if self.process is not None and self.process.poll() is None:
+                stop(self.process)
+
+    @contextlib.contextmanager
+    def active(self, proc):
+        with self.lock:
+            if self.cancelled:
+                raise ProbeCancelled("Another route finished certification.")
+            self.process = proc
+        try:
+            yield
+            if self.cancelled and proc.returncode:
+                raise ProbeCancelled("Another route finished certification.")
+        finally:
+            with self.lock:
+                self.process = None
+
+    def call(self, fn, *args):
+        token = _probe.set(self)
+        try:
+            return fn(*args)
+        finally:
+            _probe.reset(token)
+
+
 def run(argv, *, input=None, timeout=None, capture_output=False, check=False, **options):
     if input is not None:
         options["stdin"] = subprocess.PIPE
     if capture_output:
         options.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    with open_ssh(argv, **options) as proc:
+    probe = _probe.get()
+    with open_ssh(argv, **options) as proc, probe.active(proc) if probe else contextlib.nullcontext():
         out, err = proc.communicate(input, timeout=timeout)
         result = subprocess.CompletedProcess(argv, proc.returncode, out, err)
     if check:

@@ -3147,6 +3147,10 @@ $names = ($reply | ConvertFrom-Json).given_out
    A silent source, an incompatible lease timer or an unverified setup can also stop the purchase.
    Guests need login-time exchange recovery. The bridge checks tailnet access before purchase.
 
+   To run a local setup script after copying the workspace and before the trial and name transfer, add
+   `--setup FILE` and optionally `--setup-timeout 10m`. A failed setup leaves the name on the source.
+   Resume with the reported command after correcting a confirmed failure. A new replacement runs setup only when requested.
+
    Run `dot_bridge compute replace NAME --yes` to start four candidates of the same kind.
    The bridge measures them and keeps the best qualifying machine. If none qualifies, the original keeps its name.
    For a slow processor it requires 20 percent less CPU time. For slow downloads it requires 25 percent more throughput.
@@ -3503,6 +3507,11 @@ else is reported and never refuses: `advice` in status has one line for each par
 and tool_checks has each program, with `attested` for the one from the image. Attach needs tmux in the guest and
 says so when it is missing.
 
+For the first verified SSH login, run `dot_bridge compute up dev --usable`. The command returns the handle and
+the certified route while a process on this PC finishes admission. An ordinary start waits for READY.
+`compute status` shows `usable_seconds` and `ready_seconds` from allocation. A later failed check appears in
+status, in the machine state in `compute top`, and as a `lease.checks_failed` event.
+
 **What a guest brings.** Ubuntu with git, Docker, Podman, Python 3, Node.js, a C and C++ compiler, make, curl, jq, rsync and
 tmux. It has no `rg`, `gh`, `uv`, Codex or Claude Code. `sudo apt-get install -y ripgrep gh` adds the first two. Programs
 stay on its disk until the lease ends. To set up each new machine the same way, keep one script on the PC:
@@ -3513,6 +3522,19 @@ dot_bridge compute up dev --setup ./setup-tools.sh
 
 When the lease is ready, the bridge runs the script as the job `setup`. It uses the `#!` interpreter of the script, or `sh`.
 It shows the output and waits for the exit code. If the script fails on a single lease, the command exits with 1 and keeps the lease.
+
+To run a program on this PC when a lease is admitted or a replacement completes, configure the program and
+its arguments in the profile’s `config.toml`.
+
+```toml
+[dot_bridge.compute]
+after_up = ["lease-notify", "up"]
+after_replace = ["lease-notify", "replace"]
+```
+
+Each program reads one JSON line containing `name`, `old_handle` (null for a start), `new_handle`, `profile`,
+`group`, and `ways` (the verified route names). Use an executable that accepts stdin directly. Each hook has
+60 seconds. A failure adds a warning to the answer and the lease status. The lease stays available.
 
 When you recover a run, the bridge can report its saved exit code even after the machine removes the output.
 Use `dot_bridge compute up --resume LEASE --setup FILE` for one lease or `dot_bridge compute up --continue LIST` for a fleet.
@@ -3888,8 +3910,7 @@ The group door accepts up to 64 connections per lease. `ControlMaster` of OpenSS
 Both login tries share 12 seconds. If neither answers, ssh names the slower way through this PC:
 `scp -3 box1.dbr:FILE box2.dbr:FILE`, with the names of `compute ssh-config`. That needs no group and no relay.
 
-The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
-check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
+The first `compute up` registers a check in the user's scheduler and reports registration at the end. The check uses a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 

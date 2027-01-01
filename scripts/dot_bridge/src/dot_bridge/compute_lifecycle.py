@@ -1505,6 +1505,20 @@ def maintain(manager, worker, row, *, now=None):
         now = clock()
     away = False
     if "admission" in member:
+        completed = member.get("checks_completed_at") or 0
+        if (
+            member.get("usable_at")
+            and member.get("usable_revision") == member.get("admission_revision", 0)
+            and not member.get("admitted_at")
+            and member.get("admission") == "certifying"
+            and not member.get("replaced")
+            and not member.get("restart")
+            and not member.get("guest_stopped")
+            and (completed < member["usable_at"] or not 0 <= now - completed < KEEP_PASS_S)
+            and time_for_repair()
+        ):
+            # The foreground process ended mid-pass or the completed checks expired. A timer visit owns the same exclusive operation lock.
+            readmit(manager, worker, row)
         if repeats_guest_admission(manager, member, now):
             member["guest_repair_pending"] = True
         elif waits_for_admission(member) and proof_due(member, now):
@@ -1718,7 +1732,14 @@ def commit_recovery(manager, worker, row):
     from .compute_session import Restarted
 
     member = row["compute"]
-    if not member.get("recovery_certifying") and not unfinished(row, worker):
+    first_pass = (
+        member.get("usable_at")
+        and member.get("usable_revision") == member.get("admission_revision", 0)
+        and member.get("checks_completed_at", 0) >= member["usable_at"]
+        and member.get("admission") == "certifying"
+        and not member.get("admitted_at")
+    )
+    if not first_pass and not member.get("recovery_certifying") and not unfinished(row, worker):
         return
     if not 0 <= time.time() - member.get("checks_completed_at", 0) < KEEP_PASS_S:
         # The timer ended right after the pass, for example with the PC. The next visit starts another pass.
@@ -1726,7 +1747,11 @@ def commit_recovery(manager, worker, row):
             manager._store(worker, row)
         return
     try:
-        commit(manager, worker, row)
+        admitted = commit(manager, worker, row)
+        if admitted["compute"].get("admission") == "admitted":
+            from .compute_hooks import run
+
+            run(manager, "after_up", worker)
     except FAILURES as exc:
         # A machine that is down or restarted again needs another pass, and that one starts it.
         down = isinstance(exc, Restarted) or reason_of(exc) == "guest_unavailable"
@@ -1835,6 +1860,13 @@ def projection(
     out["tls"] = compute_tls.report(member)
     if route := member.get("guest_route"):
         out["guest_route"] = {**route, "since": utc(route["since"])}
+    if member.get("usable_at"):
+        start = row.get("create_at") or row.get("created") or member["usable_at"]
+        out["usable_seconds"] = max(0, round(member["usable_at"] - start, 2))
+        out["ready_seconds"] = max(0, round(member["ready_at"] - start, 2)) if member.get("ready_at") else None
+        out["usable_at"] = utc(member["usable_at"])
+        if member.get("ready_at"):
+            out["ready_at"] = utc(member["ready_at"])
     out["guest_name"] = (member.get("uml_identity") or {}).get("name") if "guest_options" in member else None
     if "guest_options" in member:
         out["ssh_target"] = "guest"
@@ -1949,6 +1981,11 @@ def projection(
 
         out.update(old_status(member))
         out["warning"] = " ".join(filter(None, (out.get("warning"), out["old_notice"])))
+    if member.get("pc_hooks"):
+        from .compute_hooks import warnings
+
+        if notes := warnings(member):
+            out["warning"] = " ".join(filter(None, (out.get("warning"), *notes)))
     out["checkpoint"] = member.get("checkpoint")
     if (
         row["compute"].get("replaced")

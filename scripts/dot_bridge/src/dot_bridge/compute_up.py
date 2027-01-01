@@ -148,7 +148,17 @@ def _command(manager, args):
         check_start(manager, args)
     if not args.more_names:
         args.progress = lambda text: print(f"dot_bridge compute up: {text}", file=sys.stderr, flush=True)
-        report, code = start(manager, args, script)
+        if getattr(args, "usable", False):
+            from .compute_early import detached
+
+            report, code = detached(manager, args, script)
+        else:
+            report, code = start(manager, args, script)
+        if not args.as_json and report.get("state") == "usable":
+            from .compute_copy import command_text
+
+            print(f"USABLE {report['handle']} | {command_text(report['ssh_argv'])} | checks go on", flush=True)
+            return None, code
         if not args.as_json and report.get("state") == "ready":
             from .compute_admission import ready_line
 
@@ -166,7 +176,12 @@ def _command(manager, args):
             with manager_for(manager.home, member) as target:
                 if hasattr(manager, "tailscale_credential_file"):
                     target.tailscale_credential_file = manager.tailscale_credential_file
-                report, code = start(target, member, script)
+                if getattr(member, "usable", False):
+                    from .compute_early import detached
+
+                    report, code = detached(target, member, script)
+                else:
+                    report, code = start(target, member, script)
             return dict(report, name=name, exit_code=code)
         except Exception as exc:
             from .compute_calls import scrub

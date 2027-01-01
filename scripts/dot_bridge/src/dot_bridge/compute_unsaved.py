@@ -543,6 +543,7 @@ def guard(
     """Before a stop: None if it may go on, or the report and exit code of the refusal.
 
     `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
+    from .compute_draft import could_log_in
     from .compute_session import is_surely_empty, resolve_handle
 
     from .compute_replace_finish import anything, before_end
@@ -590,8 +591,8 @@ def guard(
     except BridgeError as exc:
         detail = f"Nothing was stopped. The lease could not be verified: {exc} Check it with dot_bridge compute status {worker}."
         return refusal(manager, None, worker, exc.code, detail, "status", cause=exc.code)
-    if "guest_options" in member and not (member.get("admitted_at") or member.get("admission") == "admitted"):
-        return None  # Nobody can log in to a guest before its first admission.
+    if "guest_options" in member and not could_log_in(member):
+        return None  # This guest never offered login.
     if is_surely_empty(member):
         say(f"{lease} has a new, empty disk, so there is nothing to look at.")
         return None

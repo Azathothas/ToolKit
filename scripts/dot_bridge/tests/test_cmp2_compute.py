@@ -539,3 +539,12 @@ def test_cmp36_lock_timeout_in_connect_is_reported_without_the_lock_path(lease, 
     assert len(attempts) == admission.LEASE_BUSY_ATTEMPTS  # retried before reporting
     assert code == 1 and out["reason"] == "lease_busy" and out["error_class"] == "transient"
     assert ".lock" not in (out.get("detail") or "") and out["retry_after_s"] == 15
+
+
+def test_early_login_gets_another_final_copy_attempt(lease):  # noqa: F811
+    row = _never_admitted(lease)
+    row["compute"]["usable_at"] = 900
+    lease.m._store(HANDLE, row)
+    lost = BridgeError(REFUSED, code="environment_unverified")
+    assert draft.abandon_final_copy(lease.m, HANDLE, row, lost, now=1000) is None
+    assert lease.m.record(HANDLE)["compute"]["final_copy_failures"] == 1

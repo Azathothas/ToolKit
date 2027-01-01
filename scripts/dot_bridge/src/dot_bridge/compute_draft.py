@@ -703,18 +703,23 @@ def guest_unreachable(exc):
     return unavailable(exc) or any(marker in str(exc) for marker in UNREACHABLE_MARKERS)
 
 
+def could_log_in(member):
+    """Protect work from the first usable login, even if the rest of admission failed."""
+    return bool(member.get("usable_at") or member.get("admitted_at") or member.get("admission") == "admitted")
+
+
 def abandon_final_copy(manager, worker, row, exc, now=None):
     """Bound the final checkpoint so an unreachable guest cannot block retirement forever (CMP-24).
 
-    A lease that never completed an admission could not run user commands, so one unreachable attempt is enough. A
-    lease that was admitted once, even if it is being certified again now, gets FINAL_COPY_ATTEMPTS attempts over at
+    A guest that never offered login gets one unreachable attempt. A guest that offered a login, even if it
+    is being certified again now, gets FINAL_COPY_ATTEMPTS attempts over at
     least FINAL_COPY_PATIENCE_S.
     Returns the recorded reason, or None to keep retrying (or to raise a refusal that is not a transport loss)."""
     if not guest_unreachable(exc):
         return None
     member = row["compute"]
     now = time.time() if now is None else now
-    if member.get("admission") != "admitted" and not member.get("admitted_at"):
+    if not could_log_in(member):
         return "never_admitted_guest_unreachable"
     attempts = member.get("final_copy_failures", 0) + 1
     first = member.setdefault("final_copy_first_failure", now)

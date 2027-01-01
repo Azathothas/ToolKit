@@ -1061,3 +1061,12 @@ def test_late_internal_symlink_has_a_copyable_source(swapped, disks):
     source = command.split("dev-old.dbr:/workspace/", 1)[1].split()[0]
     rows = copy_files.inventory(disks[0][OLD] / source)
     assert ["latest"] in [parts for parts, _, _ in rows]
+
+
+def test_retirement_cannot_silently_ignore_requested_setup(swapped, tmp_path):
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
+    script = tmp_path / "setup.sh"
+    script.write_bytes(b"exit 1")
+    with pytest.raises(BridgeError, match="--setup"):
+        swap.command(swapped.manager, "dev", yes=True, end_old=True, setup_file=script)
+    assert OLD in swapped.rows and NEW in swapped.rows and not swapped.order

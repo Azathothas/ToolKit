@@ -1117,3 +1117,10 @@ def test_work_inventory_counts_named_pipes_without_waiting_for_a_writer(work, mo
     monkeypatch.setattr(subprocess, "run", partial(subprocess.run, timeout=3))
     found = work.look()
     assert found["complete"] and [row["files"] for row in found["data"]] == [1]
+
+
+def test_early_login_can_leave_unsaved_work_after_failed_checks(box, monkeypatch):
+    box.change(guest_options={}, admission="incomplete", admitted_at=None, usable_at=time.time() - 60)
+    monkeypatch.setattr(compute_guest, "direct", Mock(return_value=box.reply))
+    result, code = guard(box.m, "dev")
+    assert code == 1 and result["unsaved"]["data"] and not box.stopped

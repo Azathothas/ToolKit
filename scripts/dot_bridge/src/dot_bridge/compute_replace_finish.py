@@ -6,7 +6,7 @@ import re
 
 from . import compute_replace_left as left, compute_session
 from .compute_errors import printable
-from .errors import BridgeError
+from .errors import BridgeError, ValidationError
 
 QUICK_S = 15
 
@@ -246,7 +246,7 @@ def report(state, **fields):
     return {"schema": "compute-replace/1", "machines": [dict(machine, state=state)]}
 
 
-def command(manager, plan, target, *, visible, preview_only, dry_run, say):
+def command(manager, plan, target, *, visible, preview_only, dry_run, say, setup_requested=False):
     """None if --end-old asks for a replacement. Else end the machine that the last one kept, and buy nothing."""
     from . import (
         compute_lifecycle,
@@ -263,6 +263,12 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
     new, old = found
     if unfinished(plan, target, {new, old} - {None}):
         return None
+    if old and setup_requested:
+        raise ValidationError(
+            "--end-old would retire a previously retained machine without running --setup. Nothing was ended. "
+            "Review the retained machine with "
+            + command_text([*prefix(manager), "replace", target, "--end-old", "--dry-run"])
+        )
     row = manager.record(new) if new else None
     name = compute_session.alias_of((row or {}).get("compute")) or new or target
     if old is None:

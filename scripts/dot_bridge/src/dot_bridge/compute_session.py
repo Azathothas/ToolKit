@@ -501,7 +501,7 @@ def guest_with_files(manager, worker, row):
     """The outputs are on the disk of the guest. A restart of its container ended the guest: start it again."""
     from . import compute_guest
     from .compute_admission import FAILURES, unavailable
-    from .compute_draft import guest_unreachable
+    from .compute_draft import could_log_in, guest_unreachable
     from .compute_record import step
 
     member = row["compute"]
@@ -509,8 +509,7 @@ def guest_with_files(manager, worker, row):
         compute_guest.seen(manager, worker, row)
     except FAILURES as exc:
         ended = guest_unreachable(exc) and not unavailable(exc)
-        admitted = member.get("admission") == "admitted" or member.get("admitted_at")
-        startable = admitted and member.get("uml_identity") and not member.get("guest_stopped")
+        startable = could_log_in(member) and member.get("uml_identity") and not member.get("guest_stopped")
         if not (ended and startable):
             raise
         step("starting the guest to copy its outputs")
@@ -1319,7 +1318,7 @@ def _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_
     from contextlib import nullcontext
 
     from . import compute_switch
-    from .compute_admission import not_admitted, ticket_entry
+    from .compute_admission import early_route, not_admitted, ticket_entry
     from .compute_lifecycle import warn_during_command
     from .upstream import request_deadline
 
@@ -1327,7 +1326,9 @@ def _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_
     if not caller_ticket and "ttl_seconds" in row["compute"]:
         warnings = warn_during_command(manager, worker)
     require(not host_plane or route in ("auto", "portal"), "No container route.")
+    early = None if host_plane else early_route(row["compute"])
     if route == "rendezvous":
+        require(not early, "Checks are still running. Use the certified route.")
         from . import compute_rendezvous
 
         try:
@@ -1347,6 +1348,9 @@ def _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_
         route = "portal"
     if not scoped:
         compute_switch.refuse(manager.home)
+        if early:
+            require(route in ("auto", early), "Checks are still running. Use the certified route.")
+            route = early
     info = row["compute"].get("ssh") or {}
     if route == "auto" and not info.get("origin") and compute_platform.certified_alone(row["compute"]):
         route = compute_platform.ROUTE  # The service listed no portal for this machine.
@@ -1373,7 +1377,7 @@ def _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_
 
     around = manager, worker, row, deadline
     try:
-        with setup_notice("the SSH connection to open"):
+        with nullcontext() if early else setup_notice("the SSH connection to open"):
             if route == "auto":
                 ws = compute_platform.race(*around, over_portal)
             elif route == compute_platform.ROUTE:
@@ -1384,7 +1388,7 @@ def _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_
 
                 def capacity(exc):
                     nonlocal told
-                    if http_status(exc) == 429 and not told:
+                    if not early and http_status(exc) == 429 and not told:
                         import sys
 
                         print(

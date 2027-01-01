@@ -1067,3 +1067,24 @@ def test_the_users_own_trust_in_the_proxy_reaches_status_and_check(monkeypatch, 
         compute_guest.record_network(member, reply)
         found = [item["reason"] for item in compute_tls.findings(member, "dev")]
         assert ("proxy_trusted" in found) is warned
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_early_login_waits_for_workspace_write(lease, monkeypatch, writable):  # noqa: F811
+    row = admitted_row(lease, guest_options={}, admission="allocating")
+    monkeypatch.setattr(admission.compute_lifecycle, "grant_deadline", lambda *a: row["compute"]["grant"])
+    monkeypatch.setattr(session, "setup", Mock())
+    monkeypatch.setattr(admission, "live_proof", lambda *a: ({"boot_id": "boot-1"}, row["compute"]["grant"]))
+    direct = Mock(return_value={"exit_code": 0, "stdout": "compute-workspace " + ("open" if writable else "closed")})
+    monkeypatch.setattr(guest, "direct", direct)
+
+    def certify(manager, worker, row):
+        admission.usable(manager, worker, row, "portal", {"ok": True}, {"ok": True})
+        return True
+
+    monkeypatch.setattr(admission, "certification", certify)
+    notices = []
+    with admission.announcing(notices.append):
+        assert admission.admit(lease.m, HANDLE, row)
+    assert bool(notices) == writable
+    assert guest.FOLDER_DRILL.decode() in direct.call_args.args[2][2]
