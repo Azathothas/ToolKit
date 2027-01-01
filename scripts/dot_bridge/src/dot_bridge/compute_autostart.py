@@ -253,12 +253,13 @@ def timer_health(home):
         for place, profile in homes(home).items():
             try:
                 profile_rows = rows if place == home else leases(place)
-                if (place == home or profile_rows) and (text := profile_lead(place)[1]):
-                    warnings.append(f"{profile}: {text}")
+                setting = profile_lead(place) if place == home or profile_rows else None  # Once for all.
+                if setting and setting[1]:
+                    warnings.append(f"{profile}: {setting[1]}")
                 for worker, row in profile_rows.items():
                     grant = row["compute"].get("grant")
                     if isinstance(grant, (float, int)) and row["compute"].get("keep"):
-                        windows.append(pause_window(place, worker, row, grant, now))
+                        windows.append(pause_window(place, worker, row, grant, now, setting=setting))
             except FAILURES as exc:
                 found.setdefault("before_pause_errors", {})[profile] = getattr(exc, "code", type(exc).__name__)
         found.update(pause_summary(windows))

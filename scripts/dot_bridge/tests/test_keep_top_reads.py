@@ -7,7 +7,7 @@ import time
 import pytest
 
 from dot_bridge import compute_lifecycle as life
-from dot_bridge import compute_top, fileio
+from dot_bridge import compute_autostart, compute_maintenance, compute_top, fileio
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["read", "failed-read"])
@@ -42,3 +42,42 @@ def test_config_is_read_once_for_each_profile(tmp_path, monkeypatch, fails):
     assert len(answer["machines"]) == 10, answer["errors"]
     assert sorted(reads) == ["first", "second"]
     assert len(answer.get("setting_warnings", [])) == (2 if fails else 0)
+
+
+def kept_rows():
+    keep = {"set_at": 1}
+    return {
+        f"env-{n:032x}": dict(state="running", compute=dict(grant=9e9, ttl_seconds=3600, keep=keep)) for n in range(3)
+    }
+
+
+def locked_config(home, monkeypatch):
+    """A config.toml that cannot be read, and the reads of it. On Windows each one takes most of a second."""
+    (home / "config.toml").write_text('[dot_bridge.compute]\nkeep_lead = "5h"\n')
+    reads = []
+
+    def busy(path, *args, **options):
+        if path.name == "config.toml":
+            reads.append(path)
+        raise PermissionError(13, "busy", str(path))
+
+    monkeypatch.setattr(fileio, "read_shared", busy)
+    return reads
+
+
+def test_the_timer_reads_a_locked_config_once_for_each_pass(tmp_path, monkeypatch):
+    reads = locked_config(tmp_path, monkeypatch)
+    visits = compute_maintenance.Visits(None)
+    visits.home = tmp_path
+    for passes in (1, 2):
+        visits.begin_renewals(kept_rows(), 10_000)
+        assert len(reads) == passes
+
+
+def test_doctor_reads_a_locked_config_once_for_each_profile(tmp_path, monkeypatch):
+    reads = locked_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(compute_autostart, "leases", lambda home: kept_rows())
+    monkeypatch.setattr(compute_autostart, "state", lambda home: "enabled")
+    monkeypatch.setattr(compute_top, "homes", lambda home: {home: "current"})
+    assert compute_autostart.timer_health(tmp_path)["before_pause"]
+    assert len(reads) == 1

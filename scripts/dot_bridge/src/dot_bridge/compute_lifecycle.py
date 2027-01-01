@@ -437,8 +437,8 @@ def lifetime_text(row, grant, now):
     )
 
 
-def renewal_due(row, grant, now, ahead=0, home=None):
-    """`ahead`: how much time to allow for work that begins now."""
+def renewal_due(row, grant, now, ahead=0, home=None, setting=None):
+    """`ahead`: how much time to allow for work that begins now. `setting`: `profile_lead`, if known."""
     from .compute_admission import was_admitted
 
     from . import compute_maintenance
@@ -463,7 +463,7 @@ def renewal_due(row, grant, now, ahead=0, home=None):
         # The dedicated thread keeps running during repairs. Allow a minute for paced
         # starts without adding the entire repair budget to a five-hour lead.
         try:
-            chosen = chosen_lead(member["keep"], home)
+            chosen = chosen_lead(member["keep"], home, setting)
         except Exception:  # noqa: BLE001 - nothing that is read from a file may stop a renewal
             chosen = None
         lead = max(lead, (chosen or KEEP_LEAD_S) + min(ahead, KEEP_QUEUE_S))
@@ -553,7 +553,7 @@ def renew_if_due(manager, worker, row, grant, now, ahead=0):
     return resume_grant(manager, worker, row, grant, now, automatic_ahead=ahead)
 
 
-def timer_renewal_due(row, now, ahead, home=None):
+def timer_renewal_due(row, now, ahead, home=None, setting=None):
     """Test the timer's local snapshot before allocating a renewal thread."""
     if row is None or row.get("state") != "running" or "ttl_seconds" not in row["compute"]:
         return False
@@ -572,7 +572,7 @@ def timer_renewal_due(row, now, ahead, home=None):
         from .compute_admission import was_admitted
 
         return "admission" not in member or was_admitted(row)
-    return renewal_due(row, grant, now, ahead, home) or clock_needed(row)
+    return renewal_due(row, grant, now, ahead, home, setting) or clock_needed(row)
 
 
 def clock_needed(row):

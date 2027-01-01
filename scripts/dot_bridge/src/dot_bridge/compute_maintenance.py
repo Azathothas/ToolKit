@@ -740,7 +740,14 @@ class Visits:
             waited = previous.begun if previous and limit > LAST_S else 0
             return limit, waited, time_left, worker
 
-        wanted = sorted(turn(worker) for worker, row in leases.items() if self.renewal_wanted(worker, row, now))
+        from .compute_lifecycle import profile_lead
+
+        # One read of config.toml for all leases of a pass: a locked file costs most of a second at each read.
+        kept = self.home and any("keep" in row["compute"] for row in leases.values())
+        setting = profile_lead(self.home) if kept else None
+        wanted = sorted(
+            turn(worker) for worker, row in leases.items() if self.renewal_wanted(worker, row, now, setting)
+        )
         begun, run = (
             0,
             sum(
@@ -760,7 +767,7 @@ class Visits:
             self.renew(worker, leases[worker])
             begun, run = begun + 1, run + 1
 
-    def renewal_wanted(self, worker, row, now):
+    def renewal_wanted(self, worker, row, now, setting=None):
         from .compute_lifecycle import timer_renewal_due
 
         previous = self.renewals.get(worker)
@@ -768,7 +775,7 @@ class Visits:
             return False
         # A malformed lease must fail inside its own attempt, never end this profile's timer.
         try:
-            due = timer_renewal_due(row, now, VISIT_WORK_S, self.home)
+            due = timer_renewal_due(row, now, VISIT_WORK_S, self.home, setting)
         except (AttributeError, KeyError, TypeError, ValueError):
             due = True
         if not due:
