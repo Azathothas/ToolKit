@@ -517,6 +517,20 @@ def test_a_connection_accepted_by_the_other_gateway_cannot_block_the_control_loo
                         pass
 
 
+def test_a_client_that_left_before_the_accept_does_not_hold_the_gateway():
+    """The look said that somebody waits, and nobody is there any more. The loop has to go on, or a stop never ends."""
+    import threading
+    from http.server import BaseHTTPRequestHandler
+
+    from dot_bridge.http_server import BridgeHTTPServer
+
+    with BridgeHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server:
+        accepting = threading.Thread(target=server._handle_request_noblock, daemon=True)
+        accepting.start()
+        accepting.join(10)
+        assert not accepting.is_alive()
+
+
 def test_a_connection_of_the_shared_listener_waits_for_late_bytes():
     """On Windows an accepted connection takes over the mode of its listener, and a read without data would fail."""
     from http.server import BaseHTTPRequestHandler

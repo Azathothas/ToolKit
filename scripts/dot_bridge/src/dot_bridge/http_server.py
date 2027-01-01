@@ -1340,10 +1340,13 @@ class BridgeHTTPServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         with checked_bind(self.socket, self.server_address):
             self._bind_address()
+        # A client can leave, or another gateway on this listener can take it, between the look and the accept. A
+        # blocking accept then held the whole loop until somebody else connected, and a stop waited for ever.
+        self.socket.setblocking(False)
 
     def get_request(self):
         request, address = super().get_request()
-        request.setblocking(True)  # On Windows it takes over the mode of a listener that two gateways share.
+        request.setblocking(True)  # On Windows it takes over the mode of the listener.
         return request, address
 
 
