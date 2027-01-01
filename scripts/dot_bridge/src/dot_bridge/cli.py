@@ -185,7 +185,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         def _issue(self, option, value, expected):
             # Only short CLI labels and numeric literals belong in parser diagnostics.
             raw = str(value)
-            shown = redact_text(raw) if re.fullmatch(r"[a-zA-Z0-9_+-]{1,40}", raw) else "[redacted]"
+            harmless = r"[a-zA-Z0-9_+-]{0,40}|[+-]?\d{1,20}\.\d{0,20}"  # An empty word says more than a hidden one.
+            shown = redact_text(raw) if re.fullmatch(harmless, raw) else "[redacted]"
+            if re.fullmatch(r"--[a-z][a-z-]{1,40}=.*", raw, re.S):
+                shown = raw.partition("=")[0] + "=[redacted]"
             if re.search("secret|token|password|credential|api.key", option, re.I) or re.search(
                 r"(?:[a-f0-9]{12,}|^(?:sk-|env-|thread-|asenv|asb_|dot-|acct))", raw.lstrip("-"), re.I
             ):
@@ -311,7 +314,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                 matched = re.search(r"argument ([\w/-]+): (expected .+|not allowed with argument [\w/-]+)", message)
                 option = required or (matched[1] if matched else "arguments")
                 if required:
-                    actions = {s: a for a in self._actions for s in [a.dest, *a.option_strings]}
+                    actions = {s: a for a in self._actions for s in [a.dest, a.metavar, *a.option_strings] if s}
                     missing = actions.get(option)
                     expected = {"required": True, "type": getattr(getattr(missing, "type", None), "__name__", "string")}
                     if missing and missing.choices:
@@ -323,19 +326,28 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
             # The first parser refuses what no parser knew. The help of the command that got the word says more.
             leftover = self is parser and issue["argument"] in ("unknown option", "extra positional argument")
             help_line = f"{parser.named if leftover else self.prog} --help"
+            argument, rejected = issue["argument"], issue["rejected_value"]
+            branch = self._subparsers._group_actions[0] if self._subparsers else None
+            # As the usage line has it.
+            label = argument if argument.startswith(("-", "arguments")) else argument.upper()
+            absent = f"{label} {'are' if ', ' in label else 'is'} missing"
+            missing = isinstance(expected, dict) and expected.get("required")
             if isinstance(expected, dict) and "choices" in expected:
-                help_text = "choose one of " + ", ".join(expected["choices"])
+                names = "one of " + ", ".join(expected["choices"])
+                if branch and argument in (branch.dest, branch.metavar):
+                    text = f"Add a command, {names}" if missing else f"Unknown command {rejected!r}. Use {names}"
+                else:
+                    text = f"{absent}. Use {names}" if missing else f"{label} takes {names}"
+            elif leftover:
+                text = f"{argument.capitalize()} {rejected!r}. See {help_line}"
+            elif missing:
+                text = absent
             elif isinstance(expected, dict):
-                help_text = ("requires " if expected.get("required") else "expected ") + expected.get("type", "value")
+                text = f"{label} expected {expected.get('type', 'value')}"
                 if "minimum" in expected:
-                    help_text += f" in range {expected['minimum']} to {expected['maximum']}"
+                    text += f" in range {expected['minimum']} to {expected['maximum']}"
             else:
-                help_text = expected
-            text = (
-                message
-                if issue["argument"] == "arguments" and expected == message
-                else f"{issue['argument']} {help_text}"
-            )
+                text = message if argument == "arguments" and expected == message else f"{label} {expected}"
             if issue["argument"] in ("pool_action", "configuration_action", "compute_action"):
                 text += f". Run {self.prog} list to inspect saved entries"
             if hint := command_hint(self.prog, self._tokens, issue):
@@ -344,7 +356,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                 rejected = issue["rejected_value"]
                 what = "No command given" if rejected is None else f"Unknown command {rejected!r}"
                 text = f"{what}. Run `dot_bridge --help` to list commands"
-            elif issue["rejected_value"] is not None:
+            elif rejected is not None and repr(rejected) not in text:
                 text += f". Rejected value {issue['rejected_value']!r}"
             if not json_errors and server_line(parser, self):
                 self.exit(2, f"dot_bridge mcp cannot start: {server_cause(issue, message)}; {SERVER_REPAIR}\n")

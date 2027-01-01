@@ -116,6 +116,34 @@ def test_stdout_of_the_feed_has_events_only(tmp_path, capsys):
     assert not seen.out and json.loads(seen.err)["code"] == "validation_error"
 
 
+@pytest.mark.parametrize(
+    "line, said",
+    [
+        ("version --bad", "Unknown option '--bad'. See dot_bridge version --help."),
+        ("version --api-key=MARKER", "Unknown option '--api-key=[redacted]'."),
+        ("version surplus", "Extra positional argument 'surplus'. See dot_bridge version --help."),
+        ("compute status", "HANDLE is missing."),
+        ("compute job wait one", "JOB is missing."),
+        ("env ls", "PATH is missing."),
+        ("env stop", "--worker is missing."),
+        ("env", "Add a command, one of docker, start,"),
+        ("env docker", "Add a command, one of start, configure."),
+        ("compute job", "Add a command, one of start,"),
+        ("compute nonsense", "Unknown command 'nonsense'. Use one of up,"),
+        ("gateway", "ACTION is missing. Use one of start, status,"),
+        ("gateway nonsense", "ACTION takes one of start, status,"),
+        ("mcp --tool-set nope", "--tool-set takes one of workers, full, compute. Rejected value 'nope'."),
+        ("mcp --tool-set=", "Rejected value ''."),
+        ("mcp --max-result-chars 1.5", "--max-result-chars expected int. Rejected value '1.5'."),
+        ("mcp --max-result-chars a/b", "Rejected value '[redacted]'."),
+    ],
+)
+def test_the_words_name_what_is_missing_and_what_is_allowed(capsys, line, said):
+    assert cli.main([*line.split(), "--json"]) == 2
+    text = json.loads(capsys.readouterr().out)["error"]
+    assert said in text and "MARKER" not in text and text.endswith(" No work was admitted.")
+
+
 # --- refusals and partial answers of compute ---
 
 
