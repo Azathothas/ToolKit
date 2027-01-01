@@ -101,9 +101,15 @@ def test_offline_check(tmp_path):
         shim = kit / name
         shim.write_text("#!/bin/sh\n" + command + "\n")
         shim.chmod(0o755)
-    # The supervisor probe checks both the PID and its command line.
-    with subprocess.Popen(["bash", "-c", "read -r; :", "_run"], stdin=subprocess.PIPE) as supervisor:
+    # The supervisor probe checks both the PID and its command line, which is the installed program and `_run`.
+    program = vm / vm.name
+    program.write_text("#!/usr/bin/env bash\necho ready\nread -r\n")
+    program.chmod(0o755)
+    with subprocess.Popen([program, "_run"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as supervisor:
         try:
+            assert supervisor.stdout.readline() == b"ready\n"
+            shutil.copyfile(script, kit / "installed")
+            os.replace(kit / "installed", program)
             (state / vm.name / "super.pid").write_text(str(supervisor.pid))
             healthy = check()
             assert healthy.returncode == 0 and healthy.stdout.startswith("ok ")

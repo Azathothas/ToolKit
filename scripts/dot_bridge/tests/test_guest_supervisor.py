@@ -686,3 +686,22 @@ read -rt 20 < "$W/never.up" || exit 2
 if super; then exit 1; fi
 """
     assert bash(vm, body)[0] == 0
+
+
+@pytest.mark.parametrize("tag", ["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"])
+def test_the_supervisor_of_a_guest_from_an_earlier_release_is_known(vm, tmp_path, tag):
+    import history
+
+    place = "src/dot_bridge/guest_kit/vm/setup.bash"
+    earlier = (history.unpack(tmp_path / "earlier", "dot-bridge-v" + tag, place) / place).read_text(encoding="utf8")
+    (start,) = [line for line in earlier.splitlines() if '"$CMD" _run >>' in line]
+    program = vm / "dot-bridge-guest"
+    program.write_text(earlier.splitlines()[0] + '\ntouch "${0%/*}/run/began"\nread -rt 20 <> "${0%/*}/never"\n')
+    program.chmod(0o755)
+    body = f"""
+{start}
+for _ in $(seq 100); do [ ! -e "$R/began" ] || break; sleep 0.1; done
+[ "$(super)" = "$(cat "$R/super.pid")" ] && kill "$(super)"
+"""
+    code, said = bash(vm, body)
+    assert code == 0, said
