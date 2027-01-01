@@ -83,8 +83,13 @@ def clear(path):
 
 def write(path, text):
     stage = path.with_name(path.name + ".new")
-    clear(stage)
-    with stage.open("x") as file:
+    try:
+        file = stage.open("x")
+    except FileExistsError:
+        # A writer that was stopped left it, or a receiver put a link or a folder there. "x" follows neither.
+        clear(stage)
+        file = stage.open("x")
+    with file:
         file.write(text)
     if path.is_dir():
         clear(path)

@@ -677,3 +677,21 @@ def test_an_empty_end_needs_no_process_or_keeper_lookup(monkeypatch):
 
     monkeypatch.setattr(share_door, "ancestors", unexpected)
     assert share_door.end(set, unexpected) == (0, set())
+
+
+def test_writing_a_clean_stage_needs_no_removal(tmp_path, monkeypatch):
+    removed = []
+    clear = share_door.clear
+
+    def record(path):
+        removed.append(path)
+        clear(path)
+
+    monkeypatch.setattr(share_door, "clear", record)
+    path = tmp_path / "until"
+    share_door.write(path, "first")
+    assert not removed and path.read_text() == "first"
+    stage = tmp_path / "until.new"
+    stage.symlink_to(path)
+    share_door.write(path, "second")
+    assert removed == [stage] and path.read_text() == "second" and not stage.is_symlink()
