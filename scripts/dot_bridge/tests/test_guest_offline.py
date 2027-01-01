@@ -21,7 +21,7 @@ from dot_bridge import compute_guest as guest
 from dot_bridge import compute_tls
 from dot_bridge.errors import BridgeError
 from dot_bridge.event_sources import lease_changes
-from dot_bridge.guest_kit import guest_up, verify
+from dot_bridge.guest_kit import guest_up
 
 posix = pytest.mark.skipif(os.name == "nt", reason="needs Unix sockets")
 HANDLE = "env-" + "a" * 32
@@ -77,7 +77,7 @@ class Machine:
             ssh=self.ssh,
         ).items():
             monkeypatch.setattr(guest_up, name, value)
-        monkeypatch.setattr(verify, "verify_kit", lambda *a, **kw: None)
+        monkeypatch.setattr(guest_up.verify, "verify_kit", lambda *a, **kw: None)
 
     def end(self):
         if self.program:
