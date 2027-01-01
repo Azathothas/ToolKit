@@ -794,6 +794,7 @@ test_fix23_h2.py	424	test_terminal_failure_preserves_admission	PERSIST_TIMEOUT_S
 test_fix23_h2.py	435	test_terminal_failure_preserves_admission	time.sleep	0.02
 test_fix23_h3.py	98	test_retry_attempt_counts_usage	hedge.prepare(deadline)	1.0
 test_fix23_h3.py	299	test_pause_missing_after_restart	PAUSE_WAIT_S	0.05
+test_fix23_h3.py	349	test_operator_lookup_preserves_unsent_tool_result	dot_bridge.provider_bridge.PAUSE_WAIT_S	0.01
 test_fix23_h3.py	356	test_quiet_hedge_headers	h.config.update(sse_keepalive_seconds)	0.05
 test_fix23_h3.py	356	test_quiet_hedge_headers	h.config.update(confirm_wait_seconds)	0.0
 test_fix23_h3.py	362	test_quiet_hedge_headers	httpx.Client(timeout)	2.0
@@ -1096,6 +1097,7 @@ test_group_door.py	250	test_a_machine_that_leaves_opens_nothing_any_more_and_its
 test_group_door.py	309	test_a_restart_keeps_names_and_keys_and_the_door_comes_back	time.sleep	2.0
 test_group_door.py	419	test_removing_an_unreachable_member_keeps_other_logins_and_detached_work	shell sleep	120.0
 test_group_door.py	419	test_removing_an_unreachable_member_keeps_other_logins_and_detached_work	shell sleep	120.0
+test_guest_files.py	658	test_a_retried_fetch_can_overlap_the_lost_reply	retry.result(timeout)	1.0
 test_guest_offline.py	93	Machine.boot	embedded time.sleep	600.0
 test_guest_offline.py	119	Machine.spawn	time.sleep	0.01
 test_guest_offline.py	132	Machine.call	time.sleep	0.01

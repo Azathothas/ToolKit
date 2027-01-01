@@ -161,7 +161,9 @@ Back these up yourself. Keep all names for one hard-linked file under a single t
 
 After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
 It refuses while something lies only there: files, stopped containers or late changes. It names the changed entries in `/workspace` and counts other files or containers that do not fit the list.
-Copy what you need with the printed commands. Then end the machine with `compute down NAME-old --yes`.
+Copy what you need with the printed commands. Look up the name of the previous machine in `compute list` first.
+If `NAME-old` was taken, it has a number, for example `NAME-old-2`, and `NAME-old` is another machine.
+Then end it with `compute down` and that name.
 
 After the copy, `--end-old` still refuses, because the files arrive under another name.
 It also refuses when the new machine has ended or lost its disk, because the workspace then exists only on `NAME-old`.
@@ -182,7 +184,7 @@ A downgrade can warn about indefinite renewal on machines retained by a previous
 - `dot_bridge compute replace NAME` compares four candidates, copies the workspace with checks and gives your name to the best one.
 - The machine before the replacement stays as `NAME-old` until its lease ends, and `--end-old` ends it at once.
 - After a finished replacement, `compute replace NAME --end-old --yes` ends the kept machine and leases nothing.
-- After that, `--end-old` refuses while something lies only on the old machine: copy it, then use `compute down NAME-old --yes`.
+- After that, `--end-old` refuses while something lies only on the old machine: copy it, look up its name in `compute list`, then use `compute down` with that name.
 - If the new machine ends or loses its disk, `NAME-old` counts as the only copy of the workspace and is not ended unasked.
 - Without sudo, a different owner or access list blocks purchase. The preview names the affected paths.
 - A file that changes during a replacement starts its copy again, and the machine that you already pay for stays in use.
