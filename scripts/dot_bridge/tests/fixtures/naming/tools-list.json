@@ -2948,7 +2948,7 @@
           "include_text": {
             "type": "boolean",
             "default": true,
-            "description": "false: only total_bytes."
+            "description": "false: only UTF-8 total_bytes."
           },
           "verbose": {
             "type": "boolean"
@@ -3031,11 +3031,11 @@
           },
           "extract_files": {
             "type": "boolean",
-            "description": "Write its FILE blocks to dest."
+            "description": "Write FILE blocks to dest."
           },
           "export_artifacts": {
             "type": "boolean",
-            "description": "Save its files to dest."
+            "description": "Save files to dest."
           },
           "unpublished_only": {
             "type": "boolean"

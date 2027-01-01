@@ -403,7 +403,7 @@ LIST_DESCRIPTION = "List workers and unread answers"
 
 
 WAIT_PREVIEW_CHARS = 160
-WAIT_TEXT_DESCRIPTION = "false: only total_bytes."
+WAIT_TEXT_DESCRIPTION = "false: only UTF-8 total_bytes."
 
 
 def wait_description() -> str:
