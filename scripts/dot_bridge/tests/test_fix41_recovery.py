@@ -1038,7 +1038,7 @@ def saved(**fields):
         ({"isIdle": True, "idleAfterTurnId": TURN}, [message(ANSWER)], ("admitted", "ended")),
         ({"isIdle": False}, [message(ANSWER, FINAL)], ("admitted", "completed")),
         ({"status": "idle"}, None, ("unanswered", None)),
-        ({"isIdle": True, "idleAfterTurnId": TURN}, None, ("admitted", "ended")),
+        ({"isIdle": True, "idleAfterTurnId": TURN}, None, ("incomplete", None)),
         ({"isIdle": True, "idleAfterTurnId": "turn-0"}, None, ("unanswered", None)),
         (None, None, ("unanswered", None)),
     ],
@@ -1239,13 +1239,16 @@ def test_gateway_names_the_wait_of_a_failed_seed(h, monkeypatch):
         assert 0 < int(reply.headers["retry-after"]) <= 60
 
 
-def test_pooled_receipt_survives_disconnect_while_reading_final_items(tmp_path):
+@pytest.mark.parametrize("failure", [httpx.ReadError("Disconnected during ListItems"), unknown("LIST_ITEMS")])
+@pytest.mark.parametrize("listed_error", [False, True])
+def test_pooled_receipt_survives_disconnect_while_reading_final_items(tmp_path, failure, listed_error):
     service = Service()
     service.ended()
     service.items = [message(ANSWER, FINAL)]
     receipt = replay.Receipt(tmp_path / ("a" * 64 + ".json"))
     receipt.save(**saved(state="active", phase="admitted", turn_id=TURN, pooled="member", safe=False))
-    service.items_error = httpx.ReadError("Disconnected during ListItems")
+    service.turns_error = unknown() if listed_error else None
+    service.items_error = failure
     result = replay.lookup(service, THREAD, receipt.data)
     assert not receipt.retire(result, require_proof=True, asb=service, thread=THREAD)
     service.items_error = None

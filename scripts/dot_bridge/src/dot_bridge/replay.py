@@ -441,7 +441,7 @@ def _lookup(asb, thread, saved, *, owner=False):
             return _pinned(asb, thread, pinned) or Lookup("unlisted")
         if saved.get("pooled") and not saved.get("safe"):
             found = _pinned(asb, thread, pinned)
-            if found and found.status in TERMINAL_STATUSES:
+            if found and (found.status in TERMINAL_STATUSES or found.outcome == "incomplete"):
                 return found
         return Lookup()
     matches = []
@@ -554,6 +554,9 @@ def _pinned(asb, thread, turn):
     except AnswerUnreadableError as exc:
         if transport_failure(exc):
             raise
+        if exc.__cause__ is not None:
+            # An idle state cannot tell whether the items we failed to read contain a final answer.
+            return Lookup("incomplete")
         return Lookup("admitted", "ended", turn)
     except Exception:
         return None
