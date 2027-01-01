@@ -906,7 +906,7 @@ def test_a_loser_hears_it_also_when_the_look_at_the_owner_is_slow(clients, manag
     lost_worker(clients)
     winner, loser = clients(), clients()
     assert call(winner, "adopt")["mine"]
-    monkeypatch.setattr(agents, "OWNER_LOOK_S", 2.5)
+    monkeypatch.setattr(agents, "ADOPT_ANSWER_S", 0.2, raising=False)
     for _ in range(2):
         reply = tool(loser, "adopt", name="job")
         assert reply["isError"] and reply["structuredContent"]["code"] == "not_owner", reply

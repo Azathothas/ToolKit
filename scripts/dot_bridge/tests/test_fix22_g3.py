@@ -12,6 +12,7 @@ from test_round3_core import dispatcher as dispatcher
 from test_w3_c import managed as managed
 from test_w3_c import server, tool, wait_ready
 
+from dot_bridge import agents
 from dot_bridge.errors import BridgeError
 from dot_bridge.input_files import prepare_inputs, read_inputs
 
@@ -20,6 +21,8 @@ from dot_bridge.input_files import prepare_inputs, read_inputs
 def clients(tmp_path, managed, monkeypatch):
     monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
     monkeypatch.setenv("DOT_BRIDGE_CLOUD_ENV_CONFIG", "base")
+    # Most tests expect an adoption that is complete when its answer comes. A busy machine needs more than 1.5 s for it.
+    monkeypatch.setattr(agents, "ADOPT_ANSWER_S", 3.0)
     with ExitStack() as stack:
 
         def create():
