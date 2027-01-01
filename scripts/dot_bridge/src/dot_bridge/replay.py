@@ -2448,6 +2448,25 @@ def resolve(home, ref, asb=None, *, confirm_not_admitted=False):
             raise ValueError(
                 "The interrupted request cannot resume. Check its result before starting a new conversation."
             )
+        if (
+            saved.get("pooled")
+            and not saved.get("safe")
+            and (saved.get("client_message_id") or saved.get("turn_id"))
+            and "first_seen" in saved
+            and receipt.wait_limit()
+        ):
+            # The operator can extend observation, never authorize a duplicate.
+            now = time.time()
+            renewal = dict(first_seen=now, reconcile_at=0, resolve_requested=True)
+            if "outage_started" in saved:
+                renewal.update(outage_started=now, outage_seconds=0, blocked_until=0)
+            receipt.save(**(saved | renewal))
+            return dict(
+                status="recovery_requested",
+                cleared=False,
+                lookup=result.outcome,
+                suggested_action="Retry the original request to keep checking the same turn.",
+            )
         if receipt.delivery_blocked(result):
             return dict(
                 status="blocked",

@@ -3752,7 +3752,7 @@ class WorkerBridge:
             error = _no_history()
             error.turn_closed = "dropped"
             raise error
-        if saved and not receipt.safe:
+        if saved and not receipt.safe and not receipt.pooled:
             error = receipt.blocked()
             error.reason = "prior_turn_unverified"
             raise error
@@ -3763,8 +3763,19 @@ class WorkerBridge:
         # pool proves that no newer request runs on it.
         thread = replay.saved_thread(st.pool.home, saved) if saved and receipt.pooled else None
         stopped = saved.get("stop_requested")
-        if stopped or thread and not over:
+        require_terminal = saved and not receipt.safe
+        if stopped or require_terminal or (thread and not over):
             checked = receipt.evidence(st.pool.asb, thread)
+            if require_terminal and not stopped:
+                # A missing worker does not prove its remote turn ended. Only the original
+                # turn or dispatch identity can authorize replacing a pooled submission.
+                if (
+                    not (saved.get("turn_id") or saved.get("client_message_id"))
+                    or checked.outcome != "admitted"
+                    or checked.status not in replay.TERMINAL_STATUSES
+                ):
+                    raise receipt.unresolved(schedule=False)
+                over = True
             if stopped and (
                 checked.turn_id != stopped or checked.status not in (*replay.TERMINAL_STATUSES, "in_progress")
             ):
@@ -4095,6 +4106,8 @@ class WorkerBridge:
                 ):
                     raise
                 receipt.answered()
+                if exc.code == "worker_lost" and receipt.pooled and not receipt.safe:
+                    raise TurnLost(over=False) from exc
                 if exc.code != "busy":
                     raise receipt.unresolved() from exc
                 # Another gateway holds the worker. Nobody asked about its turn.
@@ -4145,7 +4158,9 @@ class WorkerBridge:
             # The turn ended around a lost tool delivery. The request still has the result.
             raise TurnLost()
         if not turn:
-            raise receipt.unresolved()
+            # The short grace permits isolated rebuilds. A pooled request that cannot
+            # rebuild must keep checking its original message until the recovery deadline.
+            raise receipt.unresolved(schedule=not (receipt.pooled and not receipt.safe and receipt.due()))
         if submitted:
             # RespondServerRequest can time out after commit. A disconnected
             # driver defers Attach while it still believes the old call pending.
