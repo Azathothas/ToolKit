@@ -246,6 +246,7 @@ OWNERS = {
             "compute quiet": "compute quiet LEASE --until 2027-01-01T12:00Z",
             "compute keep": "compute keep LEASE --for 48h --json",
             "compute list": "compute list --json",
+            "compute reservations": "compute reservations --json",
             "compute top": "compute top --json",
             "compute assign": 'compute assign LEASE "build team"',
             "compute each": "compute each -- uptime",

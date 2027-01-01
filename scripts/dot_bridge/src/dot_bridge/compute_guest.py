@@ -15,7 +15,7 @@ from pathlib import Path
 from .compute_exchange import host_command
 from . import compute_keys
 from .cloud_env import check_command
-from .cloud_worker_env import require_compute_config
+from .cloud_worker_env import COMPUTE_CONFIG_NAME, require_compute_config
 from .compute_draft import local, operation, require
 from .compute_errors import stderr_detail
 from .compute_machine import OLD_BUILDS, OLD_KERNELS, old_kernel, old_kernel_lines, old_router  # noqa: F401
@@ -210,6 +210,8 @@ def execute(manager, row, argv, timeout, **kwargs):
         # The kit reports its stage, program, exit status and a scrubbed stderr tail (CMP-17). The timer starts a guest
         # that does not run or answer, and asks again after any other failure.
         detail = stderr_detail(reply.get("stderr"), child=True, limit=800)
+        if OTHER_IMAGE.search(detail):
+            detail = other_image_text(row["compute"])
         require(
             False,
             "Guest kit operation failed. " + (detail or "Check the private installer log."),
@@ -225,6 +227,23 @@ def execute(manager, row, argv, timeout, **kwargs):
 def kit_pins(files):
     lines = (line.split()[0] for line in files["pins.env"].decode().splitlines() if line.startswith("PIN_"))
     return dict(line.split("=", 1) for line in lines)
+
+
+# stage.py found a file in the image that no pin of this program names. podnet is not in the list: a start fetches it.
+OTHER_IMAGE = re.compile(r"\bincorrect guest artifact: (?:setup\.sh|kit\.pin|resize2fs|debugfs|e2fsck)\b")
+
+
+def image_command(member):
+    """The command that makes the image of this lease's configuration again."""
+    name = (member.get("publication") or {}).get("name") or COMPUTE_CONFIG_NAME
+    return f'dot_bridge configuration update --compute-configuration "{name}"'
+
+
+def other_image_text(member):
+    return (
+        "The image of this configuration was made by a newer version of dot_bridge. Use that "
+        f"version, or make the image again with {image_command(member)}."
+    )
 
 
 def input_digests(files):

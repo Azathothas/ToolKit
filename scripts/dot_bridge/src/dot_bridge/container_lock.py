@@ -194,7 +194,15 @@ class ContainerLock:
         )
 
     def acquire(
-        self, *, client: str, session: str, worker: str, timeout: float = 10, retiring=None, generation=None
+        self,
+        *,
+        client: str,
+        session: str,
+        worker: str,
+        timeout: float = 10,
+        retiring=None,
+        generation=None,
+        profile_home=None,
     ) -> dict[str, Any]:
         """Take the slot for `worker` or refuse at once with cloud_env_busy (holder, retry_after_s). The
         same session and worker re-acquire idempotently."""
@@ -211,7 +219,7 @@ class ContainerLock:
                     if not stale and (not same or self.durable or rec.get("state") == "stopping"):
                         if self.durable:
                             self.want()
-                        raise self._busy(rec)
+                        raise self._busy(rec, profile_home)
                 wait = self.cooldown_left()
                 if wait > 0:
                     raise CloudEnvBusyError("Cloud capacity temporarily unavailable.", retry_after=math.ceil(wait))
@@ -249,7 +257,7 @@ class ContainerLock:
         since = rec.get("since")
         return max(0, int(self.clock() - since)) if type(since) in (int, float) else 0
 
-    def _busy(self, rec: dict[str, Any]) -> CloudEnvBusyError:
+    def _busy(self, rec: dict[str, Any], profile_home=None) -> CloudEnvBusyError:
         """Name the holder, how long it has held the slot, and the step that frees it."""
         held = self.held_s(rec)
         stopping = rec.get("state") == "stopping"
@@ -269,7 +277,11 @@ class ContainerLock:
                 f"{SLOT_HELD_BY} {who} for {held} s. If that worker is done, close it with worker_close, "
                 f"or retry in about {HELD_RETRY_S} s."
             )
-        err = CloudEnvBusyError(what, retry_after=HELD_RETRY_S)
+        from .slot_holders import contention, reservation_text
+
+        info = contention(self, rec, profile_home)
+        err = CloudEnvBusyError(what + " " + reservation_text(info), retry_after=HELD_RETRY_S)
+        err.details.update({k: v for k, v in info.items() if k != "holder"})
         err.details = {**err.details, "holder": who, "held_s": held, "state": rec.get("state", "held")}
         if not self.durable:
             err.details.update(holder=rec.get("holder"), worker=rec.get("worker"))

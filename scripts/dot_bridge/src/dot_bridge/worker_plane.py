@@ -1884,6 +1884,26 @@ def _pid_alive(pid):
     return alive(pid)
 
 
+def owner_locked(path):
+    # FileLock can create, truncate or unlink the lease file. A shared lock
+    # on its existing first byte detects the exclusive owner without writing.
+    try:
+        with path.open("rb") as lease:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(lease.fileno(), msvcrt.LK_NBRLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lease.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
 def _fork_owner(registry, slot, held):
     path = registry.root / "managed-owner.json"
     try:
@@ -2326,6 +2346,8 @@ def _reconcile_account_fork(
         "phase": "unknown",
         "owner_liveness": "unknown",
         "age_s": age,
+        "acquired_at": held.get("acquired_at"),
+        "inspect_command": "dot_bridge compute list --json",
         "retry_after_s": 120,
         "recovery": f'dot_bridge --codex-home "{home}" env gc --json',
     }
@@ -2415,7 +2437,7 @@ def recheck_account_reservation(home, backend, asb, expected):
 
 def managed_worker_block(rows, khash=None):
     for h, row in rows.items():
-        if h == khash or (row.get("environment") or {}).get("mode") != "managed":
+        if h == khash or row.get("compute_released") or (row.get("environment") or {}).get("mode") != "managed":
             continue
         live = row.get("status") in CONTAINER_HOLDING_STATES
         pending = row.get("status") == "archived" and row.get("container") not in ("stopped", "not_provisioned")
@@ -2435,18 +2457,38 @@ def standalone_blocks_managed(lease):
 
 def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry=None, gate=None):
     from .env_access import Environments
-    from .slot_holders import holder, shared_holder, unknown_holder
+    from .slot_holders import holder, shared_holder, unknown_holder, reservation_info
+    from .reservations import previous_claims, recover_dead
 
-    if worker := managed_worker_block(rows, khash):
-        keys = [key for key in rows if key.startswith(worker["holder"])]
-        label = holder(home, keys[0], "worker") if len(keys) == 1 else unknown_holder()
-        return {**worker, "holder": label}
+    root = compute_root(home, asb)
     leases = Environments(home, backend, asb)
+
+    def describe(label, key, lease=None):
+        info = reservation_info(home, root)
+        if info["holder"] != label:
+            with suppress(BridgeError, OSError, ValueError, Timeout):
+                for claim in previous_claims(leases, root):
+                    if claim.key == key:
+                        return dict(claim.describe(), account_changed=True)
+            info.update(holder=label, acquired_at=None, owner_liveness="unknown")
+        elif info["owner_liveness"] == "dead" and recover_dead(leases, root, key, lease=lease, gate=gate):
+            return None
+        return info
+
+    while worker := managed_worker_block(rows, khash):
+        keys = [key for key in rows if key.startswith(worker["holder"])]
+        if len(keys) != 1:
+            return {**worker, "holder": unknown_holder()}
+        key = keys[0]
+        if info := describe(holder(home, key, "worker"), key):
+            return {**worker, **info}
+        rows = {h: r for h, r in rows.items() if h != key}
     for handle, row in leases.records().items():
         if standalone_blocks_managed(row):
             label = unknown_holder() if row.get("reservation_released") else holder(home, handle, row["mode"])
-            return {"state": "held", "reason": "standalone", "retry_after_s": 120, "holder": label}
-    slot = ContainerLock.compute(compute_root(home, asb))
+            if info := describe(label, handle, row):
+                return {"state": "held", "reason": "standalone", "retry_after_s": 120, **info}
+    slot = ContainerLock.compute(root)
     detail = reconcile_managed_fork(home, backend, asb, registry=registry, gate=gate)
     held = slot.holder()
     if held and (not khash or held.get("session") != rows.get(khash, {}).get("compute_owner")):
@@ -2739,23 +2781,7 @@ class WorkerPool:
         if owner == self.owner:
             return True
         path = self.root / (owner + ".owner")
-        # FileLock can create, truncate or unlink the lease file. A shared lock
-        # on its existing first byte detects the exclusive owner without writing.
-        try:
-            with path.open("rb") as lease:
-                if os.name == "nt":
-                    import msvcrt
-
-                    msvcrt.locking(lease.fileno(), msvcrt.LK_NBRLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(lease.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except FileNotFoundError:
-            return False
-        except OSError:
-            return True
-        return False
+        return owner_locked(path)
 
     def _reconcile_rows(self, rows):
         now = self.clock()
@@ -5065,7 +5091,7 @@ class WorkerPool:
                     # Publish proof before taking the durable slot. A crash before the fork journal
                     # opens must still leave the next process enough evidence to release this claim.
                     if held := slot.holder():
-                        raise slot._busy(held)
+                        raise slot._busy(held, self.home)
                     _atomic_write_json(
                         self.root / "managed-owner.json",
                         {
@@ -5078,7 +5104,7 @@ class WorkerPool:
                             "process_start": _process_start(os.getpid()),
                         },
                     )
-                    slot.acquire(client="managed", session=owner, worker=khash)
+                    slot.acquire(client="managed", session=owner, worker=khash, profile_home=self.home)
                     claim = _ForkReservation(slot, khash, owner)
                 self._reserve_slot(key, evict=_spare_for is None)
             except BaseException:
@@ -5410,18 +5436,28 @@ class WorkerPool:
             ) from exc
         try:
             holder = self.container_holder(khash)
-            if not holder and (busy := self.managed_slot_busy()):
-                raise CloudEnvBusyError("Managed slot unavailable.", retry_after=busy["retry_after_s"])
+            busy = self.managed_slot_busy()
+            if holder and not busy:
+                holder = self.container_holder(khash)
+            if not holder and busy:
+                from .slot_holders import reservation_text
+
+                raise CloudEnvBusyError(
+                    "Managed slot unavailable. " + reservation_text(busy), retry_after=busy["retry_after_s"]
+                )
         except BaseException:
             gate.release()
             raise
         if holder is not None:
             gate.release()
+            from .slot_holders import reservation_text
+
+            info = busy or {}
             raise CloudEnvBusyError(
                 f"Container Dot worker {holder[:12]} holds the container fork slot for this workspace "
                 "for the bridge host's OS user. Close it "
                 f"(`dot_bridge dot-worker close {holder[:12]}` or worker_close) and retry in a few minutes: an "
-                "archived worker's container frees its slot only after it stops.",
+                "archived worker's container frees its slot only after it stops. " + reservation_text(info),
                 retry_after=CLOUD_ENV_BUSY_RETRY_S,
             )
         return gate

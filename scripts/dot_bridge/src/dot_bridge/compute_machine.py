@@ -905,6 +905,7 @@ def table(report):
                     lines.append(f"{name}: {text}")
     else:
         lines = ["No compute lease. dot_bridge compute up NAME starts one."]
+    lines.extend(item["detail"] for item in report.get("previous_reservations", ()))
     for resource in report["resources"]:
         if resource["kind"] == "ended_machine":
             lines.append(f"WARNING: {resource['reason']}")

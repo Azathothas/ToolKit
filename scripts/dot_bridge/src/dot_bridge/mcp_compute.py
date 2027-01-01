@@ -572,6 +572,12 @@ def _stdio_inventory(report, rows, owned):
                 occupied.append(dict(state=row.get("state"), holder=row["holder"]))
         visible.append(row)
     out = dict(report)
+    if "previous_reservations" in out:
+        out["previous_reservations"] = [
+            item
+            for item in out["previous_reservations"]
+            if item["holder"]["kind"] == "worker" or item["holder"]["handle"] in owned
+        ]
     if not any(r.get("service_unreachable") for r in visible):
         out.pop("disturbance", None)
     for key in ("errors", "error_classes"):
@@ -632,7 +638,17 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
                 {
                     **{
                         k: r[k]
-                        for k in ("kind", "name", "state", "holder", "service_unreachable")
+                        for k in (
+                            "kind",
+                            "name",
+                            "state",
+                            "holder",
+                            "service_unreachable",
+                            "acquired_at",
+                            "owner_liveness",
+                            "inspect_command",
+                            "reservation_command",
+                        )
                         if r.get(k) is not None
                     },
                     **({"managed_here": False, "reason": r["reason"]} if r.get("managed_here") is False else {}),

@@ -1035,6 +1035,17 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "management commands. Inspect the gateway with gateway status.",
     )
     inventory_parser.add_argument("--offline", action="store_true", help="Only inspect local records.")
+    reservations = compute_actions.add_parser(
+        "reservations",
+        parents=[sub_globals],
+        help="Inspect local reservations and release one whose container cannot be checked.",
+    )
+    reservations.add_argument(
+        "--release", metavar="REF", help="Show this exact reservation and how to confirm release."
+    )
+    reservations.add_argument(
+        "--yes", action="store_true", help="Confirm the container is gone and return only its local slot."
+    )
     assign = compute_actions.add_parser(
         "assign", parents=[sub_globals], help="Record who uses a lease in compute top. Grants no access."
     )
@@ -3265,6 +3276,7 @@ def _doctor_report(args, pctx, cli_info, binary):
     checks["tailnet"] = {"credential_kind": TailnetConfig(TailnetConfig.credential_path()).credential_kind()}
 
     checks["environments"] = doctor_cleanup(pctx.codex_home, args)
+    advisories.extend(item["detail"] for item in checks["environments"].get("previous_reservations", ()))
     fork = checks["environments"].get("managed_slot", {})
     if fork.get("recovery") and fork["owner_liveness"] != "alive":
         issues.append(f"Managed fork owner status is {fork['owner_liveness']}. Run {fork['recovery']}.")
@@ -4706,6 +4718,12 @@ def main(argv: list[str] | None = None) -> int:
                 from .env_access import Environments
 
                 manager = Environments(pctx.codex_home, backend, asb)
+                if args.compute_action == "reservations":
+                    from .reservations import command as reservations_command
+
+                    report, code = reservations_command(manager, args.release, yes=args.yes)
+                    _emit(report, as_json=args.as_json)
+                    return code
                 if path := getattr(args, "tailscale_credential_file", None):
                     manager.tailscale_credential_file = str(Path(path).expanduser().resolve())
                 if args.compute_action in (
@@ -5108,6 +5126,7 @@ def main(argv: list[str] | None = None) -> int:
                         asb,
                         pctx.codex_home,
                         args.names,
+                        backend=backend,
                         default=args.default_configuration,
                         dry_run=args.dry_run,
                         yes=args.yes,

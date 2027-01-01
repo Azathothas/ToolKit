@@ -131,6 +131,11 @@ After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The serv
 
 
 Doctor checks approved drafts at 30-second intervals. Explicit garbage collection can check sooner.
+After a change of sign-in, `dot_bridge compute list` and doctor name the reservations left behind under `previous_reservations`. The new sign-in cannot verify them.
+When admission finds a dead worker or session, it checks for a deleted container. Process exit and elapsed time alone never return a durable slot.
+Online listings, doctor and configuration deletion return a reservation when the service confirms deletion. Offline views leave it alone.
+If the service cannot confirm its state, run `dot_bridge compute reservations`, then `dot_bridge compute reservations --release REF`. Check the holder and verify the container is gone before repeating with `--yes`. This releases only that local claim.
+Run `dot_bridge compute list --json` to see the verified holder, profile, acquisition time and owner liveness. Unknown means the evidence is missing or ambiguous.
 Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspection alone cannot release it."""
 
 GATEWAY_GUIDE = """### Gateway checks and streaming
@@ -2446,7 +2451,8 @@ If enrollment returns HTTP 403, ask the operator. The operator checks tag owners
 R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH steps.
 
 1. Check `dot_bridge compute list --json`. On an occupied slot, read `holder.handle`, `holder.profile` and
-   `holder.kind`. Leave an unverified holder alone.
+   `holder.kind`. Leave an unverified holder alone. Check `acquired_at` and `owner_liveness` before using the
+   reported `inspect_command`. To review a previous sign-in, run `dot_bridge compute reservations` in the holder's profile.
    - Use a separate lease per subagent when draft slots permit.
    - Otherwise the subagents share one guest. Give each a separate tmux window and output directory.
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
@@ -3698,7 +3704,8 @@ to override it for one lease.
 
 Use one number with one unit from `30m` through `330m`. A later `keep` keeps the
 lead of the lease until `--off`. A wrong `keep_lead` in the file is not used: 3 hours apply, and status, top and
-doctor show a warning. `extend --all` lists an ending, replaced or expired lease as skipped.
+doctor show a warning. If the stored end of a keep is damaged, the lease is renewed until `--off`, and status and top
+name the repair. `extend --all` lists an ending, replaced or expired lease as skipped.
 
 ### Lease expiry warnings
 

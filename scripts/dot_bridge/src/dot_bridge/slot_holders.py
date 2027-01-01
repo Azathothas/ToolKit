@@ -278,3 +278,89 @@ def local_holders(home):
         )
     except _UNREADABLE:
         return []
+
+
+INSPECT = "dot_bridge compute list --json"
+
+
+def reservation_facts(home, lock, held, label):
+    """Only check process evidence in the verified holder's profile."""
+    from .worker_plane import WorkerRegistry, _fork_owner, owner_locked
+    from .container_lock import _hash, _pid_alive
+
+    live = "unknown"
+    try:
+        profile = label.get("profile")
+        candidate = (
+            home
+            if profile == holder_profile(home)
+            else next((p for p, name in (_profiles() or {}).items() if name == profile), None)
+        )
+        if candidate and label.get("handle"):
+            root = candidate / ".dot_bridge"
+            if label["kind"] == "worker":
+                registry = WorkerRegistry(root / "workers")
+                live, _ = _fork_owner(registry, lock, held)
+                row = _local_record(registry.path).get("workers", {}).get(held["worker"], {})
+                owner = row.get("owner")
+                if (
+                    row.get("compute_owner") == held.get("session")
+                    and isinstance(owner, str)
+                    and re.fullmatch("[a-f0-9]{32}", owner)
+                ):
+                    live = "alive" if owner_locked(registry.root / (owner + ".owner")) else "dead"
+            elif label["kind"] == "agent" and held.get("host_hash") == _hash(lock.host) and held.get("pid"):
+                live = "alive" if _pid_alive(held["pid"]) else "dead"
+            elif label["kind"] in ("fork", "draft"):
+                lease = root / "env" / (label["handle"] + ".owner")
+                if lease.exists():
+                    live = "alive" if owner_locked(lease) else "dead"
+    except (*_UNREADABLE, OverflowError):
+        pass
+    profile = label.get("profile")
+    inspect = INSPECT
+    if label.get("kind") != "agent" and isinstance(profile, str) and profile != "current" and _NAME.fullmatch(profile):
+        inspect = f"dot_bridge --profile {profile} compute reservations"
+    return dict(acquired_at=held.get("acquired_at"), owner_liveness=live, inspect_command=inspect)
+
+
+def reservation_text(info):
+    label = info.get("holder")
+    if not isinstance(label, dict):
+        label = {}
+    return (
+        f"{label.get('kind', 'worker')} {label.get('handle') or 'unknown'}, profile {label.get('profile') or 'unknown'}, "
+        f"since {info.get('acquired_at') or 'unknown'}, owner process {info.get('owner_liveness', 'unknown')}. Run {info.get('inspect_command', INSPECT)}."
+    )
+
+
+def reservation_info(home, root, config=None):
+    lock = ContainerLock.compute(root, config)
+    held = lock.holder() or {}
+    label = shared_holder(home, lock.dir, held, member_root=root)
+    return dict(holder=label, **reservation_facts(home, lock, held, label))
+
+
+def contention(lock, held, home=None):
+    """An atomic acquisition can lose even after a successful preview."""
+    if lock.durable:
+        root = lock.dir.parent
+        if home is None:
+            from .profiles import default_codex_home
+
+            home = (
+                root.parent.parent.parent
+                if root.name == "offline" and root.parent.name == "compute"
+                else default_codex_home()
+            )
+        label = shared_holder(home, lock.dir, held, member_root=root)
+    else:
+        home = lock.dir.parent
+        label = profile_holder(home, held)
+    return dict(holder=label, **reservation_facts(home, lock, held, label))
+
+
+def draft_description(home, asb, config):
+    from .container_lock import compute_root
+
+    return reservation_text(reservation_info(home, compute_root(home, asb), config))

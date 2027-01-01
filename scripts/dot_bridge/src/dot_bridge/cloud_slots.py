@@ -51,7 +51,10 @@ from .cloud_worker_env import (
     read_selection,
     verify,
 )
-from .container_lock import ContainerLock, compute_root, draft_mutex
+from .slot_holders import reservation_info, reservation_text, draft_description
+from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
+from .compute_draft import absent
+from .fork_ledger import epoch_of
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .upstream import check_status, request_deadline, require_identity
 from .worker_plane import WorkerRegistry, short_hash
@@ -121,7 +124,12 @@ def _decide(asb, home, cfg, spec, not_in_use=False):
     if _slot_busy(asb, home, cfg, cfg["id"]):
         held = (ContainerLock.compute(compute_root(home, asb), cfg["id"]).holder() or {}).get("worker")
         who = f"the lease {held}" if held else "a lease"
-        return "skip", f"{who} on this computer holds it. dot_bridge env gc shows and ends an unfinished one", None
+        return (
+            "skip",
+            f"{who} on this computer holds it. dot_bridge env gc checks unfinished leases. "
+            + draft_description(home, asb, cfg["id"]),
+            None,
+        )
     if done:
         return "current", "has the setup of this version", None
     if foreign:
@@ -266,6 +274,87 @@ def _update_one(asb, home, service, ident, name, row, timeout_s, not_in_use=Fals
         row["cleanup"] = out["cleanup"].get("state", "pending")
 
 
+START_S = 3600
+
+
+def _taken_at(held):
+    """When the reservation was taken. `since` is the time of the last change: a stop that is not verified moves it."""
+    return epoch_of(held.get("acquired_at") or held.get("since"))
+
+
+def _made_later(asb, home, ident, held):
+    """Whether this computer made the configuration after the container of this reservation had started on another."""
+    taken = _taken_at(held)
+    try:
+        return taken is not None and made_here(asb, home, ident).stat().st_mtime > taken + START_S
+    except OSError:
+        return False
+
+
+def _container_gone(asb, env, shared):
+    """Whether the service says, for the account in use, that this container does not exist any more.
+
+    `shared`: the reservation can be that of another member of the workspace, and the service can hide his container
+    behind "not found". Then only the phase counts."""
+    try:
+        reply = asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
+    except AsbRpcError as exc:
+        return absent(exc) and not shared
+    except (BridgeError, httpx.HTTPError, OSError):
+        return False
+    spec = _field(reply, "spec") if isinstance(reply, dict) else None
+    parts = [part for part in (reply, spec) if isinstance(part, dict)]
+    parts += [seen for part in parts if isinstance(seen := _field(part, "observations"), dict)]
+    named = {part[key] for part in parts for key in ("environment_id", "environmentId") if key in part}
+    phases = {str(part["phase"]) for part in parts if part.get("phase") is not None}
+    if any(part.get(key) for part in parts for key in ("error", "partial", "hasMore", "has_more", "next_cursor")):
+        return False
+    return bool(phases) and phases <= {"PHASE_DELETED", "deleted"} and named <= {env}
+
+
+def _settle_other_profile(manager, root):
+    """Ask with the current sign-in for a container recorded by exactly one other profile."""
+    from .env_access import Environments
+    from .reservations import Claim
+    from .slot_holders import _profiles
+    from .fileio import read_shared
+    from .worker_plane import _parse_registry
+
+    slot = ContainerLock.compute(root)
+    held = slot.holder()
+    if not held or held.get("worker") == held.get("session"):
+        return
+    matches = []
+    for home in set(_profiles() or {}) | {manager.home}:
+        path = home / ".dot_bridge/workers/registry.json"
+        try:
+            row = _parse_registry(read_shared(path)).get(held["worker"])
+        except FileNotFoundError:
+            continue
+        except (ValueError, OSError, BridgeError):
+            return
+        if row and row.get("compute_owner") == held["session"]:
+            matches.append((home, row))
+    if len(matches) != 1:
+        return
+    home, row = matches[0]
+    if home == manager.home or row.get("compute_account") != root.name or not row.get("stop_environment_id"):
+        return
+    workspace = workspace_root(root)
+    shared = slot.dir.parent == workspace and any(workspace.parent.glob(f"members/*/{root.name}"))
+    if (
+        _container_gone(manager.asb, row["stop_environment_id"], shared)
+        and compute_root(manager.home, manager.asb) == root
+    ):
+        owner = Environments(home, None, manager.asb)
+        if Claim(owner, slot, held, row, "worker").release("service confirmed deletion"):
+            return
+    # This local deletion report can name the unique record even for a legacy workspace slot.
+    from .slot_holders import holder
+
+    return held, holder(home, held["worker"], "worker")
+
+
 def _container_on(manager, root, home, ident):
     """Whether the managed container of this account can run on this configuration. Unknown counts as yes."""
     held = ContainerLock.compute(root).holder()
@@ -280,7 +369,7 @@ def _container_on(manager, root, home, ident):
             rows = registry.load(repair=False)
         used = rows[held.get("worker")]["confirmed"]["environment_config"]["config"]
     except (BridgeError, Timeout, OSError, KeyError, TypeError):
-        return True  # A worker of another profile, or one that is only starting.
+        return not _made_later(manager.asb, home, ident, held)
     return used == short_hash(ident)
 
 
@@ -293,7 +382,7 @@ def _foreign_setup(cfg):
     return cfg["name"] != OFFLINE_CONFIG_NAME and not verify(cfg, build_spec())["checks"]["content_known"]
 
 
-def _in_use(manager, root, home, cfg, not_in_use=False):
+def _in_use(manager, root, home, cfg, not_in_use=False, *, other=None):
     """Why this configuration must stay, or None if nothing that this computer or the service knows uses it."""
     ident, name = cfg["id"], cfg["name"]
     if shown := _shown(cfg):
@@ -303,11 +392,30 @@ def _in_use(manager, root, home, cfg, not_in_use=False):
             continue
         bound = (row.get("compute") or {}).get("publication") or {}
         if ident in (row.get("environment_config_id"), row.get("fork_config_id"), bound.get("config")):
-            return f"the lease {handle} uses it"
+            info = reservation_info(home, root, row.get("environment_config_id") if row["mode"] == "draft" else None)
+            if info["holder"].get("handle") != handle:
+                from .slot_holders import holder, reservation_facts
+                from .container_lock import _iso
+
+                since = row.get("created")
+                label = holder(home, handle, row["mode"])
+                info = dict(
+                    holder=label,
+                    **reservation_facts(
+                        home, None, dict(acquired_at=_iso(since) if isinstance(since, (float, int)) else None), label
+                    ),
+                )
+            return f"the lease {handle} uses it. " + reservation_text(info)
     if ContainerLock.compute(root, ident).holder():
-        return "another profile on this computer holds it"
+        return (
+            "another profile on this computer holds it. dot_bridge env gc checks unfinished leases. "
+            + reservation_text(reservation_info(home, root, ident))
+        )
     if _container_on(manager, root, home, ident):
-        return "a managed container can still run on it. Close that worker first"
+        info = reservation_info(home, root)
+        if other and ContainerLock.compute(root).holder() == other[0]:
+            info["holder"] = other[1]
+        return "a managed container can still run on it. " + reservation_text(info)
     journal = _pending_record(_snapshot_pending(home, name))
     if journal.get("generation") and journal.get("config") == ident:
         return "a build of it is not finished"
@@ -325,7 +433,7 @@ def _in_use(manager, root, home, cfg, not_in_use=False):
     return None
 
 
-def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=None, not_in_use=False):
+def delete(asb, home, names, *, backend=None, default=False, dry_run=False, yes=False, ask=None, not_in_use=False):
     """Delete configurations of this account for good. All of them or none. `not_in_use`: the user knows that no other
     computer runs a machine on them. Returns (report, exit code)."""
     from .env_access import Environments
@@ -340,15 +448,21 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             raise ValidationError(f"{name!r} is no configuration of this program. Nothing was deleted.")
     service = ConfigService(asb)
     root = compute_root(home, asb)
-    manager = Environments(home, None, asb)
+    from .reservations import reconcile
+
+    manager = Environments(home, backend, asb)
     owned = _owned(service)
+    other = None
+    if not dry_run:
+        other = _settle_other_profile(manager, root)
+        reconcile(manager, root, configs={cfg["id"] for cfg in owned if cfg.get("name") in names})
     rows, targets, foreign = [], [], []
     for name in names:
         same = [cfg for cfg in owned if cfg.get("name") == name]
         if len(same) != 1:
             reason = f"{len(same)} configurations of yours have this name" if same else "you own none with this name"
         else:
-            reason = _in_use(manager, root, home, same[0], not_in_use)
+            reason = _in_use(manager, root, home, same[0], not_in_use, other=other)
             if not reason and _foreign_setup(same[0]):
                 foreign.append(name)
                 if not dry_run and (yes or ask is None):
@@ -389,7 +503,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
         if _identity_error(fresh, cfg["id"]) or fresh.get("name") != row["name"]:
             reason = "the configuration changed"
         else:
-            reason = _in_use(manager, root, home, fresh, not_in_use)
+            reason = _in_use(manager, root, home, fresh, not_in_use, other=other)
             if not reason and _foreign_setup(fresh) and _setup(fresh) != _setup(cfg):
                 reason = "its setup changed after the decision, so it can hold work of somebody"
         if not reason:
