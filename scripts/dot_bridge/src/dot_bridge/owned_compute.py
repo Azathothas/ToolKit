@@ -199,8 +199,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         reconcile(
             manager,
             account,
-            workers_only=not configurations_only and not pending,
-            leases=leases if configurations_only else pending,
+            workers_only=not pending,
+            leases=pending,
+            ask=not configurations_only,
         )
         if configurations_only and version != lease_version():
             leases = read("leases", lambda: manager.records(errors=errors), {})

@@ -4180,12 +4180,11 @@ class ManagedRecovery:
 
 
 def doctor_environments(home, backend, asb):
-    from .reservations import account_warnings, reconcile
+    from .reservations import account_warnings, reconcile_beside_gc
 
     manager = Environments(home, backend, asb)
-
     root = compute_root(home, asb)
-    reconcile(manager, root)
+    reconcile_beside_gc(manager, root)
     return {**manager.gc(automatic=True), **account_warnings(manager, root)}
 
 

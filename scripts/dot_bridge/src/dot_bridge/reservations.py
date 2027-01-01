@@ -184,8 +184,10 @@ def claims(manager, root, *, workers_only=False, leases=None):
                 yield Claim(manager, slot, held, row, mode)
 
 
-def reconcile(manager, root, *, configs=None, workers_only=False, leases=None):
-    """Probe outside all locks. An incomplete response, a stopped VM or an absent PID proves no deletion."""
+def reconcile(manager, root, *, configs=None, workers_only=False, leases=None, ask=True):
+    """Probe outside all locks. An incomplete response, a stopped VM or an absent PID proves no deletion.
+
+    `ask=False` only finishes a release that was cut off, without a request to the service."""
     if not root:
         return
     with suppress(*UNAVAILABLE):
@@ -197,10 +199,27 @@ def reconcile(manager, root, *, configs=None, workers_only=False, leases=None):
             with suppress(*UNAVAILABLE):
                 if claim.row.get("slot_release") == claim.ref:
                     claim.release("interrupted release")
+                elif not ask:
+                    continue
                 elif claim.kind == "worker" and claim.describe()["owner_liveness"] == "alive":
                     continue
                 elif claim.observe() == "deleted" and container_lock.compute_root(manager.home, manager.asb) == root:
                     claim.release("service confirmed deletion")
+
+
+def reconcile_beside_gc(manager, root):
+    """For `doctor`: only what the cleanup after it does not ask about, so no lease is looked at twice or too early."""
+    leases = {}
+    with suppress(*UNAVAILABLE):
+        leases = {
+            key: row
+            for key, row in manager.records(errors={}).items()
+            if row.get("slot_release")
+            or row.get("state") == "running"
+            and "compute" not in row
+            and not row.get("guarded")
+        }
+    reconcile(manager, root, leases=leases)
 
 
 def recover_dead(manager, root, key, *, lease=None, gate=None):

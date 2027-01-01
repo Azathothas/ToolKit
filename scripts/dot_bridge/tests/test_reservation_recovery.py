@@ -408,3 +408,42 @@ def test_the_account_is_looked_up_at_each_call(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert len(reservations.command(Environments(tmp_path, None, None))[0]["reservations"]) == 1
     assert slot.holder()
+
+
+@pytest.mark.parametrize("view, asked", [("doctor", 1), ("configuration list", 0)])
+def test_nothing_asks_twice_about_a_lease(tmp_path, monkeypatch, view, asked):
+    from dot_bridge.env_access import doctor_environments
+
+    asb = SimpleNamespace(unary=lambda *a, **kw: {"data": {"values": []}})
+    manager = Environments(tmp_path, None, asb)
+    root, rows = compute_root(tmp_path, asb), {}
+    for letter, extra in (("c", {}), ("d", dict(guarded=True)), ("e", dict(state="cleanup_pending"))):
+        handle, config = "env-" + letter * 32, "config-" + letter
+        ContainerLock.compute(root, config).acquire(client="env", session=handle, worker=handle)
+        rows[handle] = dict(
+            dict(account=root.name, mode="draft", state="running", created=1.0),
+            environment_config_id=config,
+            environment_id="container-" + letter,
+            **{k: v for k, v in extra.items() if k != "state"},
+        )
+        rows[handle].update(extra)
+    manager._save(rows)
+    calls = []
+    monkeypatch.setattr(
+        worker_plane.EnvService, "status", lambda self, env, **kw: calls.append(env) or {"phase": "running"}
+    )
+    if view == "doctor":
+        doctor_environments(tmp_path, None, asb)
+    else:
+        owned_compute.inventory(tmp_path, None, asb, configurations_only=True)
+    assert all(calls.count("container-" + letter) <= asked for letter in "cde"), calls
+
+
+def test_a_listing_of_configurations_finishes_a_release_without_a_request(tmp_path, monkeypatch):
+    from dot_bridge.reservations import reconcile
+
+    slot, held, _ = registered(tmp_path)
+    manager = Environments(tmp_path, None, object())
+    monkeypatch.setattr(worker_plane.EnvService, "status", lambda *a, **kw: pytest.fail("asked the service"))
+    reconcile(manager, slot.dir.parent, ask=False)
+    assert slot.holder() == held
