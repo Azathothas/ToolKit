@@ -181,6 +181,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     class ArgumentParser(argparse.ArgumentParser):
         issue = None
+        _up_options = frozenset()
 
         def _issue(self, option, value, expected):
             # Only short CLI labels and numeric literals belong in parser diagnostics.
@@ -224,7 +225,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
         def _get_values(self, action, arg_strings):
             if action.option_strings and self.prog == "dot_bridge compute up":
-                self._up_options.add(action.dest)
+                self._up_options |= {action.dest}
             options = None if isinstance(action, argparse._SubParsersAction) else action.option_strings
             words, note = current_words(self.prog, options, arg_strings)
             if note and note not in parser.old_names:
@@ -246,7 +247,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         def parse_known_args(self, args=None, namespace=None):
             self.issue = None
             if self.prog == "dot_bridge compute up":
-                self._up_options = set()
+                self._up_options = frozenset()
             self._tokens = list(sys.argv[1:] if args is None else args)
             if self is parser:
                 parser.old_names = []
