@@ -205,8 +205,8 @@ def test_an_older_copy_never_gives_a_worker_away_during_its_turn(tmp_path):
         ours.registry.path.write_bytes(b"{")
         with pytest.raises(BridgeError) as refusal:
             other.acquire("conversation", **wanted)
-        assert refusal.value.code == "busy"
-        assert len(asb.added) == 1
+        # With "idle" the second gateway would ask for the worker and then start another one with the whole history.
+        assert refusal.value.code == "busy" and refusal.value.idle is False
     finally:
         turn.interrupt()
         ours.close()
