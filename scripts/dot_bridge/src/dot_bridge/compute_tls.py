@@ -105,9 +105,11 @@ def warning(member, name):
 
 INTERVAL = 6 * 3600
 DEFAULT = ("https://api.github.com/", "https://pypi.org/")
-LOCAL_SHARE = PurePosixPath("/usr/local") / "share"
-PROXY_CA = LOCAL_SHARE / "ca-certificates" / "compute-proxy.crt"
-PUBLIC = PurePosixPath("/usr") / "share" / "ca-certificates" / "mozilla"
+# The certificate of the platform's proxy, under the name that a guest and a plain machine have it.
+PROXY_CA = PurePosixPath("/usr/local/share/ca-certificates/compute-proxy.crt")
+PLAIN_PROXY_CA = PurePosixPath("/usr/local/share/ca-certificates/environment-proxy-ca.crt")
+STRICT_PROXY_CA = PurePosixPath("/usr/local/share/compute-proxy.pem")  # Kept, and trusted by nothing.
+PUBLIC = PurePosixPath("/usr/share/ca-certificates/mozilla")
 
 # A daemon thread bounds DNS too. This is the last work of the short-lived observation program.
 REMOTE = r"""
@@ -198,8 +200,10 @@ def source(member):
         addresses = [(u.hostname, u.port or 443) for u in map(urlsplit, urls[:2])]
     except (ValueError, TypeError, AttributeError, ValidationError):
         return 'tls_result=dict(state="unknown",reason="invalid TLS targets")\n'
+    if "guest_options" not in member:
+        return program(addresses, PLAIN_PROXY_CA)
     strict = wish(member) == "warp" and not member["guest_options"].get("fallback", True)
-    return program(addresses, LOCAL_SHARE / "compute-proxy.pem" if strict else PROXY_CA)
+    return program(addresses, STRICT_PROXY_CA if strict else PROXY_CA)
 
 
 def observation(result, now):

@@ -228,6 +228,9 @@ def test_no_workspace_sharing_endpoints():
     anchors = {
         "/usr/local/share/ca-certificates/compute-proxy.crt",
         "/usr/local/share/ca-certificates/environment-proxy-ca.crt",
+        # The TLS check reads these on the machine: the proxy's certificate of a strict guest and the public roots.
+        "/usr/local/share/compute-proxy.pem",
+        "/usr/share/ca-certificates/mozilla",
     }
 
     def endpoint_violations(tree):
@@ -236,7 +239,7 @@ def test_no_workspace_sharing_endpoints():
             for node in ast.walk(tree)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "Path"
+            and node.func.id in ("Path", "PurePosixPath")  # A path of the machine is a POSIX path on every PC.
             and len(node.args) == 1
             and isinstance(node.args[0], ast.Constant)
             and node.args[0].value in anchors
