@@ -531,3 +531,25 @@ def test_clock_jump_does_not_cancel_an_unconfirmed_discard(service, reply):
     s.m.service.status.side_effect = lambda *a, **kw: {"phase": s.phase}
     s.fault = None
     assert s.visit(61) and s.phase == "deleted"
+
+
+def test_a_stuck_optional_status_cannot_hold_the_listing_process_open(tmp_path):
+    code = """
+import sys, threading
+from pathlib import Path
+from types import SimpleNamespace
+from dot_bridge import compute_revive
+
+def status(*args, **kwargs):
+    print("checking", flush=True)
+    threading.Event().wait()
+
+compute_revive.LIST_WAIT_S = 0.25
+compute_revive.Listing.recent = lambda *args: [("ended", {"environment_id": "test"})]
+manager = SimpleNamespace(home=Path(sys.argv[1]), service=SimpleNamespace(status=status))
+assert compute_revive.Listing(manager, object(), offline=False).running() == []
+print("listed", flush=True)
+"""
+    completed = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=20)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.splitlines() == ["checking", "listed"]

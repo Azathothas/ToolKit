@@ -11,6 +11,7 @@ machine, and env/ended has one small file for each look that is open."""
 
 import json
 import os
+import threading
 import time
 from contextlib import contextmanager, suppress
 
@@ -31,6 +32,9 @@ FAILED_LOOK_S = 60
 SENT_S = 30
 GRANT_S = 6 * 3600  # The longest grant: a machine that nobody could ask about has ended by then.
 LISTED = 8  # `compute list` asks for so many of the last ended machines.
+LIST_WAIT_S = 10
+LIST_PARALLEL = 4
+_list_slots = threading.BoundedSemaphore(LIST_PARALLEL)
 RUNS_AGAIN = "ended_machine_runs"
 ENDED_AGAIN = "machine_ended_again"
 IDENTITY = ("environment_id", "draft_id", "environment_config_id", "account")
@@ -217,14 +221,19 @@ def due(found, now):
 # --- the looks ----------------------------------------------------------------------------------------------
 
 
-def phase_of(manager, known, timeout=20):
+def phase_of(manager, known, timeout=20, *, optional=False):
     """What the service says of the machine, or None if it says nothing clear."""
+    if optional and not _list_slots.acquire(blocking=False):
+        return None  # Stuck optional reads must not accumulate across listings.
     try:
         return manager.service.status(known["environment_id"], timeout=timeout).get("phase")
     except AsbRpcError as exc:
         if absent(exc):
             return "deleted"
         raise
+    finally:
+        if optional:
+            _list_slots.release()
 
 
 def lives(phase):
@@ -395,16 +404,19 @@ class Listing:
     """The ended machines that run again, for `compute list`. It asks beside the other reads of the listing."""
 
     def __init__(self, manager, account, *, offline):
-        from concurrent.futures import ThreadPoolExecutor
-
         self.manager, self.home = manager, manager.home
-        self.asked = {}
-        recent = [] if offline or not account else self.recent(account)
+        self.phases, self.probe = {}, None
+        recent = {} if offline or not account else dict(self.recent(account))
         if recent:
-            pool = ThreadPoolExecutor(min(4, len(recent)), thread_name_prefix="ended")
-            for worker, known in recent:
-                self.asked[worker] = pool.submit(phase_of, manager, known, 5)
-            pool.shutdown(wait=False)
+            from .compute_fleet_look import side_by_side
+
+            read = lambda worker: phase_of(manager, recent[worker], 5, optional=True)  # noqa: E731
+            self.probe = threading.Thread(
+                target=lambda: self.phases.update(side_by_side(read, recent, LIST_PARALLEL, limit_s=LIST_WAIT_S)),
+                name="ended-checks",
+                daemon=True,
+            )
+            self.probe.start()
 
     def recent(self, account):
         """Ended within the longest grant. After that only another renewal could keep a machine alive."""
@@ -422,9 +434,10 @@ class Listing:
         """(handle, name) of each one."""
         seen = {worker for worker in entries(self.home) if (entry(self.home, worker) or {}).get("runs")}
         needs_timer = False
-        for worker, asked in self.asked.items():
+        if self.probe is not None:
+            self.probe.join()  # All optional reads share one deadline.
+        for worker, phase in self.phases.items():
             with suppress(Exception):  # A hint. It must not take the listing away.
-                phase = asked.result(timeout=10)
                 if lives(phase) and self.manager.record(worker) is None:
                     if entry(self.home, worker) is None:
                         arm(self.home, worker)  # The timer ends it, as its user has asked before.
