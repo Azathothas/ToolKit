@@ -1507,6 +1507,7 @@ test_podssh_login.py	75	daemon	time.sleep	0.02
 test_podssh_login.py	114	shared	time.sleep	0.05
 test_podssh_login.py	510	test_terminal_resize_interrupt	time.sleep	0.2
 test_podssh_login.py	569	test_keep_file_transfer_on_stock	Capture(timeout_s)	1.0
+test_podssh_package.py	321	test_download_deadline_while_receiving_headers	DOWNLOAD_SECONDS	1.0
 test_podssh_pool.py	68	wait_until	time.sleep	0.1
 test_podssh_pool.py	128	test_real_cleanup	embedded time.sleep	30.0
 test_podssh_pool.py	301	test_capture_deadline	embedded time.sleep	30.0
@@ -1593,6 +1594,10 @@ test_portal_relay.py	393	test_a_dbrelay_without_a_record_gives_its_port_to_podpo
 test_posix_install.py	125	test_killed_generation_waits_for_the_inherited_uv_lease	embedded time.sleep	0.02
 test_posix_install.py	139	test_killed_generation_waits_for_the_inherited_uv_lease	time.sleep	0.02
 test_posix_install.py	150	test_killed_generation_waits_for_the_inherited_uv_lease	time.sleep	0.02
+test_power_cut.py	91	test_power_cut	time.sleep	int(delay)
+test_power_cut.py	123	test_resolve_renews_evidence_wait_without_repeating	MAX_UNCERTAIN_S	0.0
+test_power_cut.py	148	test_pooled_history_without_worker	MAX_UNCERTAIN_S	0.0
+test_power_cut.py	175	test_unlisted_acknowledged_turn_without_worker	MAX_UNCERTAIN_S	0.0
 test_process_watch.py	16	<module>	embedded time.sleep	600.0
 test_process_watch.py	30	<module>	embedded time.sleep	computed
 test_process_watch.py	49	gone	time.sleep	0.1
@@ -2284,6 +2289,7 @@ test_worker_plane.py	1006	test_agents_dots_runs_one_worker_per_assignment_in_par
 test_worker_plane.py	1110	test_warm_spare_is_leased_rechecked_bound_and_archived_on_close	time.sleep	0.01
 test_worker_plane.py	1122	test_warm_spare_is_leased_rechecked_bound_and_archived_on_close	time.sleep	0.01
 test_worker_plane.py	1139	test_stale_spare_is_discarded_and_a_fresh_worker_is_made	time.sleep	0.01
+test_worker_plane.py	1296	test_retiring_lock_keeps_legacy_owner_visible.handoff	legacy.acquire(timeout)	0.0
 test_worker_plane_hardening.py	38	wait_for	time.sleep	0.01
 test_worker_plane_hardening.py	46	fakes	make_pool(update_config_backoff_s)	0.0
 test_worker_plane_hardening.py	168	test_janitor_thread_runs_and_stops_with_the_pool	make_pool(janitor_interval_s)	0.05

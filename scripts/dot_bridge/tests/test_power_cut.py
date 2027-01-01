@@ -130,7 +130,7 @@ def test_resolve_renews_evidence_wait_without_repeating(h, monkeypatch, outage):
     monkeypatch.setattr(replay, "time", clock)
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 60)
     assert one.post() is None and one.failures[-1][0] == 409
-    command = one.message.rstrip(".").split("dot_bridge ")[-1].split()
+    command = one.message.split("dot_bridge ")[-1].removesuffix(" to check it.").split()
     assert command[:-1] == ["--profile", "a", "replay", "resolve"], one.message
     home = h.members[0].profile.codex_home
     assert replay.resolve(home, command[-1], h.asb)["status"] == "recovery_requested"
