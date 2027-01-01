@@ -22,7 +22,6 @@ import time
 from pathlib import Path
 
 
-COMMAND_TIMEOUT = 1800
 LIMITS_FILE = Path("/etc/security/limits.d/90-dot-bridge.conf")
 
 
@@ -173,10 +172,13 @@ class Runner:
         return self.workspace / Path(name).expanduser()
 
     def command(self, *argv, cwd=None, check=True, capture=False, timeout=None):
-        # The supervisor keeps the lock and deadline even if the runner dies.
-        timeout = timeout if timeout is not None else COMMAND_TIMEOUT
+        # The process around the command keeps the lock, and the deadline of the file, even if the runner dies.
+        # Without `timeout` in the file a command runs as long as it needs. Its output and its age are in the job.
+        around = ["sh", "-c", 'exec 3<&0 </dev/null; (exec 3<&-; exec "$@"); exit $?', "_"]
+        if timeout is not None:
+            around = ["timeout", "--kill-after=5s", str(timeout), "sh", "-c", 'exec "$@" </dev/null', "_"]
         with subprocess.Popen(
-            ["timeout", "--kill-after=5s", str(timeout), "sh", "-c", 'exec "$@" </dev/null', "_", *argv],
+            [*around, *argv],
             cwd=cwd or self.workspace,
             stdin=self.lock,
             stdout=subprocess.PIPE if capture else self.output,
@@ -189,7 +191,7 @@ class Runner:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
                 raise PartError(f"Command exceeded {timeout} seconds")
-            if process.returncode == 124:
+            if timeout is not None and process.returncode == 124:
                 raise PartError(f"Command timeout or exit 124 after a budget of {timeout} seconds")
             if check and process.returncode:
                 raise PartError(f"{argv[0]} exited {process.returncode}")
@@ -219,7 +221,7 @@ class Runner:
             return not missing
 
         def install():
-            self.detail = "apt waits up to 120 seconds for the package lock"
+            self.detail = "apt waits while another program holds the package lock"
             self.command(
                 "sudo",
                 "-n",
@@ -227,7 +229,7 @@ class Runner:
                 "DEBIAN_FRONTEND=noninteractive",
                 "apt-get",
                 "-o",
-                "DPkg::Lock::Timeout=120",
+                "DPkg::Lock::Timeout=-1",
                 "--no-remove",
                 "-y",
                 "install",

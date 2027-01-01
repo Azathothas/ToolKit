@@ -180,14 +180,22 @@ def test_file_inside_new_checkout(tmp_path):
     assert (tmp_path / "later").exists()
 
 
-def test_default_command_deadline(tmp_path, monkeypatch):
+def test_only_the_file_limits_a_command(tmp_path, monkeypatch):
     from dot_bridge import compute_spec_guest as guest
 
-    monkeypatch.setattr(guest, "COMMAND_TIMEOUT", 0.05, raising=False)
+    started, launch = [], subprocess.Popen
+    monkeypatch.setattr(guest.subprocess, "Popen", lambda argv, **kw: started.append(argv) or launch(argv, **kw))
     with (tmp_path / "lock").open("a") as lock:
         runner = guest.Runner({"spec": {}, "files": []}, tmp_path, lock, False, subprocess.DEVNULL)
+        assert runner.command("sh", "-c", "exit 124", check=False) == 124
+        assert "timeout" not in started[0]
+        # The process around the command holds the lock. The command itself has neither the lock nor any input.
+        assert (
+            runner.command("sh", "-c", "cat; test ! -e /proc/self/fd/3; readlink /proc/$PPID/fd/3", capture=True)
+            == lock.name
+        )
         with pytest.raises(guest.PartError, match="seconds"):
-            runner.command("sleep", "0.3", check=False)
+            runner.command("sleep", "0.3", check=False, timeout=0.05)
 
 
 def test_deploy_crlf_inputs(tmp_path):

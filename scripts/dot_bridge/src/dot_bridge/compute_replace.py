@@ -1189,7 +1189,7 @@ def command(
                 if not outcome and result.get("replacement"):
                     from .compute_hooks import run
 
-                    if warning := run(manager, "after_replace", result["replacement"], item["handle"]):
+                    if warning := run(manager, "after_replace", result["replacement"], item["handle"], say=say):
                         result["warning"] = warning
                         detail += " " + warning
                 machines.append(dict(result, state="kept" if outcome else "replaced", reason=outcome, detail=detail))

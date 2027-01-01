@@ -54,7 +54,6 @@ from .cloud_worker_env import (
 from .slot_holders import reservation_info, reservation_text, draft_description
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .compute_draft import absent
-from .fork_ledger import epoch_of
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .upstream import check_status, request_deadline, require_identity
 from .worker_plane import WorkerRegistry, short_hash
@@ -274,23 +273,6 @@ def _update_one(asb, home, service, ident, name, row, timeout_s, not_in_use=Fals
         row["cleanup"] = out["cleanup"].get("state", "pending")
 
 
-START_S = 3600
-
-
-def _taken_at(held):
-    """When the reservation was taken. `since` is the time of the last change: a stop that is not verified moves it."""
-    return epoch_of(held.get("acquired_at") or held.get("since"))
-
-
-def _made_later(asb, home, ident, held):
-    """Whether this computer made the configuration after the container of this reservation had started on another."""
-    taken = _taken_at(held)
-    try:
-        return taken is not None and made_here(asb, home, ident).stat().st_mtime > taken + START_S
-    except OSError:
-        return False
-
-
 def _container_gone(asb, env, shared):
     """Whether the service says, for the account in use, that this container does not exist any more.
 
@@ -369,7 +351,7 @@ def _container_on(manager, root, home, ident):
             rows = registry.load(repair=False)
         used = rows[held.get("worker")]["confirmed"]["environment_config"]["config"]
     except (BridgeError, Timeout, OSError, KeyError, TypeError):
-        return not _made_later(manager.asb, home, ident, held)
+        return True  # A worker of another profile, or one that is only starting.
     return used == short_hash(ident)
 
 

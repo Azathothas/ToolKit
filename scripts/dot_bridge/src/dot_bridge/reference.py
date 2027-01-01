@@ -3032,7 +3032,7 @@ checks the guest and skips user shell proofs. Ordinary apply executes those proo
 Print a reusable TOML definition with `dot_bridge compute spec show dev --file`, and redirect it to a file, while the
 profile still has the lease record. Included files travel as base64 in each file table and receive the same input checks.
 After editing a file, review its inputs and select it again with `dot_bridge compute apply dev --spec build.toml`. Select one part with `dot_bridge compute apply dev --only "step smoke"`.
-Guest commands have a 30-minute default deadline. A step or repository can set `timeout` for its setup and proof.
+A command runs as long as it needs. A step or repository can set `timeout` for its setup and proof.
 The keeper verifies machine input through an unnamed file before starting. A disconnect leaves no staging directory.
 The keeper continues after a disconnect. Lines over 64 KiB are omitted from the job log.
 A service that outlives setup writes redacted output to service-output.log in its job directory. To choose a different log, use
@@ -3615,8 +3615,10 @@ after_replace = ["lease-notify", "replace"]
 ```
 
 Each program reads one JSON line containing `name`, `old_handle` (null for a start), `new_handle`, `profile`,
-`group`, and `ways` (the verified route names). Use an executable that accepts stdin directly. Each hook has
-60 seconds. A failure adds a warning to the answer and the lease status. The lease stays available.
+`group`, and `ways` (the verified route names). Use an executable that accepts stdin directly. A program
+runs as long as it needs. The command waits for it and says each minute how long it has run. The lease timer does
+not wait, so renewals go on. `program_timeout = "10m"` in the same table sets a limit. A failure adds a warning to
+the answer and the lease status. The lease stays available.
 
 When you recover a run, the bridge can report its saved exit code even after the machine removes the output.
 Use `dot_bridge compute up --resume LEASE --setup FILE` for one lease or `dot_bridge compute up --continue LIST` for a fleet.

@@ -1057,13 +1057,14 @@ def test_a_reservation_that_changes_during_the_question_stays(stranded, monkeypa
     assert f.delete()[1] == 1 and f.slot.holder()
 
 
-@pytest.mark.parametrize("after, code", [(-60, 1), (60, 1), (3660, 0)])
-def test_a_configuration_from_after_the_start_of_the_holder_is_free(stranded, after, code):
-    """A start makes the configuration of its container after it took the reservation, so the first hour counts."""
+@pytest.mark.parametrize("after", [-60, 60, 3660])
+def test_the_time_of_a_configuration_proves_nothing_about_its_use(stranded, after):
+    """A start makes the configuration of its container after it took the reservation, and nobody measured how long
+    after. So no time frees it. `compute reservations` names the way out."""
     f = stranded
     f.answer = RUNNING
     taken = f.slot.holder()["since"]
     os.utime(cloud.made_here(f.asb, f.home, "asenvcfg_two"), (taken + after,) * 2)
     f.slot.release(**HELD, stopped=False)  # The time of this change is not the start.
     report, found = f.delete()
-    assert found == code and f.slot.holder() and len(f.asb.deleted) == 1 - code
+    assert found == 1 and f.slot.holder() and not f.asb.deleted and "compute" in str(report)

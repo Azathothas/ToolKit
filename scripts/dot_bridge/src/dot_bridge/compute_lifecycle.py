@@ -1751,7 +1751,7 @@ def commit_recovery(manager, worker, row):
         if admitted["compute"].get("admission") == "admitted":
             from .compute_hooks import run
 
-            run(manager, "after_up", worker)
+            run(manager, "after_up", worker, wait=False)
     except FAILURES as exc:
         # A machine that is down or restarted again needs another pass, and that one starts it.
         down = isinstance(exc, Restarted) or reason_of(exc) == "guest_unavailable"

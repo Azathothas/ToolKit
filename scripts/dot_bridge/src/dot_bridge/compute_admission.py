@@ -2418,7 +2418,7 @@ def launch(manager, args):
     if out.get("handle") and (out.get("state") == "ready" or out.get("ssh_argv")):
         from .compute_hooks import run
 
-        if warning := run(manager, "after_up", out["handle"]):
+        if warning := run(manager, "after_up", out["handle"], say=getattr(args, "progress", None)):
             out.setdefault("advice", []).append(warning)
             if warning not in (out.get("warning") or ""):
                 out["warning"] = " ".join(filter(None, (out.get("warning"), warning)))
