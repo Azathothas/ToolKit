@@ -366,6 +366,26 @@ def atomic_replace(
     retry_sharing_violation(replace, attempts=attempts)
 
 
+def settle_rename(path: Path) -> None:
+    """Put a finished rename on the disk. Until then a power cut can bring back what the name held before.
+
+    `atomic_write_bytes` forces only the content. What must be known after an outage, like a submission, needs both.
+    """
+    if os.name == "nt":
+        # A file system without folder handles for programs: NTFS keeps the name with the file.
+        fd = retry_sharing_violation(lambda: os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0)))
+    else:
+        fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        # Some network file systems cannot force a folder. They keep working as before.
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise
+    finally:
+        os.close(fd)
+
+
 def atomic_write_bytes(
     path: Path,
     data: bytes,

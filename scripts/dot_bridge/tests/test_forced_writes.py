@@ -1,18 +1,24 @@
 # SPDX-License-Identifier: 0BSD
 """A forced disk write costs seconds on a loaded disk. An answer forces what says "sent" or "owned", and nothing twice."""
 
+import errno
 import json
 import os
 import sys
 import time
 from collections import Counter
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from dot_bridge import model_health, worker_plane
+from dot_bridge import fileio, model_health, worker_plane
 from dot_bridge.errors import BridgeError
+from test_fix20_g2b import call
+from test_fix_f import finish_batch
 from test_limit_wait import CAP, PATH, clock, completed, h, person  # noqa: F401
+from test_round3_core import dispatcher  # noqa: F401
+from test_round12_integrity import respond
 from test_worker_plane import FakeAsb, FakeBackend, make_pool, notif
 
 
@@ -52,7 +58,8 @@ def test_an_answer_forces_each_record_once_for_each_step(h, clock, monkeypatch):
     assert completed(h.post(PATH, follow(reply), who))["output_text"]
     names = Counter(name for name, _ in forced)
     # Not forced: the copy of the registry, the marker of the access log and a repeated "this model works".
-    assert None not in names and "registry.json.bak" not in names and "worker-model-health.json" not in names
+    assert "registry.json.bak" not in names and "worker-model-health.json" not in names
+    assert names[None] == 1  # The rename of the receipt that says "sent".
     # Before the submission, after it, and with the finished answer.
     assert names["bindings"] == 3 and names["replay"] == 5
     # What says "sent" and "owned" is on the disk before the submission.
@@ -60,6 +67,72 @@ def test_an_answer_forces_each_record_once_for_each_step(h, clock, monkeypatch):
     receipts = [json.loads(data) for name, data in before if name == "replay"]
     assert [r["phase"] for r in receipts] == ["prepared", "dispatching"] and receipts[-1]["client_message_id"]
     assert "bindings" in dict(before) and "registry.json" in dict(before)
+
+
+def record_renames(monkeypatch, steps):
+    replace, force = os.replace, os.fsync
+
+    def renamed(src, dst, **options):
+        replace(src, dst, **options)
+        steps.append(("renamed", Path(dst)))
+
+    def forced(fd):
+        force(fd)
+        found = os.fstat(fd)
+        steps.append(("forced", (found.st_dev, found.st_ino)))
+
+    monkeypatch.setattr(os, "replace", renamed)
+    monkeypatch.setattr(os, "fsync", forced)
+
+
+def outlives_a_power_cut(steps, wanted):
+    """The last rename of this record is on the disk: a later force took its folder, or on Windows the file."""
+    number, path = [(n, what) for n, (kind, what) in enumerate(steps) if kind == "renamed" and wanted(what)][-1]
+    found = (path if os.name == "nt" else path.parent).stat()
+    return ("forced", (found.st_dev, found.st_ino)) in steps[number:]
+
+
+def test_a_receipt_outlives_a_power_cut_before_the_submission(h, clock, monkeypatch):  # noqa: F811
+    steps, safe = [], []
+    record_renames(monkeypatch, steps)
+    submit = h.asb.add_user_message
+
+    def add(*args, **kwargs):
+        safe.append(outlives_a_power_cut(steps, lambda path: path.parent.name == "replay"))
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(h.asb, "add_user_message", add)
+    completed(h.post(PATH, CAP["body"], person(1)))
+    assert safe == [True]
+
+
+def test_a_started_worker_outlives_a_power_cut_before_the_submission(dispatcher, monkeypatch):  # noqa: F811
+    d, b = dispatcher
+    b.asb.script = respond("ok")
+    steps, safe = [], []
+    record_renames(monkeypatch, steps)
+    submit = b.asb.add_user_message
+
+    def add(*args, **kwargs):
+        safe.append(outlives_a_power_cut(steps, lambda path: path == d.team._path("team")))
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(b.asb, "add_user_message", add)
+    call(d, "spawn", name="team", prompt="first")
+    finish_batch(d, "team")
+    call(d, "send", name="team", message="again")
+    finish_batch(d, "team", 2)
+    assert safe == [True, True]
+
+
+def test_a_folder_that_cannot_be_forced_stops_nothing_and_a_broken_disk_does(tmp_path, monkeypatch):
+    path = tmp_path / "record"
+    path.write_text("x")
+    monkeypatch.setattr(os, "fsync", Mock(side_effect=OSError(errno.EINVAL, "not here")))
+    fileio.settle_rename(path)
+    monkeypatch.setattr(os, "fsync", Mock(side_effect=OSError(errno.EIO, "disk")))
+    with pytest.raises(OSError, match="disk"):
+        fileio.settle_rename(path)
 
 
 def test_the_copy_of_the_registry_follows_each_owner_and_is_forced(tmp_path, monkeypatch):

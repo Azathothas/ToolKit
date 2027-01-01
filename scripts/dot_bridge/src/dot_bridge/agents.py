@@ -78,7 +78,7 @@ from .errors import (
     redact_text,
     require_sign_in,
 )
-from .fileio import read_shared
+from .fileio import read_shared, settle_rename
 from .input_files import member_files
 from .registry import process as bridge_env
 from .sessions import _atomic_write_json, _utc_now_iso, validate_project_id
@@ -4863,6 +4863,9 @@ class AgentTeam:
                     if guard_args:
                         current["_dispatch_guard"] = model_health.dispatch_guard(*guard_args)
                     self._save(current)
+                    if message_id:
+                        # After a power cut the state before this one would allow the same submission again.
+                        settle_rename(self._path(name))
 
             self._persist(job, publish)
             return message_id
