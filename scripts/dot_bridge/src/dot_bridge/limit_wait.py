@@ -62,6 +62,7 @@ class Wait:
         self.retry_at = None
         self.ready_since = None
         self.reason = "limit"
+        self.for_codex = False  # It waits for a place on Codex credits, whatever the Dot accounts do.
         self.second_payer = False  # Other credits may take it: no turn of it began, or the turn provably did nothing.
         self.looked = self.started
         self.all_accounts = False
@@ -116,6 +117,7 @@ class LimitWaits:
         self._closed = False
         self._next = None
         self._poll_at = 0.0
+        self._wake = threading.Event()
         # The due time that a test turn already used, and the test turn that runs, for each account.
         self._tested = {}
         self._testing = {}
@@ -147,7 +149,7 @@ class LimitWaits:
             return False
         if len(self._waiting) >= MAX_WAITING:
             return False
-        if not wait.homes or wait.codex_homes:
+        if wait.for_codex or not wait.homes or wait.codex_homes:
             # A capped model waits on the share clock or a recorded window, never a Dot probe.
             return True
         latest_reset = dot_limits.time.time() + (wait.end - time.monotonic())
@@ -164,12 +166,7 @@ class LimitWaits:
             self._waiting.append(wait)
             # The database reserves places by arrival time. Rotate unsuccessful share checks so
             # one full client cannot spend every scheduler tick while another has a free place.
-            self._waiting.sort(
-                key=lambda w: (
-                    max(w.rank, w.released) if w.reason in ("client_full", "account_full", "codex_full") else w.rank,
-                    w.order,
-                )
-            )
+            self._waiting.sort(key=self._turn)
             if self._thread is None and not self._closed:
                 self._thread = threading.Thread(target=self._run, name="dot-bridge-limit-wait", daemon=True)
                 self._thread.start()
@@ -178,6 +175,24 @@ class LimitWaits:
         with self._changed:
             if wait in self._waiting:
                 self._waiting.remove(wait)
+
+    def place_freed(self):
+        """A turn ended here. Ask at once for the one that has waited longest for a place of each kind."""
+        with self._changed:
+            first = {}
+            for wait in sorted(self._waiting, key=lambda w: (w.rank, w.order)):
+                if wait.reason in ("client_full", "account_full", "codex_full"):
+                    first.setdefault(wait.reason, wait)
+            for wait in first.values():
+                wait.released = wait.not_before = 0.0
+            self._waiting.sort(key=self._turn)
+            if first:
+                self._wake.set()
+
+    @staticmethod
+    def _turn(wait):
+        full = wait.reason in ("client_full", "account_full", "codex_full")
+        return max(wait.rank, wait.released) if full else wait.rank, wait.order
 
     def close(self):
         with self._changed:
@@ -263,6 +278,8 @@ class LimitWaits:
                 if self.report:
                     self.report()
                 return
+            stepped = False
+            self._wake.clear()
             try:
                 if self.refresh_members:
                     self.refresh_members()
@@ -274,7 +291,8 @@ class LimitWaits:
                                 wait.not_before = 0
                             wait.homes = refreshed
                     homes = {home: ctx for w in self._waiting for home, ctx in w.homes.items()}
-                pause = SPACING_S if self._step(homes) else self._pause()
+                stepped = self._step(homes)
+                pause = SPACING_S if stepped else self._pause()
             except Exception as exc:  # noqa: BLE001 - one unreadable account file must not strand the others
                 _log.warning("limit wait check failed: %s", type(exc).__name__)
                 pause = POLL_S
@@ -282,7 +300,8 @@ class LimitWaits:
                 self._poll_at = time.monotonic() + pause
             if self.report:
                 self.report()
-            time.sleep(max(0, self._poll_at - time.monotonic()))
+            left = max(0, self._poll_at - time.monotonic())
+            time.sleep(left) if stepped else self._wake.wait(left)
 
     def _step(self, homes: dict[Path, Any]) -> bool:
         """Test one due account, then let the first request go that an account can take."""
@@ -363,6 +382,7 @@ class LimitWaits:
                 wait.tried = {h for h in wait.tried & able if wait.tests.get(h) == self._tested.get(h)}
                 available = (
                     wait in codex_ready
+                    or wait.for_codex
                     or not (wait.homes or wait.codex_homes)
                     or able - wait.tried
                     or able

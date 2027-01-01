@@ -387,6 +387,7 @@ def _restart_once(dispatch):
                 back = isinstance(exc, StartsUsed) and not fallback.refusal and not fallback.home
                 refusal = fallback.answer(exc)
                 if not (back and _portable(req) and options.get("environment", "none") == "none"):
+                    fallback.explain(refusal or exc)
                     if refusal:
                         # Not its cause: what one payer said would stand in the answer of the other one.
                         refusal.__context__ = refusal.__cause__ = None

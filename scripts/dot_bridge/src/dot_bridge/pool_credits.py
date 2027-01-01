@@ -194,6 +194,7 @@ class Fallback:
         self.is_open = is_open
         self.turn_s = turn_s  # So long a turn can go on without its gateway.
         self.fresh = True
+        self.used_up = False  # All messages of today that the user allowed are gone.
         self.home = False  # No message on Codex credits is left, so a complete history goes back to Dot at once.
         self.leave()
 
@@ -215,7 +216,8 @@ class Fallback:
         if self.limit is None:
             return False
         try:
-            return self.shares.fallback_usage(self.limit)["left"] <= 0
+            self.used_up = self.shares.fallback_usage(self.limit)["left"] <= 0
+            return self.used_up
         except UNREADABLE as exc:
             log.warning("The daily messages on Codex credits cannot be read, so none is sent: %s", exc)
             return True
@@ -272,8 +274,25 @@ class Fallback:
         if not used and (self.started or self.refusal is None or self.reason == "continuation"):
             return None
         refusal = self.over(self.refusal) if used else self.refusal
+        if used:
+            self.used_up = True
+        elif getattr(exc, "kind", None) == "codex" and getattr(exc, "retry_after", None):
+            # The request can wait for that place. If it does not, it gets the refusal of Dot.
+            refusal.full_place, exc.instead = exc, refusal
+            refusal.second_payer_note = f" Every place on Codex credits is at work (limit {exc.fields['max']})."
         log.warning("The pool did not go on with Codex credits: %s", exc.code)
         self.leave()
+        return refusal
+
+    def explain(self, refusal):
+        """A refusal of Dot says why Codex did not answer, if only the number of the user is in the way."""
+        if self.used_up and self.limit and refusal.code in (dot_limits.WORKER, "pool_limited"):
+            messages = (
+                "message for today on Codex credits is"
+                if self.limit == 1
+                else "messages for today on Codex credits are"
+            )
+            refusal.second_payer_note = f" The {self.limit} {messages} used."
         return refusal
 
     def bind(self, store, key, hold):

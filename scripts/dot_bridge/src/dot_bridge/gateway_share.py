@@ -189,6 +189,7 @@ class Shares:
         self._guard, self._writer = threading.Lock(), threading.Lock()
         self._lease = None  # The locked file that says to every other gateway: this process lives.
         self._over = {}  # Turns that ended while the file could not be written.
+        self._placed = set()  # Turns that hold a place at a number that the operator set.
 
     @property
     def path(self):
@@ -298,6 +299,20 @@ class Shares:
         )
         db.execute("CREATE TABLE IF NOT EXISTS activity_pages (holder TEXT PRIMARY KEY)")
         db.execute("PRAGMA user_version=3")
+
+    @staticmethod
+    def _places(db):
+        """Older gateways of this home do not know these two. They only keep an idle place longer."""
+        # A turn that runs at a place, and the gateway that serves it. `running` has the ones on Codex credits.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS places (run TEXT, kind TEXT, name TEXT, conversation TEXT, holder TEXT, "
+            "PRIMARY KEY(run,kind,name))"
+        )
+        # A place whose turn provably ended. It counts only for the visit that it was written for.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS resting (kind TEXT, name TEXT, conversation TEXT, seen REAL, since REAL, "
+            "PRIMARY KEY(kind,name,conversation))"
+        )
 
     def start(self):
         # A busy writer must not hold up server startup. Admission will retry
@@ -418,9 +433,10 @@ class Shares:
 
     def _refresh(self, db, now):
         """A place lasts as long as its turn runs, whatever the clock does. All other times count from now at the latest."""
+        self._places(db)
         ended = self._over.copy()
-        for run, rest in ended.items():
-            self._end(db, run, rest, now)
+        for run, (rest, idle) in ended.items():
+            self._end(db, run, rest, now, idle)
         db.execute(
             "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation IN (SELECT conversation FROM running)",
             (now, *CODEX),
@@ -429,11 +445,23 @@ class Shares:
             if not self._lives(holder):
                 # Nobody reads its turns now. Their clients have the usual time to come back.
                 db.execute("DELETE FROM running WHERE holder=?", (holder,))
+        for (holder,) in db.execute("SELECT DISTINCT holder FROM places").fetchall():
+            if not self._lives(holder):
+                db.execute("DELETE FROM places WHERE holder=?", (holder,))
         db.execute("UPDATE visits SET seen=? WHERE seen>?", (now, now))
+        db.execute("UPDATE resting SET seen=min(seen,?),since=min(since,?) WHERE seen>? OR since>?", (now,) * 4)
         return ended
 
     @staticmethod
-    def _end(db, run, rest, now):
+    def _rest(db, subject, conversation, now):
+        db.execute(
+            "INSERT OR REPLACE INTO resting SELECT kind,name,conversation,seen,? FROM visits "
+            "WHERE kind=? AND name=? AND conversation=?",
+            (now, *subject, conversation),
+        )
+
+    @classmethod
+    def _end(cls, db, run, rest, now, idle=False):
         account = db.execute("SELECT name FROM account_runs WHERE run=?", (run,)).fetchone()
         if account:
             if rest is None:
@@ -443,6 +471,16 @@ class Shares:
             db.execute("DELETE FROM account_runs WHERE run=?", (run,))
             db.execute("INSERT OR REPLACE INTO account_last VALUES(?,?)", (*account, now))
             return
+        cls._places(db)
+        for *subject, conversation in db.execute(
+            "SELECT kind,name,conversation FROM places WHERE run=?", (run,)
+        ).fetchall():
+            db.execute("DELETE FROM places WHERE run=? AND kind=? AND name=?", (run, *subject))
+            others = db.execute(
+                "SELECT 1 FROM places WHERE kind=? AND name=? AND conversation=?", (*subject, conversation)
+            ).fetchone()
+            if idle and not others:
+                cls._rest(db, subject, conversation, now)
         row = db.execute("SELECT conversation FROM running WHERE run=?", (run,)).fetchone()
         if not row:
             return
@@ -450,23 +488,32 @@ class Shares:
         if not db.execute("SELECT 1 FROM running WHERE conversation=?", row).fetchone():
             seen = now - RETURN + REST if rest else now
             db.execute("UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?", (seen, *CODEX, *row))
+            if idle:
+                cls._rest(db, CODEX, *row, now)
 
-    def end(self, run, rest):
+    def end_place(self, run, rest, idle):
+        """The turn at a place is over. `idle`: this is proven, so whoever needs the place takes it at once."""
+        if run in self._placed:
+            self._placed.discard(run)
+            self.end(run, rest, idle)
+
+    def end(self, run, rest, idle=False):
         """This turn is over. `rest`: it has answered, so its place is free a minute later without a next message."""
         if rest is not None and self._mapped and self._publish(None, previous=run, finished=time.time()):
             return
-        self._over[run] = rest
+        self._over[run] = rest, idle
         try:
             with self.transaction() as db:
                 if self._mapped and (rest is None or self._mapped.page[0]):
                     self._drain(db, self._lease[0])
-                self._end(db, run, rest, time.time())
+                self._end(db, run, rest, time.time(), idle)
                 # Take and release the process lease under the same writer as the rows it protects.
                 if self._lease and not self._serving and self._mapped is None:
                     holder = self._lease[0]
                     if not db.execute(
-                        "SELECT 1 FROM account_runs WHERE holder=? UNION ALL SELECT 1 FROM running WHERE holder=? LIMIT 1",
-                        (holder, holder),
+                        "SELECT 1 FROM account_runs WHERE holder=? UNION ALL SELECT 1 FROM running WHERE holder=? "
+                        "UNION ALL SELECT 1 FROM places WHERE holder=? LIMIT 1",
+                        (holder, holder, holder),
                     ).fetchone():
                         self.close()
         except BridgeError:
@@ -912,7 +959,7 @@ class Shares:
             db.execute("DELETE FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
 
     def admit(self, subjects, conversation, *, run=None, now=None, require_open_account=False, account=None):
-        """`run`: the turn that takes a place on Codex credits. It holds the place until `end`."""
+        """`run`: the turn that takes the places. It holds them until `end_place`."""
         try:
             self.admit_many(
                 subjects, [conversation], run=run, now=now, require_open_account=require_open_account, account=account
@@ -943,7 +990,15 @@ class Shares:
                 self._take(db, subjects, conversations, now, require_open_account)
                 if run:
                     [conversation] = conversations
-                    db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, self._holder()))
+                    if CODEX in subjects:
+                        db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, self._holder()))
+                        self._placed.add(run)
+                    for kind, name in self._limited(db, subjects, now):
+                        db.execute(
+                            "INSERT OR REPLACE INTO places VALUES(?,?,?,?,?)",
+                            (run, kind, name, conversation, self._holder()),
+                        )
+                        self._placed.add(run)
             except ShareLimit as exc:
                 db.execute("ROLLBACK TO places")
                 refusal = exc
@@ -953,13 +1008,44 @@ class Shares:
         if refusal:
             raise refusal
 
+    @staticmethod
+    def _limited(db, subjects, now):
+        """The subjects beside the Codex credits that have a number of places."""
+        return [
+            subject
+            for subject in subjects
+            if tuple(subject) != CODEX
+            and db.execute(
+                "SELECT 1 FROM limits WHERE kind=? AND name=? AND maximum>0 AND (until IS NULL OR until>?)",
+                (*subject, now),
+            ).fetchone()
+        ]
+
+    @staticmethod
+    def _idle(db, subject, since):
+        """The conversations that hold a place there without a turn, the longest idle first."""
+        rows = db.execute(
+            "SELECT v.conversation FROM visits v JOIN resting r USING(kind,name,conversation) "
+            "WHERE v.kind=? AND v.name=? AND v.seen>? AND v.seen=r.seen "
+            "AND NOT EXISTS(SELECT 1 FROM places p WHERE p.kind=v.kind AND p.name=v.name AND p.conversation=v.conversation) "
+            "AND NOT (v.kind=? AND v.name=? AND EXISTS(SELECT 1 FROM running u WHERE u.conversation=v.conversation)) "
+            "ORDER BY r.since,v.conversation",
+            (*subject, since, *CODEX),
+        )
+        return [name for (name,) in rows]
+
     def _take(self, db, subjects, conversations, now, require_open_account):
         db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
+        db.execute(
+            "DELETE FROM resting WHERE NOT EXISTS(SELECT 1 FROM visits v WHERE v.kind=resting.kind "
+            "AND v.name=resting.name AND v.conversation=resting.conversation)"
+        )
         conversations = tuple(dict.fromkeys(conversations))
         for subject in subjects:
             # Every return in this batch takes its place before we count room for new visits.
             new = []
             for conversation in conversations:
+                db.execute("DELETE FROM resting WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
                 updated = db.execute(
                     "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?",
                     (now, *subject, conversation),
@@ -985,12 +1071,15 @@ class Shares:
                         "SELECT seen FROM visits WHERE kind=? AND name=? AND seen>? ORDER BY seen DESC",
                         (*subject, now - held),
                     ).fetchall()
+                    # A conversation keeps its place between two messages only as long as nobody else needs it.
+                    idle = self._idle(db, subject, now - held) if len(active) >= maximum > 0 else []
+                    working = len(active) - len(idle)
                     # A free place belongs to those who have waited longer, also in another process.
-                    ahead = self._ahead(db, subject, conversation) if len(active) < maximum else 0
-                    if maximum == 0 or len(active) + ahead >= maximum:
+                    ahead = self._ahead(db, subject, conversation) if working < maximum else 0
+                    if maximum == 0 or working + ahead >= maximum:
                         if maximum == 0 or len(conversations) > maximum:
                             retry = until or now
-                        elif len(active) >= maximum:
+                        elif working >= maximum:
                             # Earlier members of the batch already count in active. All remaining ones must fit.
                             remaining = len(new) - index
                             retry = active[maximum - remaining][0] + held
@@ -1007,6 +1096,8 @@ class Shares:
                             now,
                             oversized=0 < maximum < len(conversations),
                         )
+                    for name in idle[: max(0, len(active) - maximum + 1)]:
+                        db.execute("DELETE FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, name))
                 db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
                 db.execute("DELETE FROM queue WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
         # Admission succeeded for every subject. Release reservations at alternative accounts too.
