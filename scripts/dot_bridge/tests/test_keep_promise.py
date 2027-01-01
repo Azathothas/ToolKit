@@ -100,3 +100,22 @@ def test_one_unpromised_machine_takes_the_least_time_from_the_summary(names):
     summary = life.pause_summary(rows, names)
     assert summary["ends_if_pc_off_at"] == life.utc(20_000) and "least_left_seconds" not in summary
     assert "No least time is promised" in summary["before_pause"] and PROMISE not in summary["before_pause"]
+
+
+def answered_unchanged(asked, grant):
+    return {"dispatched": True, "attempt_at": asked, "observed_grant": grant, "verified_grant": grant}
+
+
+def test_an_end_that_was_at_the_most_is_no_failed_renewal(running, monkeypatch):  # noqa: F811
+    # `extend --to-most` just after a renewal: asked at 9_990, and the end stayed. An hour of the grant is gone since.
+    grant = 9_990 + 21_590
+    running.now[0] = 13_600
+    manager = arrange(running, monkeypatch, grant - 10_000, renewal=answered_unchanged(9_990, grant))
+    for report in views(manager, monkeypatch):
+        assert report["least_left_seconds"] == life.KEEP_LEAD_S, report["before_pause"]
+
+
+def test_an_end_that_stayed_below_the_most_is_a_failed_renewal(running, monkeypatch):  # noqa: F811
+    grant = 10_000 + 12_000
+    manager = arrange(running, monkeypatch, 12_000, renewal=answered_unchanged(9_990, grant))
+    expect_no_promise(manager, monkeypatch, "the last renewal failed")

@@ -348,7 +348,10 @@ def renewal_failing(member, grant):
     if attempt.get("failure_type"):
         return True
     if attempt.get("dispatched") and attempt.get("verified_grant") == attempt.get("observed_grant") == grant:
-        return True
+        # An end that was at the most when asked could not move: `extend --to-most` soon after a renewal.
+        asked = attempt.get("attempt_at")
+        if not isinstance(asked, (int, float)) or grant - service_time(asked) < MOST_S:
+            return True
     failed = noted.get("failed") or {}
     return (failed.get("step") == "renewal" or failed.get("reason") == "reauth_required") and failed.get("at", 0) > max(
         noted.get("last_tick") or 0, attempt.get("attempt_at") or 0
