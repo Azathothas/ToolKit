@@ -3300,6 +3300,7 @@ def _doctor_report(args, pctx, cli_info, binary):
             f"The platform proxy can read TLS on {count} leased machine{'s' if count != 1 else ''}. "
             "Start a guest with dot_bridge compute up --via warp --no-fallback."
         )
+    advisories.extend(timer.get("setting_warnings", []))
     if timer["leases"] and not timer["running"]:
         issues.append(
             f"The lease timer does not run, so nothing renews {timer['leases']} lease(s) or copies their outputs. "
@@ -4329,6 +4330,8 @@ def main(argv: list[str] | None = None) -> int:
                         print(issue)
                 if pause := report.get("lease_timer", {}).get("before_pause"):
                     print(pause)
+                for warning in report.get("lease_timer", {}).get("setting_warnings", []):
+                    print(warning)
                 print("Repeat this command with --json for the full report.")
                 return 1
             _emit_quota_report(report, args.as_json)

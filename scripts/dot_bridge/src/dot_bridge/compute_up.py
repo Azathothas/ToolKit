@@ -82,7 +82,7 @@ def check_start(manager, args):
     from .compute_lifecycle import keep_request
 
     if args.keep is not None:
-        keep_request(None if args.keep is True else args.keep, home=manager.home)
+        keep_request(None if args.keep is True else args.keep)
     if args.count is None:
         given = [name for name in (args.lease_name, args.name) if name is not None]
         if given:

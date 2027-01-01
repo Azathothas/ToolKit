@@ -201,17 +201,20 @@ def profile_machines(place, profile, now):
 
 def look(home, *, only=False):
     """The answer of `compute top`: all machines, and the profiles whose records could not be read."""
-    now, machines, errors = time.time(), [], {}
+    from .compute_lifecycle import pause_summary, profile_lead
+
+    now, machines, errors, warnings = time.time(), [], {}, []
     for place, profile in homes(home).items():
         if only and place != home:
             continue
         rows, unread = profile_machines(place, profile, now)
         machines.extend(rows)
         errors.update(unread)
+        if rows and (text := profile_lead(place)[1]):
+            warnings.append(f"{profile}: {text}")
     machines.sort(key=lambda m: (m["profile"], m["name"] or "~", m["handle"]))
-    from .compute_lifecycle import pause_summary
-
-    return {"schema": SCHEMA, "at": utc(now), "machines": machines, "errors": errors, **pause_summary(machines)}
+    out = {"schema": SCHEMA, "at": utc(now), "machines": machines, "errors": errors, **pause_summary(machines)}
+    return {**out, "setting_warnings": warnings} if warnings else out
 
 
 def work_text(row):
@@ -279,6 +282,7 @@ def table(answer):
         lines.append(old_kernel_text(sorted(names)))
     if pause := answer.get("before_pause"):
         lines.append(pause)
+    lines += answer.get("setting_warnings", [])
     return "\n".join([*lines, *(f"Could not read {what}: {code}" for what, code in answer["errors"].items())])
 
 

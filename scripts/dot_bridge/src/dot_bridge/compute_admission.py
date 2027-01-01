@@ -2258,7 +2258,7 @@ def launched(manager, args):
     try:
         kept = None
         if (keep := getattr(args, "keep", None)) is not None:
-            kept = compute_lifecycle.keep_request(None if keep is True else keep, home=manager.home)
+            kept = compute_lifecycle.keep_request(None if keep is True else keep)
         from .compute_group import arrive, free_label
         from .compute_group import asked as asked_group
         from .direct_tailnet import asked

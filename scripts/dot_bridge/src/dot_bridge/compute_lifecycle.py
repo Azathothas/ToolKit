@@ -252,24 +252,42 @@ def parse_keep_lead(value):
     return lead
 
 
+LEAD_FORM = "Write 30m to 330m as one number with one unit, for example 300m or 5h."
+
+
 @functools.lru_cache(maxsize=64)
-def profile_keep_lead(home, stamp):
+def _file_lead(home, stamp):
+    """(lead, warning) of this content of config.toml."""
     from .podssh_login import settings
 
-    return parse_keep_lead(settings(home).get("keep_lead", KEEP_LEAD_S))
+    found = settings(home)
+    if "keep_lead" not in found:
+        return None, None
+    try:
+        return parse_keep_lead(found["keep_lead"]), None
+    except BridgeError:
+        return None, setting_warning(f"keep_lead = {found['keep_lead']!r:.60} in [dot_bridge.compute] is not a lead.")
+
+
+def setting_warning(what):
+    return f"config.toml: {what} {LEAD_FORM} The default of {KEEP_LEAD_S // 3600} h applies."
+
+
+def profile_lead(home):
+    """(the lead that config.toml sets, or None; a warning about it, or None). It never raises: the timer asks."""
+    try:
+        info = (home / "config.toml").stat()
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, setting_warning(f"keep_lead cannot be read ({type(exc).__name__}).")
+    return _file_lead(home, (info.st_ino, info.st_mtime_ns, info.st_size))
 
 
 def keep_lead(keep, home=None):
     if "lead_seconds" in keep:
         return keep["lead_seconds"]
-    if home is not None:
-        try:
-            info = (home / "config.toml").stat()
-        except FileNotFoundError:
-            pass
-        else:
-            return profile_keep_lead(home, (info.st_ino, info.st_mtime_ns, info.st_size))
-    return KEEP_LEAD_S
+    return (profile_lead(home)[0] if home is not None else None) or KEEP_LEAD_S
 
 
 def another_machine(member):
@@ -973,14 +991,12 @@ def parse_until(value):
         ) from exc
 
 
-def keep_request(duration=None, until=None, off=False, now=None, *, home=None):
+def keep_request(duration=None, until=None, off=False, now=None):
     from .compute_admission import seconds
 
     now = service_time() if now is None else now
     if off:
         return {"off": True, "set_at": now}
-    if home is not None:
-        keep_lead({}, home)  # Refuse an invalid setting before allocating a kept lease.
     end = None if duration is None else now + seconds(duration)
     if until is not None:
         end = parse_until(until)
@@ -1075,8 +1091,6 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None, 
             request = request or keep_request(duration, until, off)
         if lead is not None:
             request = {**request, "lead_seconds": lead}
-        elif not request.get("off"):
-            keep_lead(request, manager.home)  # Validate the profile setting before storing the request.
         with state(manager, worker):
             row = manager.record(worker)
             if row is None:
@@ -1701,6 +1715,8 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out["age_seconds"] = max(0, int(now - row["create_at"]))
         if isinstance(since := compute_machine.platform_start(row), (int, float)):
             out["platform_up_seconds"] = max(0, int(now - since))
+    if "ttl_seconds" in member and (text := profile_lead(home)[1]):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
     if quiet_deadline(member) > service_time(now):
         out["quiet_until"] = utc(member["quiet_until"])
         out["warning"] = " ".join(
@@ -1918,6 +1934,9 @@ STATUS_TIMES = (
 def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=False, saved_source=None):
     report, code = _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
     if action == "status":
+        text = profile_lead(manager.home)[1] if report.get("service_expires_at") else None
+        if text and text not in (report.get("warning") or ""):
+            report["warning"] = " ".join(filter(None, (report.get("warning"), text)))
         if report.get("ends_if_pc_off_at"):
             report["ends_if_pc_off_at"] = report["service_expires_at"]
             report.update(pause_summary([report], report.get("name") or worker))

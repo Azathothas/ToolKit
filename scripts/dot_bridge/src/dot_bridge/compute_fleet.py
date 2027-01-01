@@ -420,7 +420,7 @@ def hand_over(manager, fleet, handle):
     from .compute_session import alias_of
 
     keep = fleet.data["options"]["keep"]
-    request = None if keep is None else keep_request(None if keep is True else keep, home=manager.home)
+    request = None if keep is None else keep_request(None if keep is True else keep)
 
     def edit(member):
         if member.get("fleet") != fleet.ident:
@@ -1229,7 +1229,7 @@ def begin(manager, args, say):
     if args.setup_file:
         setup_script(args.setup_file)
     if args.keep is not None:
-        keep_request(None if args.keep is True else args.keep, home=manager.home)
+        keep_request(None if args.keep is True else args.keep)
     asked(manager.home, args.group)
     tools, _ = look.tool_names(args.tools), new_names(manager, prefix, 1)
     options = {name: getattr(args, name, None) for name in OPTIONS}

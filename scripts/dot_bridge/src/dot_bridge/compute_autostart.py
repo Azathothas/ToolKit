@@ -245,14 +245,16 @@ def timer_health(home):
         found = {"leases": len(rows), "running": alive(home), "autostart": state(home)}
         now = time.time()
         from .compute_fitness import verdict
-        from .compute_lifecycle import pause_summary, pause_window
+        from .compute_lifecycle import pause_summary, pause_window, profile_lead
         from .compute_replace_plan import notice
         from .compute_top import homes
 
-        windows = []
+        windows, warnings = [], []
         for place, profile in homes(home).items():
             try:
                 profile_rows = rows if place == home else leases(place)
+                if (place == home or profile_rows) and (text := profile_lead(place)[1]):
+                    warnings.append(f"{profile}: {text}")
                 for row in profile_rows.values():
                     grant = row["compute"].get("grant")
                     if isinstance(grant, (float, int)) and row["compute"].get("keep"):
@@ -260,6 +262,8 @@ def timer_health(home):
             except FAILURES as exc:
                 found.setdefault("before_pause_errors", {})[profile] = getattr(exc, "code", type(exc).__name__)
         found.update(pause_summary(windows))
+        if warnings:
+            found["setting_warnings"] = warnings
 
         if count := sum(row["compute"].get("tls", {}).get("state") == "readable" for row in rows.values()):
             found["readable_tls"] = count
