@@ -113,7 +113,7 @@ def before_sending(manager, worker, row):
         if known := identities(row):
             now = time.time()
             _write(
-                manager.home,
+                manager,
                 worker,
                 {"machine": known, "sent": now, "since": now, "due": now + SENT_S, "left": LOOKS},
             )
@@ -125,10 +125,10 @@ def after_sending(manager, worker, answered):
         row = manager.record(worker)
         if row is not None:
             if answered and not row.get("release_pending"):
-                (folder(manager.home) / worker).unlink(missing_ok=True)  # The record names the machine.
+                _write(manager, worker, None)  # The record names the machine.
             return
         if machine(manager.home, worker):
-            arm(manager.home, worker)
+            arm(manager, worker)
             from .compute_maintenance import ensure_for_leases
 
             ensure_for_leases(manager)
@@ -198,18 +198,28 @@ def entries(home, *, strict=False):
         return []
 
 
-def _write(home, worker, found):
-    from .profile_paths import make_directory
+def _write(manager, worker, found, *, expected=...):
+    """A service observation may finish after a sender rearmed the checks."""
+    home = manager.home
+    with manager.lock:
+        if expected is not ... and entry(home, worker, strict=True) != expected:
+            return False
+        if found is None:
+            (folder(home) / worker).unlink(missing_ok=True)
+        else:
+            from .profile_paths import make_directory
 
-    make_directory(folder(home), exist_ok=True)
-    atomic_write_text(folder(home) / worker, json.dumps(found), private=True)
+            make_directory(folder(home), exist_ok=True)
+            atomic_write_text(folder(home) / worker, json.dumps(found), private=True)
+        return True
 
 
-def arm(home, worker):
+def arm(manager, worker):
     now = time.time()
-    found = entry(home, worker) or {}
-    found.pop("check_boot", None)  # A late renewal starts a new observation window.
-    _write(home, worker, {**found, "since": now, "due": now + FIRST_LOOK_S, "left": LOOKS})
+    with manager.lock:
+        found = entry(manager.home, worker, strict=True) or {}
+        found.pop("check_boot", None)  # A late renewal starts a new observation window.
+        _write(manager, worker, {**found, "since": now, "due": now + FIRST_LOOK_S, "left": LOOKS})
 
 
 def due(found, now):
@@ -283,14 +293,15 @@ def look(manager, worker):
     What keeps the discard from the machine is raised. The look stays open then."""
     with side_lock(manager, worker, "ended"):
         home, now = manager.home, time.time()
-        known, found = machine(home, worker, strict=True), entry(home, worker, strict=True) or {}
+        known, original = machine(home, worker, strict=True), entry(home, worker, strict=True)
+        found = dict(original or {})
         row = manager.record(worker)
         if known and row and row.get("release_pending"):
             return None  # The release armed these checks before removing the active row.
         if row is not None and 0 <= now - (found.get("sent") or 0) < SENT_S:
             return None  # A renewal is on its way, and another program can still remove the record.
         if known is None or row is not None:
-            (folder(home) / worker).unlink(missing_ok=True)
+            _write(manager, worker, None, expected=original)
             return None
         from .replay import _boot_id
 
@@ -305,21 +316,23 @@ def look(manager, worker):
                 if not found.get("runs"):
                     # Stored before the discard, so that the lists say it even if that fails.
                     found.update(runs=now, since=now, due=now + FAILED_LOOK_S, left=LOOKS)
-                    _write(home, worker, found)
+                    if not _write(manager, worker, found, expected=original):
+                        return None
+                    original = found.copy()
                     tell(manager, worker, known)
                 discard(manager, known)
                 found.update(ended=found.get("ended", 0) + 1, due=now + FIRST_LOOK_S, left=LOOKS)
                 found.pop("why", None)
-                _write(home, worker, found)
+                _write(manager, worker, found, expected=original)
                 return RUNS_AGAIN
         except Exception as exc:  # noqa: BLE001 - whatever it is, the next look must not come at once
             if tick - found["check_tick"] > GRANT_S:
-                (folder(home) / worker).unlink(missing_ok=True)  # Without a renewal it has ended by itself.
+                _write(manager, worker, None, expected=original)
             else:
                 from .compute_errors import stderr_detail
 
                 found.update(due=now + FAILED_LOOK_S, why=stderr_detail(str(exc))[:200])
-                _write(home, worker, found)
+                _write(manager, worker, found, expected=original)
             raise
         if phase not in PHASE_STOPPED:
             found["due"] = now + NEXT_LOOK_S  # It is being ended, or the answer says nothing.
@@ -329,10 +342,7 @@ def look(manager, worker):
             found.pop("runs", None)
             left = found.get("left")
             found.update(left=(left if type(left) is int else 1) - 1, due=now + NEXT_LOOK_S)
-        if found.get("left", 0) <= 0:
-            (folder(home) / worker).unlink(missing_ok=True)
-        else:
-            _write(home, worker, found)
+        _write(manager, worker, found if found.get("left", 0) > 0 else None, expected=original)
         return "deleted" if phase in PHASE_STOPPED else None
 
 
@@ -381,8 +391,7 @@ def down(manager, worker, out):
         manager._wait(machine(manager.home, worker)["environment_id"], starting=False)
         found = entry(manager.home, worker)
         if found is not None:
-            found.pop("runs", None)
-            _write(manager.home, worker, found)
+            _write(manager, worker, {k: v for k, v in found.items() if k != "runs"}, expected=found)
     except Exception as exc:  # noqa: BLE001 - the lease itself ended before
         if status(manager, worker, out):
             out["state"] = "pending"
@@ -440,7 +449,7 @@ class Listing:
             with suppress(Exception):  # A hint. It must not take the listing away.
                 if lives(phase) and self.manager.record(worker) is None:
                     if entry(self.home, worker) is None:
-                        arm(self.home, worker)  # The timer ends it, as its user has asked before.
+                        arm(self.manager, worker)  # The timer ends it, as its user has asked before.
                     needs_timer = True
                     seen.add(worker)
                 elif phase in PHASE_STOPPED:

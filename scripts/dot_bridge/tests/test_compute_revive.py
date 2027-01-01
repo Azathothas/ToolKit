@@ -419,8 +419,8 @@ def test_timer_visit_between_release_receipt_and_registry_removal(service, monke
     s = service
     arm = compute_revive.arm
 
-    def interleave(home, worker):
-        arm(home, worker)
+    def interleave(manager, worker):
+        arm(manager, worker)
         s.clock[0] += compute_revive.FIRST_LOOK_S
         compute_revive.look(s.m, worker)
 
@@ -553,3 +553,26 @@ print("listed", flush=True)
     completed = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=20)
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.splitlines() == ["checking", "listed"]
+
+
+def test_sender_rearms_between_final_status_sample_and_commit(service, monkeypatch):
+    from dot_bridge import compute_revive
+
+    s = service
+    assert s.down(skip_copy=True)[1] == 0
+    assert s.visit(5) and s.visit(31)
+    assert compute_revive.entry(s.m.home, HANDLE)["left"] == 1
+    status = compute_revive.phase_of
+
+    def final_sample(*args):
+        phase = status(*args)
+        assert phase == "deleted"
+        s.arrive()
+        compute_revive.after_sending(s.m, HANDLE)
+        assert compute_revive.entry(s.m.home, HANDLE)["left"] == 3
+        return phase
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_revive, "phase_of", final_sample)
+        assert s.visit(31)
+    assert s.visit(6) and s.phase == "deleted"

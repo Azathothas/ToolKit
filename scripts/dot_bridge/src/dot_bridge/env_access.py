@@ -3344,7 +3344,7 @@ class Environments:
             )
             if known:
                 # The slot is released. Keep the retryable row until the timer can find its checks.
-                compute_revive.arm(self.home, worker)
+                compute_revive.arm(self, worker)
         self._store(worker, None)
         try:
             slot.settled(worker)
