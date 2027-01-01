@@ -726,6 +726,44 @@ sys.exit(door.dial('peer'))
 
 
 @pytest.mark.skipif(__import__("sys").platform != "linux", reason="group helper runs on Linux")
+def test_every_attempt_gets_the_ssh_identification_before_the_server_speaks(tmp_path):
+    """scp, rsync and a group without a login pair: no extra round trip, and a busy door costs no byte."""
+    import subprocess, sys
+
+    program = """
+import os,select,sys
+from pathlib import Path
+log=Path(sys.argv[1])
+got=b''
+while not got.endswith(b'\\n') and select.select([0],[],[],10)[0] and (byte:=os.read(0,1)):
+    got+=byte
+before=log.read_bytes() if log.exists() else b''
+log.write_bytes(before+got)
+if not before:
+    sys.exit(75)
+os.write(1,b'R')
+os.write(1,sys.stdin.buffer.read())
+"""
+    start = """
+import sys,time
+from dot_bridge import group_door as door
+door.environment=lambda:None
+door.stored=lambda _: {'peer':{'expires':time.time()+60}}
+door.way_in=lambda *a:[sys.executable,'-c',*sys.argv[1:]]
+sys.exit(door.dial('peer'))
+"""
+    banner = b"SSH-2.0-client\r\n"
+    proc = subprocess.run(
+        [sys.executable, "-c", start, program, str(tmp_path / "seen")],
+        input=banner + b"key exchange",
+        capture_output=True,
+        timeout=60,
+    )
+    assert (proc.returncode, proc.stdout) == (0, b"Rkey exchange"), proc.stderr
+    assert (tmp_path / "seen").read_bytes() == banner * 2
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="group helper runs on Linux")
 def test_group_retry_budget_includes_backoff(monkeypatch):
     from unittest.mock import MagicMock
     from dot_bridge import group_door

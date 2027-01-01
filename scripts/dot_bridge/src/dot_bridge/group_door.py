@@ -541,18 +541,14 @@ def transfer(name):
     return False
 
 
-def first_byte(child, until, greeting):
+def first_byte(child, until, greeting, hold=False):
     """Send only the client's public SSH identification while waiting for the server.
 
-    Keep it for a possible second attempt. The server can also speak first.
+    Keep it for a possible second attempt. The server can also speak first. Without that early line the two greetings
+    cost one more round trip through the relay. `hold`: an input that ends first stays open, and what it gave goes to
+    the attempt that answers.
     """
-    # A transfer waits for sshd's banner on an isolated pipe. Only the forwarding
-    # thread started after a reply can read fd 0. A refused child never inherits it.
-    if greeting is None:
-        if not select.select([child.stdout], [], [], max(0, until - time.monotonic()))[0]:
-            return None
-        return os.read(child.stdout.fileno(), 1)
-    sent = False
+    sent = ended = False
     while True:
         if not sent and greeting.endswith(b"\n"):
             if re.fullmatch(rb"SSH-2\.0-[ -~]+\r\n", greeting):
@@ -560,7 +556,7 @@ def first_byte(child, until, greeting):
                     child.stdin.write(greeting)
                 sent = True
         inputs = [child.stdout]
-        if not sent and len(greeting) < 255 and not greeting.endswith(b"\n"):
+        if not (sent or ended) and len(greeting) < 255 and not greeting.endswith(b"\n"):
             inputs.append(0)
         ready = select.select(inputs, [], [], max(0, until - time.monotonic()))[0]
         if not ready:
@@ -572,11 +568,13 @@ def first_byte(child, until, greeting):
                     child.stdin.write(greeting)
             return first
         byte = os.read(0, 1)
-        if not byte:
+        if byte:
+            greeting.extend(byte)
+        elif hold:
+            ended = True
+        else:
             child.stdin.close()
             sent = True
-        else:
-            greeting.extend(byte)
 
 
 def dial(name, purpose=None):
@@ -605,11 +603,10 @@ def dial(name, purpose=None):
     token = TOP / "tokens" / name
     unanswered = False
     until = began + TRY_S
-    greeting = None
+    greeting, login_route = bytearray(), False
     routes = [(pair, token, until)]
     if purpose == "login" and (login := pair.get("login")) and not transfer(name):
-        unanswered = True
-        greeting = bytearray()
+        unanswered = login_route = True
         routes.insert(0, ({**pair, "name": login["name"]}, token.with_name(name + ".login"), began + TRY_S / 3))
     while routes:
         route, path, until = routes.pop(0)
@@ -624,7 +621,7 @@ def dial(name, purpose=None):
             bufsize=0,
         )
         with child:
-            first = first_byte(child, until, greeting)
+            first = first_byte(child, until, greeting, not login_route)
             if first is None:
                 child.kill()
                 code, said = UNREACHED, f"no SSH answer within {TRY_S} s"
@@ -646,7 +643,7 @@ def dial(name, purpose=None):
                     child.kill()
                     code = UNREACHED
                 said = child.stderr.read().decode(errors="replace")
-                if greeting is None:
+                if not login_route:
                     if code == 75 and time.monotonic() + 1 < until:
                         time.sleep(1)
                         if time.monotonic() < until:
