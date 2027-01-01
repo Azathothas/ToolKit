@@ -40,7 +40,8 @@ def test_four_machine_assignments_and_replay(farm):
     assert receipt["next_call"]["arguments"]["names"] == names
     assert len({part["generation_id"] for part in receipt["workers"]}) == 4
     until(lambda: all(farm.runs(name) == 1 for name in names))
-    assert all(row["status"] == "running" for row in farm.good("list")["agents"])
+    # A list can still show the last look at the machine, from just before the program began there: queued.
+    until(lambda: all(row["status"] == "running" for row in farm.good("list")["agents"]))
     assert all(part["replayed"] for part in farm.good("spawn", **args)["workers"])
     gate.touch()
     pages = farm.finish(*names)
