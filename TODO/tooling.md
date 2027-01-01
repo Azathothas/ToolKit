@@ -8892,6 +8892,19 @@ $env:DOT_BRIDGE_REAL_ADDRESSES = '1'
 
 Run the rules and the new tests before the whole runs. Require success from the workflow and exit zero from every command.
 
+## Progress
+
+**2027-01-01.** Version 0.2.5 holds the repairs of issues #199 to #201, #203 to #208 and #210, the faults of the team of 2026-12-31 and parts of #202 and #209. The join of the branches above is done.
+
+Left:
+
+- #202: `dot_bridge update` without `--to` still stops at the release rate limit. It names the reset, the newest tag and the command that goes on. The installers and `update --to` go on through Git.
+- #209: calls before `initialize`, leftovers of the shell installer and of an uninstall, a launcher folder that cannot be written, a missing apply command after the preview of the setup, and commands that wait in silence while the service cannot be reached.
+- The field reports #160, #178 and #186, whose causes are not known.
+- `$` and `&` in a ProxyCommand path.
+- Three reds on earlier heads without a proven cause. `test_worker_durability`: a container stop that waits, twice, and not again in 160 runs. `test_stream_ends`: a large frame, and not again in 60 runs under load. `test_machine_stream_waits_for_recorded_reset`: an answer later than 8 seconds on a loaded Windows host. 0.2.4 takes the same steps and the same time there.
+- The release tests over 0.2.2 run to their end on Windows only with repairs of the tests themselves. The repairs are ready.
+
 ---
 
 ## TOOL-117. Reach leased machines through podssh and retire the interim SSH program
@@ -9030,6 +9043,9 @@ What the design has to solve:
 - Does anything act on the old end when another computer renewed a lease? Look at warnings, drain, checkpoint and replacement.
 
 Useful at once, without a keeper: `compute keep` says until when the machines live when the PC goes off, and renews earlier on request. Today `compute extend LEASE --to-most` before the PC goes off gives the most time.
+
+**2027-01-01.** That part is in 0.2.5. `compute keep`, `status`, `top` and `doctor` say when kept machines end. `--renew-below` and `keep_lead` set the lead. `compute extend --all --to-most` renews all. The keeper itself is not built.
+
 ## Consumers
 
 Everybody who keeps leased machines longer than a day.
@@ -9078,6 +9094,12 @@ Everybody who puts a token of another service on a leased machine.
 
 On a new guest with default options, `openssl s_client -connect api.github.com:443` shows a public issuer. After the WARP way is cut, `compute top` shows the warning within a minute.
 
+## Correction
+
+**2027-01-01.** `via: warp` is not the default. MEASURED on 2026-12-31: one download through WARP reached 7 to 11 MB/s against 35 to 63 MB/s on the default way. The direct path to WARP was closed on 33 of 33 machines, so a public relay carried it. 0.2.5 shows for each guest whether TLS is whole, adds `--via` and `--no-fallback`, and warns when a strict guest has no network.
+
+Left: a WARP way that is not slower, then the default. The Prove line about a guest with default options waits for it.
+
 ---
 ## TOOL-121. Shorten machine start and replacement, and tell others about a lost lease
 
@@ -9116,3 +9138,73 @@ Everybody who replaces machines or shares them.
 ```
 
 A measured start on three new machines names the seconds until usable and until ready.
+
+**2027-01-01.** The time of the renewal of kept leases is a setting since 0.2.5 (`keep_lead`).
+
+## TOOL-122. Stamp 0.2.5: a repaired guest kernel, reliable updates and renewals
+
+**Source** The operator.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** done
+
+---
+
+## Problem
+
+Testers and users of 0.2.4 found faults, filed as issues #199 to #210. The larger ones: a wrong PC clock stopped renewal; the lease timer restarted without end while an app held a launcher; a pending launcher replacement blocked updates; `compute replace --end-old` refused after work on the new machine; installs stopped at the release API limit. Apart from the issues, the guest kernel could show old memory in place of a mapped file, and a late renewal could bring an ended machine back.
+
+## Premise
+
+Each fault was read in the source, seen by a tester or measured at the service. Faults of the joined
+tree were found by second readers and whole runs.
+
+## Approach
+
+- New guest kernel and a newer network program in guests, sent to guests that start from older images; reports name guests that still run an old one.
+- Renewal by the service's time; a silent timer is replaced; ended machines are looked at again.
+- Update, preview and rollback handle a held launcher; a first installation below 0.2.4 is replaced.
+- Pinned installs verify tag and commit through Git when the API refuses.
+- Retirement of a replaced machine compares with the handover; directory copies update matching files in place.
+- Guest route options with and without fallback, and a TLS check for each leased machine.
+- A chosen renewal lead and an extension of all kept leases.
+- The rendezvous relay tells both sides of a pair to wait. It needs one deployment before the tag.
+- A share, job or worker checks each process before it ends it.
+
+## Consumers
+
+Everybody who updates from 0.2.4. Running guests need `compute guest restart`. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py inventory --tree rel020
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree rel020
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_names_020.py tests/test_setup_recipe.py tests/test_lease_names.py tests/test_lease_repair.py tests/test_release_homes.py tests/test_distribution.py tests/test_release_notes.py
+```
+
+Require exit zero from every command.
+
+## Closing
+
+**Closed 2027-01-01 14:47 UTC.** Joined, reviewed and tested. The trials on Windows found two faults. A version report could leave out a launcher that still waits, and the preview of an update counted each open app twice. Both are repaired and have tests. Of six conversations that 0.2.4 left refused after a stop, three went on with an earlier head. The looks at the other three were shorter than the service needs. They are longer now. Speed of the new guest kernel against the old one, 74 starts, compared inside blocks of three starts. 8,000 small files: 0.89 (95 percent 0.83 to 0.96), with a valid control. 20 forks of a 400 MB program: 1.00 (0.92 to 1.09), but fork: no verdict, the control was off (the old kernel against itself 0.92, 0.86 to 0.99). The plain medians are 0.85 (0.73 to 1.02) for the files and 1.12 (0.69 to 1.26) for the fork. The comparison inside blocks was chosen afterwards. Run 3 with the plan written before its first boot follows.
+
+What is not repaired stands in `TOOL-116`.
+
+What stays as it is:
+
+- A client that leaves right after its whole request was sent still has its turn sent and paid once. A repeat of the request finds the same turn.
+- A turn that nobody reads is stopped after 5 minutes. This was read in the code and not tried.
+
+```text
+-m dot_bridge.docs --check: exit 0. Bridge coverage 100%: 180 commands, 366 options, 29 profile verbs, 71 tools, 160 variants, 25 routes, 190 inputs, 344 files, 283 codes, 1574 examples
+-I -B tools/naming_check.py inventory --tree rel020: exit 0. verdict: PASS
+-I -B tools/naming_check.py fixtures --tree rel020: exit 0. 133 fixtures verified
+pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=369 passed=364 failed=0 errors=0 skipped=5
+```
+
+- MEASURED live: At GitHub 376b6b06 was installed on Windows and Linux and updated to 0.2.4. On a Windows host, with the real addresses, install.ps1 of that commit replaced first installations of 0.1.15, 0.2.2 and 0.2.4, each one free, with an open client and with a held launcher, and each went back to 0.2.4: 9 of 9. Three new leased guests started from the image of 0.2.4 with the published podnet v0.4.0-beta.34: on the default route, with WARP, and with WARP and no fallback. 113.4 MB were fetched once in 18 to 21 s. Two of them were restarted: nothing was fetched again, and a login worked 211 s after the restart began. A first start took 331 to 402 s with 0.2.4 and 340 to 402 s with 0.2.5. The new relay ran on staging with clients of 0.2.2, 0.2.4 and 0.2.5. Our own gateway took over to an earlier head of 0.2.5 while it ran.
+- MEASURED with the full suite on Linux: 376b6b06: umask 077: 23,253 passed, 304 skipped and none failed. Umask 022, second run: 23,252 passed, 304 skipped and one red, test_rotation_and_expired_cursor, which passed alone. Cause, by force: the read waits 0.5 s for the writer of events, and a slow writer lets the short journal of the test rotate in between. The first run under 022 had ten reds and an error in one file, all on one machine and red again there: test_a_stock_login_goes_on_when_the_portal_is_down, test_every_byte_arrives_in_both_directions, test_the_pinned_host_key_of_the_lease_is_the_lock, test_a_tunnel_that_breaks_is_a_lost_connection, test_a_killed_login_leaves_nothing_behind, test_a_login_gets_past_a_portal_that_never_answers, test_a_login_past_a_full_relay_says_nothing, test_many_logins_at_the_same_moment_all_get_through, test_ports_are_forwarded_over_this_way. Red on that kind of machine (OpenSSH 9.6) with this commit and with the one before, green on two others. What in the machine is not traced. ShellCheck and the Go tests passed in the proof. An earlier candidate, 512085f3, had one red under 077, test_conversations_share_their_instructions. Its cause is proven and its repair is in this release.
+- MEASURED with the full suite on Windows: 376b6b06: 20,934 passed, 2,245 skipped and one red, which passed alone: test_a_slow_list_of_turns_keeps_no_conversation_closed. Cause, by force: the test lets a client leave after 1.5 s, and on the full host its turn had not reached the service by then. 23 of 25 rules passed there. The other two, go and shellcheck, passed in the proof. At GitHub one of twelve parts had two reds on Windows, which passed alone in the same job. test_readers_while_machines_are_added allows one read in ten to fail, and a slow runner fitted only 9 in: explained by its numbers, not forced. test_a_tool_result_that_lost_its_place_goes_on_elsewhere, cause by force: a closed account opened between two checks of one look, so the log named the wait twice. It was one wait and one turn at each account, the same with 0.2.4.
+- Not tried live: A cut in the middle of a turn with the longer looks: the proof is the measured answer time of the service, 1.3 to 1.8 s, and a test in the form of the real record. A relay that loses its memory while one side waits: unit tests only. A network program of a guest that hangs: tests only. An update to the tag 0.2.5 itself, which needs the tag. Two reds of earlier heads have no proven cause and did not come back: a container stop that waits (test_worker_durability, twice, then 160 green runs) and a large frame (test_stream_ends, then 60 green runs under load). A third, test_machine_stream_waits_for_recorded_reset on Windows: red under heavy load on this host, place known, cause open. The stream is released on time, and the answer after it came later than the 8 s of the test. It came back only with full processors and many programs that force writes, and not each time. 0.2.4 takes the same steps and the same time there. Ten tests that need a podssh program for Linux, five that need sudo without a password and three by hand ran nowhere.

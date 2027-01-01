@@ -31,7 +31,7 @@ The `dot-bridge` package includes `dot_bridge` and the Windows `cg_profile` comm
 Use the release tag in the Git URL. GitHub's Latest release follows a different release train.
 
 ```sh
-uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.4#subdirectory=scripts/dot_bridge"
+uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"
 ```
 
 On Windows, finish open work, run `dot_bridge gateway stop` and quit Codex and Claude Code before upgrading.
@@ -43,6 +43,11 @@ Restart clients after setup.
 ⚠ 0.2.0 renamed tools, commands and fields, a break for every caller of 0.1.x. For example the `agent_*` tools are
 `worker_*` and `bridge_capabilities`, `cloudenv` is `configuration`, and the tool set `agents` is `workers`. An old
 name is refused and the refusal names the new one. A script or client entry that uses one changes it.
+
+0.2.5 changes what a caller can see. `update` ends with 13 while a launcher still waits. `compute down` and
+`compute unsaved` count files in `~/.config` and `~/.local`, so `--yes` can be needed. `compute ssh-config --route tailnet`
+is refused. A guest that wants WARP and runs without it makes `compute check` end with 1. Running guests need
+`dot_bridge compute guest restart NAME` for the repaired kernel and the newer network program.
 
 ---
 
