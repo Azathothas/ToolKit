@@ -96,12 +96,15 @@ class Portal:
     def account(self, port, outstanding, request, payload):
         if request:
             if payload and payload != b"ready":
-                outstanding.extend(copy_files.REQUEST.iter_unpack(payload))
+                asked = list(copy_files.REQUEST.iter_unpack(payload))
+                # A comparison has one reply for the whole batch.
+                outstanding.extend(asked[:1] if asked[0][1] == copy_files.DESCRIBE else asked)
             return
-        if not outstanding:  # The source authenticates before the first request.
+        # The source authenticates before the first request, and one zero byte says that it still compares.
+        if not outstanding or payload == b"\x00":
             return
         index, offset, _ = outstanding.popleft()
-        if offset == copy_files.VERIFY:
+        if offset in (copy_files.VERIFY, copy_files.DESCRIBE):
             return
         if offset != getattr(copy_files, "WHOLE", None):
             self.file_bytes[port, index] += len(payload) - 32
