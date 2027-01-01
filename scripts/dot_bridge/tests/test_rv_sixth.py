@@ -178,10 +178,18 @@ def test_a_credential_that_was_staged_by_mistake(machine, end, tmp_path, how, fm
     git(app, "add", "a")
     git(app, "commit", "-qm", "one")
     (app / ".env").write_text("TOKEN=s3cr3tvalue\n")
+    notes = app / "notes"
     if how == "stash":
-        git(app, "stash", "-u", "-q")
-        git(app, "stash", "drop", "-q")
-        git(app, "reflog", "expire", "--expire=now", "--all")
+        try:
+            git(app, "stash", "-u", "-q")
+        except subprocess.CalledProcessError:
+            # Git 2.43 says "Cannot save the current status" in any SHA-256 repository. It leaves every file where it
+            # was, and a commit that nothing names. So this is work that is not committed, and the save has to keep it.
+            assert fmt == "sha256" and (app / ".env").exists()
+            notes.write_text("work of today")
+        else:
+            git(app, "stash", "drop", "-q")
+            git(app, "reflog", "expire", "--expire=now", "--all")
     else:
         git(app, "add", ".env")
         if how == "tree":
@@ -192,7 +200,10 @@ def test_a_credential_that_was_staged_by_mistake(machine, end, tmp_path, how, fm
     elif how == "changed":
         (app / ".env").write_text("TOKEN=another\n")
     ended, saved, rows = end()
-    assert b"s3cr3tvalue" not in everything(restored(machine, tmp_path))
+    back = restored(machine, tmp_path)
+    assert b"s3cr3tvalue" not in everything(back)
+    if notes.exists():
+        assert (back / "workspace/app/notes").read_text() == "work of today"
 
 
 @pytest.mark.parametrize("fmt", ["sha1", "sha256"])
