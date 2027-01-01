@@ -3256,7 +3256,7 @@ class WorkerBridge:
         checked = None
         if thread and turn_id:
             try:
-                with request_deadline(time.monotonic() + 2):
+                with request_deadline(time.monotonic() + replay.STOP_S):
                     prior.save(**(prior.data | {"stop_requested": turn_id}))
                     checked = replay.interrupt_and_lookup(st.pool.asb, thread, prior.data | {"turn_id": turn_id})
                 if checked.turn_id == turn_id and checked.status in replay.TERMINAL_STATUSES:

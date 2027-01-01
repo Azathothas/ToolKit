@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
+import httpx
 import psutil
 import pytest
 from test_limit_wait import until
@@ -16,8 +17,9 @@ from test_pool_recovery import PATH, TOKEN, h as h, lost
 from test_two_gateways import client, two as two
 
 from dot_bridge import replay
-from dot_bridge.errors import BridgeError
+from dot_bridge.errors import AsbRpcError, BridgeError
 from dot_bridge.gateway_share import CODEX
+from dot_bridge.upstream import current_deadline
 
 
 @pytest.mark.parametrize("at", ["submission", "completed", "running", "delivery", "unlisted"])
@@ -159,6 +161,48 @@ def test_pooled_history_without_worker(h, completed, monkeypatch):
     reply = one.post()
     assert reply and reply["output_text"] == "finished after 0", (one.failures, one.message)
     assert len(h.asb.added) == (1 if completed else 2)
+
+
+@pytest.mark.parametrize("listed", ["at the first look", "only after the stop"])
+def test_a_slow_list_of_turns_keeps_no_conversation_closed(h, monkeypatch, listed):
+    """Seen live on 1 January: two workers were stopped in a turn, an hour before. Their service said "interrupted",
+    but needed 1.8 s for it, and each look had 1 s or 2 s. Every retry got 409 recovery_wait_expired."""
+    one = client(h, 1).say()
+    h.service.steps, h.service.silent = 0, True
+    one.patience = 1.5
+    assert one.post() is None  # The client leaves in the middle of the turn.
+    (turn,) = h.service.turns.values()
+    home = h.members[0].profile.codex_home
+    until(lambda: [p for p in (home / ".dot_bridge/replay").glob("?" * 64 + ".json") if '"abandoned"' in p.read_text()])
+    h.stop()
+    (path,) = (home / ".dot_bridge/replay").glob("?" * 64 + ".json")
+    # The record that 0.2.4 left: its own stop got no answer, and the first refusal is long ago.
+    saved, tid = json.loads(path.read_text()), turn["row"]["id"]
+    assert saved["state"] == "active" and saved["phase"] == "admitted" and saved["abandoned"]
+    saved.update(stop_requested=tid, stop_at_deadline=True, first_seen=time.time() - 4000, safe=False)
+    path.write_text(json.dumps(saved))
+    turn["row"]["status"] = "TURN_STATUS_INTERRUPTED" if listed == "at the first look" else "TURN_STATUS_IN_PROGRESS"
+    history, stops = h.asb.list_turns, []
+
+    def slow(*args, **kwargs):
+        end = current_deadline()
+        if end is not None and end - time.monotonic() < 2.5:
+            raise AsbRpcError("no answer in time", method="ListTurns") from httpx.ReadTimeout("slow")
+        return history(*args, **kwargs)
+
+    def stop(thread, turn_id=None):
+        stops.append(turn_id)
+        turn["row"]["status"] = "TURN_STATUS_INTERRUPTED"
+        raise AsbRpcError("It is over.", method="InterruptTurn", status_code=400, rpc_code="FAILED_PRECONDITION")
+
+    monkeypatch.setattr(h.asb, "list_turns", slow)
+    monkeypatch.setattr(h.asb, "interrupt_turn", stop)
+    h.service.silent = False
+    h.start()
+    one.patience = 30
+    assert one.say("go on").post() is not None, (one.failures, one.message)
+    assert not [f for f in one.failures if f[0] == 409] and len(h.asb.added) == 2
+    assert stops == ([] if listed == "at the first look" else [tid])
 
 
 @pytest.mark.parametrize("proof", ["answer", "idle", "unknown"])

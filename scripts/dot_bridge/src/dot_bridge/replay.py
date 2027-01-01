@@ -191,6 +191,10 @@ class Lookup:
     turn_id: str | None = field(default=None, repr=False)
 
 
+# For a stop of an earlier turn: one look, and the stop with the look after it. The service can need two seconds to
+# list two turns. Shorter limits never see a turn that ended long ago, and its conversation stays closed.
+STOP_LOOK_S, STOP_S = 5, 8
+
 # The longest wait between two looks at a list of turns that is not complete.
 FRONTIER_RETRY_S = 60
 
@@ -1200,7 +1204,7 @@ class Receipt:
         thread = worker and worker["thread_id"]
         if not thread:
             raise self.unresolved(schedule=False)
-        with request_deadline(time.monotonic() + 1):
+        with request_deadline(time.monotonic() + STOP_LOOK_S):
             result = lookup(asb, thread, saved.copy())
         interrupted = result.status not in TERMINAL_STATUSES
         if interrupted and (worker.get("environment") or {}).get("mode") in ("managed", "pc_readonly"):
@@ -1211,7 +1215,7 @@ class Receipt:
             )
         if interrupted:
             try:
-                with request_deadline(time.monotonic() + 2):
+                with request_deadline(time.monotonic() + STOP_S):
                     self.save(
                         **(
                             saved
