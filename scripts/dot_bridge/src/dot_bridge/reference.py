@@ -3714,6 +3714,7 @@ This guest does not trust the proxy certificate. With `--via out`, `--no-fallbac
 
 Set `guest_fallback = false` in the same table to disable fallback for new guests.
 A guest without fallback that runs is not ended when its way fails. Its status says offline, and its router is tried again.
+While its router is down the supervisor spaces retries farther apart with a random delay. Between retries it checks the configured proxy every 10 to 15 seconds. A TCP connection starts another attempt immediately.
 A guest on the QEMU kernel cannot take a new router, so it restarts with it.
 
 If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
