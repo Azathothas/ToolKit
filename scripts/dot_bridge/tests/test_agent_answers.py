@@ -406,6 +406,21 @@ def test_a_graceful_restart_needs_no_reader_of_the_line(tmp_path):
         assert healthy(said["url"]) and server.poll() is None
 
 
+def test_a_line_that_nobody_can_get_is_no_error(monkeypatch):
+    """Else its thread writes a traceback into the log of a server that is well."""
+    failed = []
+    monkeypatch.setattr(threading, "excepthook", failed.append)
+    closed = open(os.devnull, "w")  # noqa: SIM115
+    closed.close()
+    for stdout in (None, closed):
+        monkeypatch.setattr(sys, "stdout", stdout)
+        cli.tell_listening("127.0.0.1", 7)
+        for thread in threading.enumerate():
+            if thread.name == "tell-listening":
+                thread.join()
+    assert not failed
+
+
 def test_the_address_of_a_server_is_a_url(monkeypatch):
     reader, writer = os.pipe()
     monkeypatch.setattr(sys, "stdout", os.fdopen(writer, "w"))

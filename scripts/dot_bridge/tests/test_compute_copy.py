@@ -830,9 +830,8 @@ def test_ctrl_c_has_the_code_of_that_in_json(many, monkeypatch):
 
     def transfer(ends, commands, forward, grant, streams, show, stop=None):
         _thread.interrupt_main()
-        for _ in range(200):
-            time.sleep(0.05)
-            show({"bytes": 1, "total": 5, "rate": 1})
+        assert stop.wait(60)
+        show({"bytes": 1, "total": 5, "rate": 1})
 
     monkeypatch.setattr(copy, "transfer", transfer)
     report, code, _ = many.run("./src", "one:/0", "--to", "two:/1", "--json")
