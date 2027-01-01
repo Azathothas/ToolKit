@@ -2088,6 +2088,8 @@ test_timer_handover.py	438	test_a_timer_keeps_the_machines_that_the_selected_pro
 test_timer_handover.py	439	test_a_timer_keeps_the_machines_that_the_selected_program_cannot_read	FileLock(timeout)	0.0
 test_timer_handover.py	457	test_up_waits_a_bounded_time_for_the_timer_of_another_build	admission.time.sleep	replacement
 test_timer_handover.py	543	test_check_replaces_only_its_silent_timer	embedded time.sleep	60.0
+test_timer_handover.py	669	test_purchase_sees_the_published_timer_from_the_forwarded_command	request_deadline(deadline)	0.0
+test_timer_handover.py	675	test_purchase_sees_the_published_timer_from_the_forwarded_command	request_deadline(deadline)	0.0
 test_timer_liveness.py	82	test_resolver_obeys_deadline	time.monotonic() + offset	0.05
 test_timer_publication.py	196	test_held_original_024_can_serve_a_new_purchase	request_deadline(deadline)	0.0
 test_timing_cases.py	8	test_imported_fixture_and_helper_are_attributed	embedded time.sleep	0.1
