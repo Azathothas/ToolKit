@@ -595,3 +595,21 @@ def test_listing_reports_a_live_machine_even_when_it_cannot_schedule_the_discard
     account = SimpleNamespace(name=s.lease.row["account"])
     listing = compute_revive.Listing(s.m, account, offline=False)
     assert listing.running() == [(HANDLE, "dev")]
+
+
+def test_down_reports_a_journal_failure_before_the_revived_machine_is_ended(service, monkeypatch):
+    import errno
+    from dot_bridge import compute_revive
+
+    s = service
+    s.down(skip_copy=True)
+    s.arrive()
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr(compute_revive, "atomic_write_text", full)
+    out, code = s.down()
+    assert s.phase == "running"
+    assert code and out["state"] == "pending" and out["next_argv"][-2:] == ["down", HANDLE]
+    assert "volume" in out["detail"]

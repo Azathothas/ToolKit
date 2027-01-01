@@ -376,7 +376,7 @@ def status(manager, worker, out):
 
 def down(manager, worker, out):
     """`compute down` of an ended lease: ask whether its machine runs, and end it. Returns the exit code."""
-    if machine(manager.home, worker) is None:
+    if machine(manager.home, worker, strict=True) is None:
         return 0
     try:
         observed = look(manager, worker)
@@ -393,6 +393,16 @@ def down(manager, worker, out):
         if found is not None:
             _write(manager, worker, {k: v for k, v in found.items() if k != "runs"}, expected=found)
     except Exception as exc:  # noqa: BLE001 - the lease itself ended before
+        from .lease_space import WRITE_ERRORS
+
+        if isinstance(exc, OSError) and exc.errno in WRITE_ERRORS:
+            out.update(
+                state="pending",
+                reason="lease_journal_failed",
+                detail="The lease journal failed during cleanup. Its end is unconfirmed. Repair the volume and retry.",
+                next_argv=[*out["next_argv"][:-1], "down", worker],
+            )
+            return 1
         if status(manager, worker, out):
             out["state"] = "pending"
             return 1
