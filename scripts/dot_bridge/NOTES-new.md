@@ -58,3 +58,4 @@ This is a small release of repairs for 0.2.5. Coming from 0.2.4 or earlier? Read
 - `compute replace` moves no programs, memory, sessions, containers, packages or home folder.
 - This version renews nothing while the computer that runs it is off. Each grant so far lasted 6 hours.
 - A `sudo` process of a share whose keeper was killed is not ended. The share says `ownership unverified`.
+- On a guest's default route the platform's proxy looks up public names. A name that points to a private address is not blocked there by the bridge. `--via warp --no-fallback` does not use that proxy.
