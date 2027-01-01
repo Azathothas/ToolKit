@@ -319,6 +319,8 @@ test_compute_guest_reboot.py	457	test_manual_restart_and_first_login_join_the_sa
 test_compute_guest_reboot.py	512	test_two_logins_can_wait_for_one_admission	admission.time.sleep	replacement
 test_compute_guest_review.py	416	test_guest_failure_keeps_cause_and_scrubs_credentials	compute_guest.execute(timeout)	1.0
 test_compute_guide.py	21	test_upload_guide_explains_what_happens_after_waiting	upload_slots.upload_slot(wait_s)	0.0
+test_compute_hooks.py	63	test_timer_commit_and_cli_share_one_hook	time.sleep	0.01
+test_compute_hooks.py	71	test_only_the_setting_of_the_user_ends_his_program	embedded time.sleep	computed
 test_compute_host_login.py	186	test_standing_container_refuses_change	time.time() + offset	1.0
 test_compute_job.py	29	until	time.sleep	0.05
 test_compute_job.py	120	test_a_running_name_is_refused_and_an_ended_one_keeps_its_output	shell sleep	30.0
@@ -344,9 +346,9 @@ test_compute_job.py	262	test_fifty_jobs_at_once_and_only_so_many_ended_ones_stay
 test_compute_job.py	302	test_the_look_of_the_timer_names_the_jobs	shell sleep	60.0
 test_compute_job.py	303	test_the_look_of_the_timer_names_the_jobs	shell sleep	60.0
 test_compute_job.py	519	test_the_tool_of_an_agent_names_the_next_call_each_time	tool(timeout_s)	0.0
+test_compute_job.py	654	test_the_save_of_a_place_waits_for_a_program_that_holds_the_files	parametrize(held_s)	0.5
 test_compute_job.py	665	test_the_save_of_a_place_waits_for_a_program_that_holds_the_files.advance	elapsed	3.0
 test_compute_job.py	683	test_the_save_of_a_place_waits_for_a_program_that_holds_the_files	elapsed	3.0
-test_compute_job.py	654	test_the_save_of_a_place_waits_for_a_program_that_holds_the_files	parametrize(held_s)	0.5
 test_compute_job.py	745	test_a_log_is_whole_while_another_program_holds_the_saved_places	time.monotonic() - began	4.0
 test_compute_job.py	789	test_the_feed_tells_each_end_once_and_no_stop	second	2.0
 test_compute_job.py	836	test_starter_killed_between_forks_does_not_lose_job	shell sleep	0.2
@@ -482,7 +484,7 @@ test_compute_spec_guest.py	70	test_interrupted_step_retains_lock	shell sleep	1.0
 test_compute_spec_guest.py	75	test_interrupted_step_retains_lock	time.sleep	0.01
 test_compute_spec_guest.py	82	test_interrupted_step_retains_lock	time.sleep	1.1
 test_compute_spec_guest.py	138	test_background_service_releases_lock	shell sleep	30.0
-test_compute_spec_guest.py	186	test_default_command_deadline	COMMAND_TIMEOUT	0.05
+test_compute_spec_guest.py	195	test_only_the_file_limits_a_command	runner.command(timeout)	0.05
 test_compute_spec_guest.py	288	test_service_can_write_after_runner_closes_output	embedded time.sleep	2.0
 test_compute_spec_guest.py	302	test_service_can_write_after_runner_closes_output	time.sleep	0.05
 test_compute_switch.py	53	test_a_tunnel_is_ended_too	LOOK_S	0.1
@@ -494,8 +496,8 @@ test_compute_top.py	310	test_watch_shows_it_again_until_ctrl_c	compute_top.time.
 test_compute_top.py	444	test_the_growth_of_the_disk_is_never_that_of_a_moment	dict(answer_s)	1.0
 test_compute_top.py	530	test_fleet_capture_deadline_includes_ssh_helpers	embedded time.sleep	60.0
 test_compute_top.py	536	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
-test_compute_top.py	543	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
 test_compute_top.py	537	test_fleet_capture_deadline_includes_ssh_helpers	time.monotonic() - started	2.5
+test_compute_top.py	543	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
 test_compute_top.py	656	test_machine_warning_command_selects_the_affected_lease	dict(observed_seconds_ago)	0.0
 test_concurrency_lifecycle.py	58	test_interrupt_reserves_idle_assignment	started.wait	2.0
 test_concurrency_lifecycle.py	62	test_interrupt_reserves_idle_assignment	replaced.wait	2.0
@@ -819,9 +821,9 @@ test_fix23_h3.py	362	test_quiet_hedge_headers	httpx.Client(timeout)	2.0
 test_fix23_h3.py	533	test_control_events_yield_the_wire_clock	ex.stream(keepalive_s)	1.0
 test_fix23_h3.py	534	test_control_events_yield_the_wire_clock	clock.monotonic()	1.0
 test_fix23_h3.py	555	test_confirmation_signal_budget	clock.monotonic()	2.0
-test_fix23_h3.py	615	test_preheader_race_clock	race.stream(keepalive_s)	1.0
 test_fix23_h3.py	597	test_preheader_race_clock	parametrize(wait)	0.0
 test_fix23_h3.py	597	test_preheader_race_clock	parametrize(wait)	0.28
+test_fix23_h3.py	615	test_preheader_race_clock	race.stream(keepalive_s)	1.0
 test_fix23_h3.py	694	test_terminal_hook_gap	started.wait	2.0
 test_fix23_h3.py	695	test_terminal_hook_gap	ex.stream(keepalive_s)	0.01
 test_fix23_h4.py	248	test_deadline	parametrize(timeout)	0.0
@@ -2184,7 +2186,6 @@ test_w3_g.py	48	test_attempt_cost_grouping_and_probe_exclusion	ledger.record_tur
 test_w3_g.py	57	test_attempt_cost_grouping_and_probe_exclusion	ledger.record_turn(first_output_ms)	0.0
 test_w3_g.py	76	test_attempt_cost_grouping_and_probe_exclusion	p50_ms	0.0
 test_w3_g.py	76	test_attempt_cost_grouping_and_probe_exclusion	p95_ms	0.04
-test_w3_g.py	180	test_seed_only_recent_typed_member_signals	hedge.degraded(seconds)	1.0
 test_w3_g.py	161	test_seed_only_recent_typed_member_signals	first_output_ms	0.999
 test_w3_g.py	162	test_seed_only_recent_typed_member_signals	first_output_ms	1.0
 test_w3_g.py	167	test_seed_only_recent_typed_member_signals	first_output_ms	2.0
@@ -2195,6 +2196,7 @@ test_w3_g.py	171	test_seed_only_recent_typed_member_signals	first_output_ms	2.0
 test_w3_g.py	172	test_seed_only_recent_typed_member_signals	first_output_ms	2.0
 test_w3_g.py	173	test_seed_only_recent_typed_member_signals	first_output_ms	2.0
 test_w3_g.py	173	test_seed_only_recent_typed_member_signals	dt.timedelta(seconds)	1.0
+test_w3_g.py	180	test_seed_only_recent_typed_member_signals	hedge.degraded(seconds)	1.0
 test_w3_g.py	200	Handle.__init__	self.first_event_ms	0.001
 test_w3_g.py	242	Exchange.__init__	self.model_ms	0.005
 test_w3_g.py	294	setup	ex.handle.interrupted.wait	2.0
