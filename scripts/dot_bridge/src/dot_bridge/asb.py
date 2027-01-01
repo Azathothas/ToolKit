@@ -3873,6 +3873,7 @@ class AsbTurnDriver:
         self._quick_checks = 0
         # The service reported the end of this turn. An error alone can come before the end.
         self.closed_by_service = False
+        self.stop_confirmed = False  # The service named this turn and said that it is interrupted.
         self._running_seen = False
         self._pinned_running = False
         self._reader_lost = False
@@ -5222,6 +5223,7 @@ class AsbTurnDriver:
             _finish_attached_turn(self.asb, self.thread_id, self.turn_id, self.generated)
             self._finish(TURN_COMPLETED)
         elif status_class == "interrupted":
+            self.stop_confirmed = self._unscoped is None
             self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")
         elif status_class == "in_progress" and self.turn_id:
             self._running_seen = True

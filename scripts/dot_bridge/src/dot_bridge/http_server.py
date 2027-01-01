@@ -5327,7 +5327,8 @@ def create_http_server(
                     def over():
                         # A reader that lost its stream proves nothing about the turn.
                         done = handle.status == "completed"
-                        free(done, done or getattr(handle, "closed_by_service", False) is True)
+                        words = (getattr(handle, name, False) for name in ("closed_by_service", "stop_confirmed"))
+                        free(done, done or any(word is True for word in words))
 
                     # A turn holds its place while it runs or waits for a tool, also after its client has left.
                     handle.when_over(over)

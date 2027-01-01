@@ -14,6 +14,7 @@ from test_codex_reserve import CODEX_MODEL, DOT_MODEL, clock, ended, h, reserve 
 from test_limit_wait import PATH, until
 from test_pool_fallback import LIMIT, enabled, pause, record_limits, service_shows  # noqa: F401
 from test_provider_bridge import completed
+from test_worker_plane import notif
 
 from dot_bridge import limit_wait
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
@@ -160,6 +161,36 @@ def test_the_end_of_another_turn_proves_nothing_about_a_lost_one(tmp_path, monke
     shares.admit([subject], "two", run="last")
 
 
+@pytest.mark.parametrize("subject", [CODEX, ("account", "a"), ("client", "c")], ids=["codex", "account", "client"])
+def test_a_doubt_lasts_its_time_and_no_longer(tmp_path, monkeypatch, subject):
+    """On Codex credits it ended with the next answer a minute later. Elsewhere each answer began it again."""
+    from types import SimpleNamespace
+
+    from dot_bridge import gateway_share
+
+    began, ahead = time.time(), [0]
+    monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: began + ahead[0]))
+    shares = Shares(tmp_path)
+    shares.set(*subject, 1, None)
+    shares.admit([subject], "one", run="lost")
+    shares.end_place("lost", False, False)
+
+    def other_waits():
+        try:
+            shares.admit([subject], "two", run=f"two at {ahead[0]}")
+        except ShareLimit:
+            return True
+        return False
+
+    for ahead[0] in range(0, gateway_share.RETURN, 150):  # It talks on, and each of these turns provably ends.
+        shares.admit([subject], "one", run=f"one at {ahead[0]}")
+        shares.end_place(f"one at {ahead[0]}", True, True)
+        ahead[0] += 65
+        assert other_waits(), ahead[0]
+    ahead[0] = gateway_share.RETURN + 5
+    assert not other_waits()
+
+
 @pytest.mark.parametrize(
     ("status", "answer", "free"),
     [
@@ -194,6 +225,31 @@ def test_only_a_plain_refusal_frees_the_place(enabled, status, answer, free):
     assert send(r, 1, DOT_MODEL, **now).status_code != 200
     until(lambda: not open_places(r.shares))
     assert (send(r, 2, DOT_MODEL, **now).status_code == 200) is free
+
+
+def test_a_stop_that_the_service_confirms_frees_the_place(enabled):
+    """Somebody presses stop and begins anew. The new conversation waited a quarter of an hour for an empty place."""
+    r, asb, answer, opened = enabled, enabled.h.asb, enabled.h.asb.script, []
+    pause(r)
+    r.shares.set(*CODEX, 1, None)
+
+    def script(thread, turn, text):
+        reply = answer(thread, turn, text)
+        if opened:
+            return reply
+        opened.append((thread, turn))
+        return [notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="working", itemId="m")]
+
+    asb.script = script
+    now = {"x-dot-bridge-limit-wait": "0"}
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(send, r, 1, DOT_MODEL, **now)
+        until(lambda: opened)
+        assert send(r, 2, DOT_MODEL, **now).status_code == 429  # It still runs.
+        asb.interrupt_turn(*opened[0])  # The service says that this turn is interrupted.
+        assert first.result(20).status_code != 200
+    until(lambda: not open_places(r.shares))
+    assert send(r, 3, DOT_MODEL, **now).status_code == 200
 
 
 def test_a_lost_turn_beside_a_proven_one_keeps_the_place(tmp_path):

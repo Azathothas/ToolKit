@@ -1013,6 +1013,10 @@ class TurnHandle:
         return self._driver.turn_id
 
     @property
+    def stop_confirmed(self) -> bool:
+        return self._driver.stop_confirmed
+
+    @property
     def closed_by_service(self) -> bool:
         return self._driver.closed_by_service
 

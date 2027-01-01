@@ -491,11 +491,7 @@ class Shares:
 
     @staticmethod
     def _rest(db, subject, conversation, now):
-        if db.execute(
-            "SELECT 1 FROM doubtful WHERE kind=? AND name=? AND conversation=? AND until>?",
-            (*subject, conversation, now),
-        ).fetchone():
-            return
+        """This turn provably ended. Beside a doubt the row only says that no new one came. `_idle` asks for both."""
         db.execute(
             "INSERT OR REPLACE INTO resting SELECT kind,name,conversation,seen,? FROM visits "
             "WHERE kind=? AND name=? AND conversation=?",
@@ -531,7 +527,10 @@ class Shares:
         if not idle:
             cls._doubt(db, CODEX, *row, now)
         if not db.execute("SELECT 1 FROM running WHERE conversation=?", row).fetchone():
-            seen = now - RETURN + REST if rest else now
+            doubt = db.execute(
+                "SELECT 1 FROM doubtful WHERE kind=? AND name=? AND conversation=? AND until>?", (*CODEX, *row, now)
+            ).fetchone()
+            seen = now - RETURN + REST if rest and not doubt else now
             db.execute("UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?", (seen, *CODEX, *row))
             if idle:
                 cls._rest(db, CODEX, *row, now)
@@ -1083,6 +1082,8 @@ class Shares:
             "WHERE v.kind=? AND v.name=? AND v.seen>? AND v.seen=r.seen "
             "AND NOT EXISTS(SELECT 1 FROM places p WHERE p.kind=v.kind AND p.name=v.name AND p.conversation=v.conversation) "
             "AND NOT (v.kind=? AND v.name=? AND EXISTS(SELECT 1 FROM running u WHERE u.conversation=v.conversation)) "
+            "AND NOT EXISTS(SELECT 1 FROM doubtful d WHERE d.kind=v.kind AND d.name=v.name "
+            "AND d.conversation=v.conversation) "
             "ORDER BY r.since,v.conversation",
             (*subject, since, *CODEX),
         )

@@ -1175,19 +1175,19 @@ test_h6_update.py	1018	test_staging_lease_outlives_an_updater_killed_during_inst
 test_hotfix_pid.py	43	test_a_reused_pid_never_blocks_the_installer	shell sleep	60.0
 test_hotfix_pid.py	43	test_a_reused_pid_never_blocks_the_installer	shell sleep	1.0
 test_hotfix_pid.py	73	test_a_live_installer_still_blocks_a_second_one	shell sleep	60.0
-test_idle_places.py	35	Service.__init__.script	time.sleep	seconds
-test_idle_places.py	57	test_twenty_messages_at_once	SPACING_S	0.05
-test_idle_places.py	89	test_twenty_messages_one_after_the_other	time.monotonic() - began	2.0
-test_idle_places.py	230	test_who_waited_longer_gets_the_idle_place	shares.wait	1.0
-test_idle_places.py	251	test_the_wait_is_visible_and_ends_with_the_time_of_the_client	time.monotonic() - began	2.5
-test_idle_places.py	275	test_a_message_that_dot_ended_gets_the_place_that_opens	time.sleep	0.3
-test_idle_places.py	288	test_a_wait_for_a_place_asks_calmly	POLL_S	0.5
-test_idle_places.py	289	test_a_wait_for_a_place_asks_calmly	SPACING_S	0.5
-test_idle_places.py	325	test_a_client_that_leaves_while_its_message_asks_again	httpx.post(timeout)	1.5
-test_idle_places.py	328	test_a_client_that_leaves_while_its_message_asks_again	time.sleep	0.3
-test_idle_places.py	330	test_a_client_that_leaves_while_its_message_asks_again	time.sleep	1.0
-test_idle_places.py	344	test_a_client_that_leaves_the_queue_costs_nothing	httpx.post(timeout)	1.0
-test_idle_places.py	348	test_a_client_that_leaves_the_queue_costs_nothing	time.sleep	0.5
+test_idle_places.py	36	Service.__init__.script	time.sleep	seconds
+test_idle_places.py	58	test_twenty_messages_at_once	SPACING_S	0.05
+test_idle_places.py	90	test_twenty_messages_one_after_the_other	time.monotonic() - began	2.0
+test_idle_places.py	286	test_who_waited_longer_gets_the_idle_place	shares.wait	1.0
+test_idle_places.py	307	test_the_wait_is_visible_and_ends_with_the_time_of_the_client	time.monotonic() - began	2.5
+test_idle_places.py	331	test_a_message_that_dot_ended_gets_the_place_that_opens	time.sleep	0.3
+test_idle_places.py	344	test_a_wait_for_a_place_asks_calmly	POLL_S	0.5
+test_idle_places.py	345	test_a_wait_for_a_place_asks_calmly	SPACING_S	0.5
+test_idle_places.py	381	test_a_client_that_leaves_while_its_message_asks_again	httpx.post(timeout)	1.5
+test_idle_places.py	384	test_a_client_that_leaves_while_its_message_asks_again	time.sleep	0.3
+test_idle_places.py	386	test_a_client_that_leaves_while_its_message_asks_again	time.sleep	1.0
+test_idle_places.py	400	test_a_client_that_leaves_the_queue_costs_nothing	httpx.post(timeout)	1.0
+test_idle_places.py	404	test_a_client_that_leaves_the_queue_costs_nothing	time.sleep	0.5
 test_job_wait_lease_contention.py	22	test_job_wait_does_not_spend_five_seconds_retrying_a_one_second_wait	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	37	test_job_wait_reports_expiry_during_service_lookup	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	59	test_job_wait_bounds_the_inner_admission_retry	compute_job.tool(timeout_s)	1.0
