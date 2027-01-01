@@ -1210,9 +1210,21 @@ PARALLEL = (
     "guest_retry",
     "guest_net",
     "guest_engine",
+    # What the timer and `compute measure` measure, with the addresses that the user chose for it.
     "network_history",
     "network_cursor",
     "network_hours",
+    "network_trials",
+    "network_measurements",
+    "network_evidence",
+    "network_fault",
+    "last_network_probe",
+    "download_attempt_at",
+    "download_history",
+    "speed",
+    "slow_cpu",
+    "probe_urls",
+    "download_url",
 )
 
 # What a look at this same machine by another process stores, for example by an app from before an update. A pass that
