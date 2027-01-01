@@ -644,7 +644,7 @@ def test_a_note_cannot_claim_an_unrelated_process(tmp_path, monkeypatch, hint, c
         note = f"{pid}-{share_door.birth(pid)}"
         if hint == "listener":
             (folder / hint).write_text(note)
-            share_door.close_listener(folder)
+            share_door.close_listener(folder, A)
         else:
             (folder / "run" / f"0-{note}{hint}").touch()
         share_door.end(lambda: share_door.members(A) - sent)
@@ -754,3 +754,16 @@ def test_cleanup_requires_a_process_handle_for_signals(monkeypatch):
     monkeypatch.setattr(share_door.os, "kill", lambda *args: pytest.fail("signal by number"))
     with pytest.raises(OSError, match="pidfd"):
         share_door.strike(100, "1", signal.SIGTERM)
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+def test_share_sync_refuses_a_linked_directory(machine, tmp_path, wanted):
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    machine.apply({})
+    (machine.top / A).symlink_to(foreign, target_is_directory=True)
+    if not wanted:
+        (foreign / "until").write_text("keep")
+    reply = machine.apply({A: machine.door()} if wanted else {})
+    assert A in reply["failed"]
+    assert list(p.name for p in foreign.iterdir()) == ([] if wanted else ["until"])

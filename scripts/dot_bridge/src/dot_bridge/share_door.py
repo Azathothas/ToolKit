@@ -74,6 +74,16 @@ def root():
     return Path.home() / ".local/state/dot-bridge-shares"
 
 
+@contextlib.contextmanager
+def directory(path):
+    """Keep file operations in the directory opened here, even if its name is replaced."""
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield Path(f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+
+
 def clear(path):
     """Take away what is at the place of a file, whatever it is."""
     if path.is_dir() and not path.is_symlink():
@@ -413,12 +423,12 @@ def tailnet(port, *target):
     return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=60).returncode == 0
 
 
-def open_listener(folder, port):
+def open_listener(folder, ident, port):
     """The loopback socket is made here, so a port that is taken fails now and not in a lost process."""
     note = read(folder / "listener").strip()
-    if not (note and alive("0-" + note, folder.name, "listen")):
+    if not (note and alive("0-" + note, ident, "listen")):
         with socket.create_server(("127.0.0.1", port)) as server:
-            argv = [sys.executable, "-IB", str(root() / "door.py"), "listen", folder.name, str(server.fileno())]
+            argv = [sys.executable, "-IB", str(root() / "door.py"), "listen", ident, str(server.fileno())]
             quiet = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
             child = subprocess.Popen(argv, pass_fds=[server.fileno()], start_new_session=True, **quiet)
         write(folder / "listener", f"{child.pid}-{birth(child.pid)}")
@@ -426,13 +436,13 @@ def open_listener(folder, port):
         raise OSError("the tailnet node does not serve the port")
 
 
-def close_listener(folder):
+def close_listener(folder, ident):
     """The way over the tailnet, with the connections that came over it."""
     note, port = read(folder / "listener").strip(), read(folder / "port")
     if note:
-        spared = functools.partial(keepers, folder.name)
+        spared = functools.partial(keepers, ident)
         end(
-            lambda: descendants([int(note.split("-")[0])]) if alive("0-" + note, folder.name, "listen") else set(),
+            lambda: descendants([int(note.split("-")[0])]) if alive("0-" + note, ident, "listen") else set(),
             spared,
         )
     if port.isdecimal() and len(port) < 6:
@@ -442,40 +452,41 @@ def close_listener(folder):
         clear(folder / name)
 
 
-def open_share(folder, share):
-    (folder / "run").mkdir(mode=0o700, parents=True, exist_ok=True)
+def open_share(folder, ident, share):
+    (folder / "run").mkdir(mode=0o700, exist_ok=True)
     if read(folder / "port") not in ("", str(share.get("port"))):  # The owner chose another way.
-        close_listener(folder)
+        close_listener(folder, ident)
     if not (folder / "host.pub").exists():
         (folder / "host").unlink(missing_ok=True)
-        argv = [KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(folder / "host")]
-        subprocess.run(argv, check=True, stdin=subprocess.DEVNULL, capture_output=True)
-    write(folder / "sshd_config", CONFIG.format(folder=folder))
+        argv = [KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", "host"]
+        subprocess.run(argv, check=True, stdin=subprocess.DEVNULL, capture_output=True, cwd=folder)
+    write(folder / "sshd_config", CONFIG.format(folder=root() / ident))
     write(folder / "authorized_keys", share["key"] + "\n")
     write(folder / "until", str(share["until"]))
     if share.get("port"):
         write(folder / "port", str(share["port"]))
-        open_listener(folder, share["port"])
+        open_listener(folder, ident, share["port"])
 
 
-def close(folder):
+def close(path):
     """First no new login, then the end of everything that runs, then the folder."""
-    for name in ("until", "authorized_keys"):
-        clear(folder / name)
-    close_listener(folder)
-    ended, left = finish(folder.name)
+    with directory(path) as folder:
+        for name in ("until", "authorized_keys"):
+            clear(folder / name)
+        close_listener(folder, path.name)
+    ended, left = finish(path.name)
     if left:
         raise OSError(f"{len(left)} of its programs did not end")
-    shutil.rmtree(folder)
+    shutil.rmtree(path)
     return ended
 
 
-def state(folder):
+def state(folder, ident, run):
     """What the owner sees. The logs of ended connections are counted once and removed."""
     seen = json.loads(read(folder / "seen") or '{"logins": 0, "last_login": null}')
     sessions, logins, last = 0, seen["logins"], seen["last_login"] or 0
-    for log in sorted((folder / "run").glob("*.log")):
-        running = alive(log.stem, folder.name, "serve") and not log.with_suffix(".jobs").exists()
+    for log in sorted(run.glob("*.log")):
+        running = alive(log.stem, ident, "serve") and not log.with_suffix(".jobs").exists()
         accepted = "Accepted publickey" in read(log)
         sessions += running and accepted
         if accepted:
@@ -484,8 +495,8 @@ def state(folder):
         if not running:
             seen.update(logins=seen["logins"] + accepted, last_login=last or None)
             log.unlink()
-    for note in (folder / "run").glob("*.jobs"):
-        if not alive(note.stem, folder.name, "serve"):
+    for note in run.glob("*.jobs"):
+        if not alive(note.stem, ident, "serve"):
             clear(note)
     write(folder / "seen", json.dumps(seen))
     host = " ".join(read(folder / "host.pub").split()[:2])
@@ -504,7 +515,12 @@ def apply(spec):
     os.umask(0o077)
     top = root()
     top.mkdir(parents=True, exist_ok=True)
-    top.chmod(0o700)
+    with directory(top) as pinned:
+        pinned.chmod(0o700)
+        return sync(pinned, spec)
+
+
+def sync(top, spec):
     if (top / "lock").is_symlink() or not (top / "lock").is_file():
         clear(top / "lock")
     with (top / "lock").open("a") as lock:
@@ -522,8 +538,12 @@ def apply(spec):
                     out["failed"][folder.name] = f"{type(exc).__name__}: {exc}"[:200]
         for ident, share in spec["shares"].items():
             try:
-                open_share(top / ident, share)
-                out["shares"][ident] = state(top / ident)
+                path = top / ident
+                path.mkdir(mode=0o700, exist_ok=True)
+                with directory(path) as folder:
+                    open_share(folder, ident, share)
+                    with directory(folder / "run") as run:
+                        out["shares"][ident] = state(folder, ident, run)
             except Exception as exc:  # noqa: BLE001
                 out["failed"][ident] = f"{type(exc).__name__}: {exc}"[:200]
         return out
