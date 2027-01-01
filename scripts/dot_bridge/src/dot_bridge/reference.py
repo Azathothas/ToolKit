@@ -3458,7 +3458,8 @@ dot_bridge configuration update --compute-configuration "dot-bridge compute" --i
 
 An image of an earlier version still works. A start on it takes the installer, the kernel and
 the network program of this version.
-The bridge fetches what the image does not hold, about 113 MB for an image of 0.2.4, and says so. `guest_fetch` in the report has the size and the time.
+The bridge fetches what the image does not hold, and says so. For an image of 0.2.4 that is about 113 MB. `guest_fetch` in the report has the size and the time.
+
 If the fetch fails, the guest does not start, and the message names the file and the command.
 Only the lease timer then starts a guest that ran before with its earlier files. The next start tries the fetch again.
 
