@@ -252,6 +252,7 @@ def test_each_program_that_holds_a_launcher_counts_once(monkeypatch, look, held,
         monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess([], 0, "\n".join(rows)))
     assert bootstrap.owner_counts(held) == expected
 
+
 def test_running_base_follows_the_pending_selection_for_a_rollback(pending):
     from dot_bridge.release_layout import newest_build, VERSIONS, selected
     from dot_bridge.updater import point
