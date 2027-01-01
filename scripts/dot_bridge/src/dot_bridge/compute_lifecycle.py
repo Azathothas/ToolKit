@@ -1580,7 +1580,7 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out["guest_engine"] = member.get("guest_engine")
         if out["guest_engine"] in {"smp", "one", "qemu"}:
             out["engine_fallback"] = {"preferred": "inproc", "selected": out["guest_engine"]}
-        for name in ("host_setup", "host_route", "guest_fetch"):
+        for name in ("host_setup", "host_route", "guest_fetch", "guest_fetch_failed"):
             if name in member:
                 out[name] = member[name]
     if "ttl_seconds" in member and isinstance(member.get("grant"), (int, float)):

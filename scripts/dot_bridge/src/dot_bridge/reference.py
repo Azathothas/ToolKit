@@ -3453,6 +3453,7 @@ dot_bridge configuration update --compute-configuration "dot-bridge compute" --i
 An image of an earlier version still works. A start on it takes the installer and the kernel of this version.
 The bridge fetches what the image does not hold, usually about 48 MB, and says so. `guest_fetch` in the report has the size and the time.
 If the fetch fails, the guest does not start, and the message names the file and the command.
+Only the lease timer then starts a guest that ran before with its earlier files. The next start tries the fetch again.
 `configuration verify` says what a start on the image fetches, and `configuration list` counts such images.
 
 A running lease keeps its snapshot, guest kit and router. If its slot is occupied, the bake reports busy.

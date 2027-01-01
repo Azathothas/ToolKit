@@ -40,10 +40,11 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "36fcde6650f35d3e00b24b5cfd0e345f80cf5ca89e995e2afb6aff8932b4c493"  # PinnedSha256
+KIT_DIGEST = "905cab0c879a5ed0715e9988a9aef87089006400bfd772d359e1f86233b7c71d"  # PinnedSha256
 STAGE_DIGEST = "16d694ba0c2db56da475724c55ee3bafe2cc3376f079ce69e9c8c6cfc43b8d60"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "36fcde6650f35d3e00b24b5cfd0e345f80cf5ca89e995e2afb6aff8932b4c493",  # PinnedSha256, 16f18ac0
     "5fe99c78ce8e9ddf2410a781adf9e4a68badc3a198ee77ed0c24260899bfdf41",  # PinnedSha256, 0e049bbb
     "0bd54ff0a098939626169f15388292699222261d867ed8fd7b8bbc89eeac1f76",  # PinnedSha256, 67bf94d4
     "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314",  # PinnedSha256, 7941ef82
@@ -287,6 +288,7 @@ def fetch_files(manager, worker, row, seen, own, *, runs=False):
         "megabytes": round(told["bytes"] / 1e6, 1),
         "seconds": told["seconds"],
     }
+    row["compute"].pop("guest_fetch_failed", None)
     manager._store(worker, row)
 
 
@@ -545,11 +547,23 @@ def fetch_before_stop(manager, worker, row):
 
 def start_current(manager, worker, row, action, *options, **environment):
     """The next start of a guest takes the files of this program, whoever asks for it: a command or the lease timer. A
-    restart fetches first, so that a fetch that fails leaves the guest as it is."""
+    restart fetches first, so that a fetch that fails leaves the guest as it is.
+
+    Only the timer comes here with `up`: a command has staged the files before. An outage of the download must not keep
+    a guest down that ran before, so it then starts with the earlier kit that the lease still has. The next start tries
+    again."""
     if action == "restart":
         fetch_before_stop(manager, worker, row)
         control(manager, worker, row, "stop")
-    prepare(manager, worker, row, row["compute"]["guest_options"]["net"])
+    member = row["compute"]
+    try:
+        prepare(manager, worker, row, member["guest_options"]["net"])
+    except BridgeError as exc:
+        # The fetch comes before the first write, so the earlier kit is whole. VERIFY and the kit itself check it.
+        if action != "up" or exc.details.get("reason") != "guest_files_unavailable" or not member.get("uml_identity"):
+            raise
+        member["guest_fetch_failed"] = {"at": time.time(), "detail": str(exc.__cause__)[:300]}
+        manager._store(worker, row)
     return control(manager, worker, row, "up", *options, staged=True, **environment)
 
 

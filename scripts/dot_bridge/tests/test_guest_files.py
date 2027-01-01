@@ -342,6 +342,48 @@ def test_the_timer_starts_a_guest_that_is_down_with_the_current_files(machine):
 
 
 @linux
+def test_an_outage_of_the_download_does_not_keep_a_guest_down(machine):
+    """The container started again, and the timer brings its guest back with the files that it ran before."""
+    f = machine
+    old_release_runs(f)
+    for path in (f.root / "fetched").iterdir():
+        path.unlink()
+    (f.curl / "uml-inproc-linux").rename(f.curl / "away")
+    guest.control(f.m, HANDLE, f.row, "up")
+    member = f.m.record(HANDLE)["compute"]
+    assert f.actions() == [("up", OLD_KERNEL)] and f.inbox() == f.old
+    assert member["guest_kernel"] == OLD_KERNEL and "uml-inproc-linux" in member["guest_fetch_failed"]["detail"]
+    assert "compute guest restart dev" in updater.old_kernels_line(f.m.home)
+    with pytest.raises(BridgeError, match="was not started"):
+        f.prepare()  # As `compute up` and `compute guest up` do.
+    (f.curl / "away").rename(f.curl / "uml-inproc-linux")
+    guest.control(f.m, HANDLE, f.row, "up")
+    member = f.m.record(HANDLE)["compute"]
+    assert f.actions()[1:] == [("up", sha(KERNEL))] and "guest_fetch_failed" not in member
+    assert updater.old_kernels_line(f.m.home) is None
+
+
+@linux
+@pytest.mark.parametrize("missing", ["an earlier life", "a file of the earlier kit"])
+def test_without_a_whole_earlier_kit_the_outage_still_refuses(machine, missing):
+    f = machine
+    old_release_runs(f)
+    for path in (f.root / "fetched").iterdir():
+        path.unlink()
+    (f.curl / "uml-inproc-linux").unlink()
+    if missing == "an earlier life":
+        del f.row["compute"]["uml_identity"]
+        f.m._store(HANDLE, f.row)
+    else:
+        (f.root / "kit/verify.py").unlink()
+    with pytest.raises(BridgeError) as refused:
+        guest.control(f.m, HANDLE, f.row, "up")
+    assert not (f.root / "actions").exists()
+    wanted = "guest_files_unavailable" if missing == "an earlier life" else "guest_kit_changed"
+    assert refused.value.details["reason"] == wanted
+
+
+@linux
 def test_the_installer_gets_a_fetched_release_from_the_lease(machine, tmp_path):
     """It asks for the address in kit.pin and knows nothing of the two places."""
     f = machine

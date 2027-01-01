@@ -131,6 +131,7 @@ HTTP_FIELDS = (
     "cause",
     "guest_end",
     "guest_fetch",
+    "guest_fetch_failed",
     "advice",
     "unsaved",
     "disk",
@@ -144,6 +145,7 @@ HTTP_NESTED = {
     "retirement": ("phase", "lease_absent"),
     "guest_end": ("at", "lived_s", "cause", "console", "evidence"),
     "guest_fetch": ("at", "files", "megabytes", "seconds"),
+    "guest_fetch_failed": ("at", "detail"),
     "disk": ("before_bytes", "bytes", "most_bytes", "file_system_before_bytes", "file_system_bytes"),
     "machine": (
         "size",
