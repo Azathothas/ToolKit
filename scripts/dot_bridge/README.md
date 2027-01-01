@@ -8398,6 +8398,7 @@ Enable Developer Mode on the destination and repeat the copy to include them.
 If Windows refuses to restore a link's timestamps, the link keeps its new times.
 
 Windows volumes without sparse-file support store the full contents. The receipt counts these files in `expanded_sparse_files`.
+
 Copy verifies each file separately. A file with matching content keeps its inode, and copy changes only its owner, time and mode.
 That needs permission for the change, no ACL or file capabilities and no hard link outside the copy.
 Other files are replaced from a verified stage. An interrupted tree can contain completed files alongside older files.
