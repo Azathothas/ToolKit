@@ -350,7 +350,7 @@ def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path,
     (folder / "until").write_text(str(time.time() + 60))
     job = subprocess.Popen(["sleep", "300"])
     monkeypatch.setattr(share_door, "root", lambda: tmp_path)
-    monkeypatch.setattr(share_door, "members", lambda ident: {job.pid})
+    monkeypatch.setattr(share_door, "members", lambda ident, doors: {job.pid})
     with monkeypatch.context() as patch, pytest.raises(OSError, match="1 of its programs did not end"):
         # Only here, where nothing can end. The next look needs its waits: a killed job takes a moment to go.
         patch.setattr(share_door.time, "sleep", lambda seconds: None)
@@ -807,3 +807,21 @@ def test_revocation_checks_processes_when_the_share_directory_is_missing(owner, 
             assert job.poll() is not None
         finally:
             job.communicate()
+
+
+def test_cleanup_finds_the_keeper_without_writable_notes(tmp_path, monkeypatch):
+    monkeypatch.setattr(share_door, "root", lambda: tmp_path)
+    program = tmp_path / "door.py"
+    program.write_text("import sys\nprint('ready', flush=True)\nsys.stdin.read()\n")
+    with subprocess.Popen(
+        [sys.executable, "-IB", str(program), "serve", A],
+        start_new_session=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as keeper:
+        try:
+            assert keeper.stdout.readline() == b"ready\n"
+            assert share_door.finish(A) == (1, set())
+            assert keeper.poll() is not None
+        finally:
+            keeper.communicate()

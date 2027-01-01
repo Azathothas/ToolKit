@@ -17,7 +17,6 @@ import contextlib
 import ctypes
 import errno
 import fcntl
-import functools
 import json
 import os
 import re
@@ -201,13 +200,29 @@ def descendants(pids=None):
     return found
 
 
-def keepers(ident):
-    """The processes of `keep`, by their notes: .log of a connection, .jobs of what outlived one."""
-    notes = [note.stem for note in (root() / ident / "run").glob("*.*")]
-    return {int(note.split("-")[1]) for note in notes if alive(note, ident, "serve")}
+def share_doors(ident):
+    """Recover keepers and listeners even when the receiver-writable notes are missing."""
+    doors = {"serve": {}, "listen": {}}
+    program, share = root() / "door.py", os.fsencode(ident)
+    for name in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            words = door_words(name, program)
+        except OSError:
+            continue
+        if len(words) < 2 or words[1] != share or words[0] not in (b"serve", b"listen"):
+            continue
+        verb = words[0].decode()
+        born = birth(name)
+        if born and alive(f"0-{name}-{born}", ident, verb):
+            doors[verb][int(name)] = born
+    return doors
 
 
-def members(ident):
+def living(processes):
+    return {pid for pid, born in processes.items() if birth(pid) == born}
+
+
+def members(ident, doors=None):
     """Every process of a share: its connections, and what carries its mark, with all that these started."""
     mark, first, closed = f"{MARK}={ident}", set(), []
     for name in os.listdir("/proc"):
@@ -224,10 +239,8 @@ def members(ident):
             argv = ["sudo", "-n", "grep", "-lszxF", "-e", mark, *closed]
             done = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
             first.update(int(line.split("/")[2]) for line in done.stdout.splitlines() if line in closed)
-    first |= keepers(ident)
-    listener = read(root() / ident / "listener").strip()
-    if listener and alive("0-" + listener, ident, "listen"):
-        first.add(int(listener.split("-")[0]))
+    for processes in (share_doors(ident) if doors is None else doors).values():
+        first.update(living(processes))
     return descendants(first)
 
 
@@ -303,9 +316,14 @@ def out_of_reach(pid):
 def finish(ident, *spared):
     """`end` for a whole share. A job of root can stay, on a machine whose sudo asks for a password. Then its keeper
     stays too, because nobody else can name the job at the next look. It goes by itself when it has no job left."""
-    ended, left = end(lambda: members(ident), lambda: keepers(ident) | {*spared})
+    doors = share_doors(ident)
+
+    def find():
+        return members(ident, doors)
+
+    ended, left = end(find, lambda: living(doors["serve"]) | {*spared})
     if not any(map(out_of_reach, left)):
-        more, left = end(lambda: members(ident), lambda: {*spared})
+        more, left = end(find, lambda: {*spared})
         ended += more
     return ended, left
 
@@ -447,12 +465,11 @@ def open_listener(folder, ident, port):
 def close_listener(folder, ident):
     """The way over the tailnet, with the connections that came over it."""
     note, port = read(folder / "listener").strip(), read(folder / "port")
-    if note:
-        spared = functools.partial(keepers, ident)
-        end(
-            lambda: descendants([int(note.split("-")[0])]) if alive("0-" + note, ident, "listen") else set(),
-            spared,
-        )
+    if note or port:
+        doors = share_doors(ident)
+        _, left = end(lambda: descendants(living(doors["listen"])), lambda: living(doors["serve"]))
+        if left:
+            raise OSError(f"{len(left)} listener processes did not end. Retry the share update.")
     if port.isdecimal() and len(port) < 6:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             tailnet(port)
