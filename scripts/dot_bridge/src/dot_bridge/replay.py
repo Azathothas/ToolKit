@@ -551,7 +551,9 @@ def _pinned(asb, thread, turn):
         found = recover_without_turns(asb, thread, turn)
     except PolicyRefusal:
         raise
-    except AnswerUnreadableError:
+    except AnswerUnreadableError as exc:
+        if transport_failure(exc):
+            raise
         return Lookup("admitted", "ended", turn)
     except Exception:
         return None

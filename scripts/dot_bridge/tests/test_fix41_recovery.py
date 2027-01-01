@@ -1237,3 +1237,18 @@ def test_gateway_names_the_wait_of_a_failed_seed(h, monkeypatch):
     for reply in replies:
         assert reply.status_code == 503 and reply.json()["error"]["code"] == "worker_unavailable"
         assert 0 < int(reply.headers["retry-after"]) <= 60
+
+
+def test_pooled_receipt_survives_disconnect_while_reading_final_items(tmp_path):
+    service = Service()
+    service.ended()
+    service.items = [message(ANSWER, FINAL)]
+    receipt = replay.Receipt(tmp_path / ("a" * 64 + ".json"))
+    receipt.save(**saved(state="active", phase="admitted", turn_id=TURN, pooled="member", safe=False))
+    service.items_error = httpx.ReadError("Disconnected during ListItems")
+    result = replay.lookup(service, THREAD, receipt.data)
+    assert not receipt.retire(result, require_proof=True, asb=service, thread=THREAD)
+    service.items_error = None
+    result = replay.lookup(service, THREAD, receipt.data)
+    assert receipt.retire(result, require_proof=True, asb=service, thread=THREAD)
+    assert receipt.data["settled_text"] == ANSWER
