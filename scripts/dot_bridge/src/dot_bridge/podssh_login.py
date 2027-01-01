@@ -194,6 +194,7 @@ def binding(home, worker, row, route, container):
     if container:  # The guest can restart, and the login of its container goes on.
         fields.append(host_binding(member))
     else:
+        fields.append(None)  # The empty container-key field of the ordinary 0.2.4 binding.
         fields.append({way: v.get("ok") for way, v in member.get("routes", {}).items() if isinstance(v, dict)})
         fields.extend(
             member.get(k) for k in ("context", "generation", "workspace_id", "reservation", "ssh", "admission_revision")

@@ -703,3 +703,15 @@ sys.exit(execute(mux, [sys.executable, '-I', '-c', child], None, nullcontext()).
     proc = subprocess.run([sys.executable, "-I", str(script)], input=payload, capture_output=True, timeout=60)
     assert proc.returncode == 0
     assert proc.stdout == payload and proc.stderr == bytes(range(256))
+
+
+def test_ordinary_login_keeps_the_previous_releases_binding(admitted, tmp_path):
+    import runpy
+    import history
+
+    manager, worker, row = admitted
+    name = "src/dot_bridge/podssh_login.py"
+    old = history.unpack(tmp_path / "previous", "dot-bridge-v0.2.4", name)
+    previous = runpy.run_path(str(old / name), run_name="dot_bridge.previous_login")
+    args = manager.home, worker, row, "portal", False
+    assert login.binding(*args) == previous["binding"](*args)
