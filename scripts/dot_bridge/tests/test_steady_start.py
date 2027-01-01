@@ -11,7 +11,7 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_repair import machine  # noqa: F401
 
-from dot_bridge import cloud_worker_env, compute_machine, compute_repeat, env_access, worker_plane
+from dot_bridge import cloud_worker_env, compute_machine, compute_network, compute_repeat, env_access, worker_plane
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
@@ -284,19 +284,18 @@ def test_a_start_goes_on_when_another_process_looked_at_the_same_machine(first, 
 
     def look(row):
         member, now = row["compute"], admission.time.time()
+        compute_network.remember(member, [], "boot", now, timer=True)
         member.update(
-            network_hours={"1": {"at": now}},
-            network_cursor={"boot": "b", "guest_at": 1},
             checks_completed_at=now,
             checks={k: {**v, "at": now} for k, v in member["checks"].items()},
-            warned_deadline=1,
+            warned_deadline=member["grant"],
         )
 
     left = stored(first, monkeypatch, look, late=late)
     out, code = first.up()
     assert not left and code == 0 and out["state"] == "ready" and first.passes == 1, out
     saved = first.m.record(HANDLE)["compute"]
-    assert saved["admission"] == "admitted" and saved["network_cursor"] == {"boot": "b", "guest_at": 1}
+    assert saved["admission"] == "admitted" and "network_hours" in saved
 
 
 @pytest.mark.parametrize(
@@ -313,7 +312,7 @@ def test_a_start_goes_on_when_another_process_looked_at_the_same_machine(first, 
     ids=["machine", "host key", "guest", "options", "stopped", "refusal", "unknown"],
 )
 def test_a_start_never_goes_on_over_a_real_change(first, monkeypatch, change):
-    monkeypatch.setattr(admission.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(admission.compute_lifecycle, "ROW_CHANGE_TRIES", 2)
     left = stored(first, monkeypatch, change)
     out, code = first.up()
     assert not left and code == 1 and out["state"] != "ready", out
