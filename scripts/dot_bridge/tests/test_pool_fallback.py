@@ -15,7 +15,8 @@ from test_codex_reserve import CODEX_MODEL, DOT_MODEL, clock, h, reserve  # noqa
 from test_fix32_f5 import error_for
 from test_limit_wait import PATH
 from test_managed_pool_credits import configure, wired  # noqa: F401
-from test_worker_plane import notif, tool_req
+from provider_harness import TOKEN
+from test_worker_plane import done, notif, tool_req
 
 from dot_bridge import (
     dot_limits,
@@ -656,6 +657,66 @@ def test_the_same_words_later_are_a_new_message_only_after_the_answer(enabled, m
     service_shows(r)
     r.h.post(PATH, dict(body, user="someone"), {})
     assert billed(r, "codex") == (before == "the answer went out")
+
+
+def test_a_client_that_left_in_the_middle_has_no_answer(enabled):
+    """It read the first words of a stream. The turn goes on to its end, and then the same words come again."""
+    r, asb = enabled, enabled.h.asb
+    answer, go_on = asb.script, threading.Event()
+
+    def script(thread, turn, text):
+        out = answer(thread, turn, text)
+
+        def late():
+            go_on.wait(20)
+            asb.feed(thread).put(done(thread, turn))
+
+        threading.Thread(target=late, daemon=True).start()
+        return [notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="working", itemId="m"), *out[:0]]
+
+    asb.script = script
+    body = dict(model=DOT_MODEL, input="hello", stream=True)
+    head = {"X-Dot-Bridge-Limit-Wait": "0", "Authorization": "Bearer " + TOKEN}
+    with httpx.stream("POST", r.h.base + PATH, json=body, headers=head, timeout=20) as reply:
+        for piece in reply.iter_text():
+            if "working" in piece:
+                break
+    go_on.set()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not r.h.log(1)[-1].get("outcome"):
+        time.sleep(0.1)
+    time.sleep(0.5)
+    asb.script = answer
+    service_shows(r)
+    r.h.post(PATH, dict(body, user="someone"), {"X-Dot-Bridge-Limit-Wait": "0"})
+    assert billed(r, "codex") == 0
+
+
+def test_a_lost_result_of_a_call_keeps_the_line_of_its_message(enabled, monkeypatch):
+    """Dot answered a message with a call, and the result of the call got lost. Then the message comes again."""
+    r, asb = enabled, enabled.h.asb
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1.0)
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 0.5)
+    answer = asb.script
+
+    def script(thread, turn, text):
+        out = answer(thread, turn, text)
+        return out if len(r.turns) > 1 else [tool_req(thread, turn, "r", "local__exec_command", {"cmd": "x"})]
+
+    def lost(*args):
+        raise AsbRpcError("no reply", method=RPC_METHODS["ADD_USER_MESSAGE"], status_code=504)
+
+    asb.script, asb.on_tool = script, lost
+    items = [dict(type="message", role="user", content=[dict(type="input_text", text="hello")])]
+    tools = [dict(type="function", name="exec_command", parameters=dict(type="object"))]
+    body = dict(model=DOT_MODEL, input=items, tools=tools, stream=False)
+    call = r.h.post(PATH, body, {}).json()["output"][-1]
+    result = dict(type="function_call_output", call_id=call["call_id"], output="done")
+    r.h.post(PATH, dict(body, input=[*items, call, result]), {})
+    asb.script = answer
+    service_shows(r)
+    r.h.post(PATH, body, {})
+    assert billed(r, "codex") == 0
 
 
 def test_the_same_words_after_an_answer_of_codex_go_to_dot_again(enabled):

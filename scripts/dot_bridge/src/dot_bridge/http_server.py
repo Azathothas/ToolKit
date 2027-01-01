@@ -615,7 +615,7 @@ class HttpGatewayConfig:
     pool_profiles: tuple[str, ...] = ()
     codex_fallback_model: str | None = None
     codex_daily_limit: int | None = None
-    codex_accounts: tuple[str, ...] | None = None  # None: the members at the start.
+    codex_accounts: tuple[str, ...] | None = None  # None: every member, also a later one.
     codex_models: tuple[str, ...] = ()  # In a pool: these spend Codex credits, up to `gateway share --codex`.
     hedge_first_output: float = 0
     # Seconds that a streaming request waits here for the end of a Dot usage limit. 0 answers at once.
@@ -5979,7 +5979,10 @@ def create_http_server(
                         and (self._continuable(req) or partial_quota and self._portable_worker(req)),
                     )
                 if turn and turn.forget:
-                    answered = ex.handle.status == "completed" and status == 200 and not client_gone
+                    # A write to a client that left fails silently for a request with a receipt.
+                    gone = client_gone or getattr(ex.req.receipt, "disconnected", False)
+                    gone = gone or bool(self._live and self._live.owner_gone)
+                    answered = ex.handle.status == "completed" and status == 200 and not gone
                     refused = self._codex_route() and ex.error_code in _CODEX_QUOTA_CODES
                     if answered or refused and not pool_credits.missing_proof(ex, ex.req.receipt):
                         # The client has its answer, or there is none. The same words again are a new message.
@@ -6917,11 +6920,9 @@ def create_http_server(
             closed=lambda member: shares.closed("account", member.profile.name),
         )
         allowed = config.codex_accounts
-        if allowed is None:
-            allowed = tuple(pool_credits.codex_account(m) for m in pool_config.members)
 
         def codex_closed(member):
-            if pool_credits.codex_account(member) not in allowed:
+            if allowed is not None and pool_credits.codex_account(member) not in allowed:
                 return gateway_share.NoCodexConsent(member.profile.name, time.time())
             return shares.paused(member.profile.name, "codex")
 

@@ -4741,7 +4741,7 @@ dot_bridge serve --token-file FILE
 | `--pool-profiles A,B` | `at most one in group 3` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
 | `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Use --dot-model-member to assign Dot credits on specific members.` |
-| `--codex-accounts DIGESTS` | `optional` | `Pool accounts whose Codex credits were allowed, or none. The managed gateway passes this. Without it, --allow-codex-credits holds for the members at the start, and not for one that joins later.` |
+| `--codex-accounts DIGESTS` | `optional` | `Pool accounts whose Codex credits were allowed, or none. The managed gateway passes this. Without it, --allow-codex-credits holds for every member, also for one that joins later.` |
 | `--dot-model-member MODEL=PROFILE` | `optional, repeatable` | `For a --codex-model, allow this member to serve the same model on Dot credits. Other members use Codex credits.` |
 | `--hedge-first-output N` | `optional` | `Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
@@ -7113,9 +7113,11 @@ A busy place, a missing sign-in, a lost connection or a model that Dot does not 
 Codex uses the requested model if it has it. Otherwise it uses MODEL, and the answer names that model.
 Another open Dot account of the pool always comes first.
 Dot often accepts a message and then ends it with the usage limit. If that turn provably did nothing, the same message
-goes on with Codex. A message that Dot did some work for, or may have, never runs on Codex credits as well, and the
-other way round. This holds until its finished answer went to the client, and else for a week in a conversation, or
-for one hour for an equal message without a conversation. After its answer the same words are a new message.
+goes on with Codex. A message that Dot did some work for, or may have, never runs on Codex credits as well. This holds
+until its finished answer went to the client, and else for a week in a conversation, or for one hour for an equal
+message without a conversation. After its answer the same words are a new message.
+A message whose answer from Codex got lost stays with Codex in the same way. Only when the conversation returns to Dot,
+as described below, Dot can run it again.
 A message that waits for the end of the Dot limit goes on with Codex as soon as a place opens, unless Dot returns
 within a minute.
 

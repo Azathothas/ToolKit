@@ -333,9 +333,12 @@ def _managed_args(root, instance, port, *, saved):
 def supervise(args, *, alone=False, crashes=0, instance=None):
     overrides = None
     if instance and crashes:
-        args, _, overrides = _managed_args(
-            Path(args[1]) / ".dot_bridge", instance, args[args.index("--port") + 1], saved=False
-        )
+        # A graceful restart can have changed the settings. Without a readable record the first ones are good enough:
+        # after a crash a gateway that serves comes first.
+        with suppress(OSError, ValueError, KeyError, BridgeError):
+            args, _, overrides = _managed_args(
+                Path(args[1]) / ".dot_bridge", instance, args[args.index("--port") + 1], saved=False
+            )
     active = Generation(args, None, alone=alone, crashes=crashes, overrides=overrides)
     draining = []
     marker = request = None

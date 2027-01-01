@@ -313,9 +313,11 @@ class Fallback:
     @staticmethod
     def _submissions(db):
         db.execute(
-            "CREATE TABLE IF NOT EXISTS pool_submissions(id TEXT, attempt TEXT PRIMARY KEY, expires REAL, payer TEXT)"
+            "CREATE TABLE IF NOT EXISTS pool_submissions"
+            # The result of a call is another message of the same attempt. Both lines stay until its end.
+            "(id TEXT, attempt TEXT, expires REAL, payer TEXT, PRIMARY KEY(id, attempt))"
         )
-        db.execute("CREATE INDEX IF NOT EXISTS pool_submissions_id ON pool_submissions(id)")
+        db.execute("CREATE INDEX IF NOT EXISTS pool_submissions_attempt ON pool_submissions(attempt)")
         db.execute("DELETE FROM pool_submissions WHERE expires<=?", (time.time(),))
 
 

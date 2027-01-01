@@ -2279,7 +2279,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "--codex-accounts",
         metavar="DIGESTS",
         help="Pool accounts whose Codex credits were allowed, or none. The managed gateway passes this. Without it, "
-        "--allow-codex-credits holds for the members at the start, and not for one that joins later.",
+        "--allow-codex-credits holds for every member, also for one that joins later.",
     )
     p_serve.add_argument(
         "--dot-model-member",
