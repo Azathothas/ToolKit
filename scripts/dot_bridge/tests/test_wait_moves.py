@@ -16,13 +16,23 @@ from test_w3_f import ANSWER, CALL, RESULT, base, configure, request, run  # noq
 
 @pytest.fixture
 def scenario(base, monkeypatch):  # noqa: F811
-    config = configure(base)
+    return make_scenario(base, monkeypatch)
+
+
+def make_scenario(base, monkeypatch, extra=()):  # noqa: F811
+    from dot_bridge.profiles import ProfileInfo
+
+    for name in extra:
+        home = base.codex_home / name
+        home.mkdir()
+        base = replace(base, discovered=(*base.discovered, ProfileInfo(name, home)))
+    config = configure(base, members=[p.name for p in base.discovered])
     pool = DotPool(config)
-    a, b = config.members
+    a, b = config.members[:2]
     state = dict(open=False, due=False, sampled=True, measured=True, used=0.95, end=2_000_000_000)
 
     def evidence(home):
-        if home == b.profile.codex_home and not state["open"]:
+        if home != a.profile.codex_home and not state["open"]:
             return dict(state="refused", count=1, retry_after="2040-01-01T00:00:00+00:00")
         return dict(state="served", count=0, probe_due=home == b.profile.codex_home and state["due"])
 
@@ -328,3 +338,34 @@ def test_running_pool_can_move_new_work_after_clock_rollback(scenario, monkeypat
     # The former clock returns. Its old forecast cannot justify a replay.
     monkeypatch.setattr(time, "time", lambda: before + 1)
     assert run(pool, prior, windows=window).member == a
+
+
+@pytest.mark.parametrize("tool", [False, True])
+def test_advancing_a_finished_intent_keeps_its_healthy_owner(base, monkeypatch, tool):  # noqa: F811
+    scenario = make_scenario(base, monkeypatch, ("three", "four"))
+
+    pool, owner, _, state, start, window = scenario
+    req = start(pending=("c1",) if tool else ())
+    state["open"] = tool
+    assert len(pool.config.members) == 4
+
+    # The service finished this input, but the gateway did not publish the route.
+    class Crash(BaseException):
+        pass
+
+    def submit(attempt):
+        assert attempt.member == owner
+        raise Crash
+
+    with pytest.raises(Crash):
+        run(pool, req, windows=window, submit=submit)
+    state["open"] = True
+    req.items.extend([ANSWER, {"type": "message", "role": "user", "content": "more"}])
+    settled = []
+
+    def settle(attempt, waited):
+        settled.append(attempt.member)
+        return "ended"
+
+    assert run(pool, req, windows=window, settle=settle).member == owner
+    assert settled == [owner]

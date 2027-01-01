@@ -932,7 +932,10 @@ class DotPool:
             else:
                 tip = tips[-1] if tips else seed
                 replayable = complete or (matched and route.replayable)
-            pinned = bool(route.pending or environment != "none" or artifact_account is not None)
+            bound = bool(route.pending or environment != "none" or artifact_account is not None)
+            # Settling the previous intent is no reason to rebalance its history.
+            # Release that preference only on a verified limit.
+            pinned = advancing or bound
             can_move = not pinned and complete
             continuing = bool(route.pending and set(outputs).intersection(route.pending))
 
@@ -1095,6 +1098,8 @@ class DotPool:
                         if self._limits.blocked(evidence):
                             waiting = leave_open_call()
                     if owner not in skipped and self._limits.blocked(evidence):
+                        if advancing and not bound:
+                            pinned, can_move = False, complete
                         if not can_move or not _portable(req):
                             if waiting:
                                 limited.append(evidence)
@@ -1379,6 +1384,8 @@ class DotPool:
                             if plan and plan.owner and fresh:
                                 conv.save(route)
                                 continue
+                            if advancing and not bound:
+                                pinned, can_move = False, complete
                             if route.account and not pinned:
                                 route = replace(route, refused=True)
                             conv.save(route)
