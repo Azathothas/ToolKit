@@ -1588,6 +1588,7 @@ test_pool_recovery.py	1810	test_sixteen_clients_survive_three_cuts.cuts	time.sle
 test_pool_recovery.py	1814	test_sixteen_clients_survive_three_cuts.cuts	time.sleep	0.5
 test_pool_recovery.py	1817	test_sixteen_clients_survive_three_cuts.cuts	time.sleep	0.7
 test_pool_recovery.py	1819	test_sixteen_clients_survive_three_cuts.cuts	time.sleep	1.5
+test_pool_recovery.py	1865	test_each_cut_that_hides_a_turn_rebuilds_its_conversation_once	OUTAGE_RETRY_S	1.0
 test_pool_recovery.py	1968	test_a_result_after_the_tool_deadline_goes_on	deadline	2.0
 test_pool_recovery.py	1982	test_a_result_after_the_tool_deadline_goes_on	time.sleep	2.1
 test_pool_recovery.py	2081	test_lost_json_reader_releases_binding_before_delivery	client.patience	0.5

@@ -1859,6 +1859,25 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
     assert any(row.get("replay_outcome") == "isolated_rebuild" for row in h.log(1))
 
 
+def test_each_cut_that_hides_a_turn_rebuilds_its_conversation_once(h, monkeypatch):
+    """Such a cut made on purpose, twice. The test above cannot count this, because there the clients decide by their
+    own speed whether they repeat a request or start a new turn."""
+    monkeypatch.setattr(replay, "OUTAGE_RETRY_S", 1)
+    for cut in (1, 2):
+        client = Client(h, cut).say()
+        # The service took the message, but its reply is lost, and its list of turns is empty.
+        h.service.lose["ADD_USER_MESSAGE"], h.service.unlisted = 1, True
+        assert client.post() is None and len(h.service.running()) == 1
+        h.service.down = True
+        assert client.post() is None and not h.service.lose["ADD_USER_MESSAGE"]
+        h.service.down = h.service.unlisted = False
+        assert client.say().work(600) == "finished after 1"
+        assert client.ran == [f"task-{cut}-2 step 0"]
+        outcomes = [row.get("replay_outcome") for row in h.log(0)]
+        assert outcomes.count("isolated_rebuild") == cut, outcomes
+    assert not intents(h) and not h.service.running()
+
+
 def test_unkeyed_delivery_outage_expires(tmp_path):
     bridge = provider_bridge.WorkerBridge(lambda *_: None, clock=lambda: replay.MAX_OUTAGE_S + 1, janitor=False)
     binding = provider_bridge.Binding("k", "header", "scope", paused={"uncertain_since": 1, "calls": {"a": "1"}})
