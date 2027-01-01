@@ -13,6 +13,7 @@ import os
 import sys
 from pathlib import Path
 
+from .mcp_message import drop_output, refusal
 from .registry import process as bridge_env
 
 FOLDER = "mcp-front"
@@ -68,7 +69,7 @@ def _place(args):
 
 def _question(message):
     """What an answer depends on, or None if only the real server can answer."""
-    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or "id" not in message:
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or "id" not in message or refusal(message):
         return None
     method, params = message.get("method"), message.get("params")
     if params is not None and not isinstance(params, dict):
@@ -109,6 +110,9 @@ class _Output:
 
     def flush(self):
         self.stream.flush()
+
+    def fileno(self):
+        return self.stream.fileno()
 
 
 def _checksum(answers):
@@ -231,7 +235,7 @@ def quick(args):
     try:
         print(f"MCP server closed: {reason}.", file=sys.stderr, flush=True)
     except (OSError, ValueError):
-        pass
+        drop_output(sys.stderr)
     return code
 
 
@@ -262,6 +266,7 @@ def _cached_handshake(known):
                     raise OSError("Incomplete MCP response write.")
                 sys.stdout.flush()
             except (OSError, ValueError) as exc:
+                drop_output(sys.stdout)
                 return f"standard output failed ({type(exc).__name__})", 1
             answered.append(json.dumps(message["id"]))
         elif not (

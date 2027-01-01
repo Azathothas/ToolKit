@@ -126,6 +126,7 @@ from .errors import (
 )
 from .gateway import DEFAULT_CONFIRM_WAIT, DEFAULT_LIMIT_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait, limit_wait_seconds
 from .listener import checked_bind
+from .mcp_message import refusal
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import DEFAULT_HISTORY_BYTES, MediaError
 from .model_aliases import (
@@ -3099,11 +3100,13 @@ def create_http_server(
             params = message.get("params")
             params = params if isinstance(params, dict) else {}
             meta = params.get("_meta")
+            refused = "id" in message and bool(refusal(message))  # handle_message says why. No session begins with it.
             initialize = (
                 message.get("method") == "initialize"
                 and "id" in message
                 and message.get("jsonrpc") in (None, "2.0")
                 and isinstance(message.get("params", {}), dict)
+                and not refused
             )
             supplied = self.headers.get("Mcp-Session-Id")
             session = supplied or ""
@@ -3182,7 +3185,11 @@ def create_http_server(
                 admitted = None
                 if stream:
                     # A client can cancel as soon as it sees the response headers.
-                    if message.get("method") == "tools/call" and message.get("jsonrpc") in (None, "2.0"):
+                    if (
+                        message.get("method") == "tools/call"
+                        and message.get("jsonrpc") in (None, "2.0")
+                        and not refused
+                    ):
                         try:
                             admitted = state.dispatcher.admit_tool(message["id"], params, scope)
                         except ValidationError as exc:

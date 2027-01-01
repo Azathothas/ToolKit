@@ -67,6 +67,7 @@ from .exec_store import (
     get_command_output,
     summarize_agents,
 )
+from .mcp_message import drop_output, refusal, valid_id
 from .profiles import ProfileContext
 from .redaction import protect_tool, tool_error
 from .registry import failure_for
@@ -884,8 +885,10 @@ class McpDispatcher:
 
     @staticmethod
     def _request_key(request_id: Any, scope: str) -> str:
-        if type(request_id) not in (str, int):
+        if not valid_id(request_id):
             raise ValidationError("Request ID must be a string or integer.")
+        if isinstance(request_id, float):
+            request_id = int(request_id)
         if not scope and isinstance(request_id, int):
             return str(request_id)
         return json.dumps([scope, request_id], separators=(",", ":"))
@@ -895,7 +898,7 @@ class McpDispatcher:
     ) -> int | None:
         """Return None for no live call, zero on cancellation or the rate-limit delay."""
         # IDs can be reused once an RPC returns. Never look up detached jobs by RPC ID.
-        if type(request_id) not in (int, str):
+        if not valid_id(request_id):
             return None
         key = self._request_key(request_id, scope)
         with self._inflight_lock:
@@ -1001,6 +1004,8 @@ class McpDispatcher:
         method = msg.get("method")
         has_id = "id" in msg
         req_id = msg.get("id")
+        if has_id and (refused := refusal(msg)):
+            return _rpc_error(*refused)
         if not isinstance(method, str) or not method:
             if has_id:
                 return _rpc_error(req_id, -32600, "Invalid Request: missing string method.")
@@ -1150,7 +1155,9 @@ class McpDispatcher:
         name = params.get("name")
         if name == "dot_supervise" and not self._supervise_enabled(profile_override):
             raise ValidationError("Unknown tool: 'dot_supervise'. Check tools/list.")
-        if not isinstance(name, str) or name not in self._tools:
+        if not isinstance(name, str) or not name:
+            raise ValidationError("tools/call needs the name of a tool as a string. tools/list has the names.")
+        if name not in self._tools:
             from .new_names import tool_hint
 
             raise ValidationError(f"Unknown tool: {name!r}." + (tool_hint(name) or " Check tools/list."))
@@ -1185,10 +1192,6 @@ class McpDispatcher:
                 raise ValidationError("Invalid arguments for dot_supervise.")
 
         spec = self._tools[name]
-        for req_field in spec.required:
-            if req_field not in arguments or arguments[req_field] is None:
-                raise ValidationError(f"Missing required argument {req_field!r} for tool {name}.")
-
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
         progress_token = meta.get("progressToken")
         if type(progress_token) not in (str, int, float):
@@ -1223,6 +1226,11 @@ class McpDispatcher:
         )
 
         try:
+            # An answer of the tool, like every other wrong argument: a model reads that and can repair its call, and
+            # clients may keep a protocol error from it (MCP 2025-11-25, tools, "Error Handling").
+            for req_field in spec.required:
+                if req_field not in arguments or arguments[req_field] is None:
+                    raise ValidationError(f"Missing required argument {req_field!r} for tool {name}.")
             if name == "worker_wait" and "timeout_s" in arguments:
                 arguments = dict(arguments)
                 seconds = arguments.pop("timeout_s")
@@ -3535,6 +3543,7 @@ def run_stdio_server(
             pass
 
     close_reason = None
+    reader_gone = False
     write_lock = threading.Lock()
     # Keep observers runnable even when every general worker is in a slow backend.
     workers = ThreadPoolExecutor(STDIO_WORKERS, thread_name_prefix="mcp-tool")
@@ -3546,7 +3555,7 @@ def run_stdio_server(
     roots_ready.set()
 
     def _send(obj: dict[str, Any]) -> None:
-        nonlocal close_reason
+        nonlocal close_reason, reader_gone
         line = _wire_json(obj) + "\n"
         with write_lock:
             try:
@@ -3555,7 +3564,7 @@ def run_stdio_server(
                     raise OSError("Incomplete MCP response write.")
                 out_stream.flush()
             except (OSError, ValueError) as exc:
-                close_reason = f"standard output failed ({type(exc).__name__})"
+                close_reason, reader_gone = f"standard output failed ({type(exc).__name__})", True
                 raise
 
     def _run_async(parsed: dict[str, Any], request: _ToolRequest) -> None:
@@ -3632,6 +3641,7 @@ def run_stdio_server(
                 and parsed.get("method") == "tools/call"
                 and parsed.get("jsonrpc") in (None, "2.0")
                 and isinstance(parsed.get("params", {}), dict)
+                and valid_id(parsed["id"])
             ):
                 params = parsed.get("params", {})
                 pool = waiters if params.get("name") == "worker_wait" else workers
@@ -3676,11 +3686,13 @@ def run_stdio_server(
         dispatcher._supervise_root = previous_supervise_root
         dispatcher._tools = previous_tools
         dispatcher.close()
+        if reader_gone and stdout is None:  # Only for the stream of this process, never for one of a caller.
+            drop_output(out_stream)
         if sys.stderr is not None:
             try:
                 print(
                     f"MCP server closed: {close_reason or 'standard input reached EOF'}.", file=sys.stderr, flush=True
                 )
             except (OSError, ValueError):
-                pass
+                drop_output(sys.stderr)
     return int(close_reason is not None)

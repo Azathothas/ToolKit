@@ -146,6 +146,13 @@ With `--json`, a refused command prints one JSON object on stdout. Decide by its
 - `events --json` writes one event on each line. A refused argument is one line with `code` on stdout. An expired cursor or an unreadable journal leaves stdout empty and puts `code` on stderr.
 - `--help` prints text, also with `--json`.
 
+The MCP server answers in two forms.
+
+- A wrong argument, a refusal and a failed call are a tool result with `isError: true`. `structuredContent.code` is stable. That includes a missing argument.
+- A request that is no valid call is a JSON-RPC error: `-32600` for a wrong version or an `id` that is no string or integer, `-32601` for an unknown method and `-32602` for an unknown tool, a wrong field of `initialize` or a cursor. Every list comes whole, so no cursor is valid.
+- The server also answers a request before `initialize`, a second `initialize`, a request without `jsonrpc` and `arguments: null`. Tools that need an MCP session over HTTP refuse without one.
+- A stdio server exits with 0 when its input ends and with 1 when its client no longer reads. It writes one line to stderr either way.
+
 ---
 
 ## Routes
