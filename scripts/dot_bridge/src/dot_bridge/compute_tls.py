@@ -59,6 +59,17 @@ def record(member, way, failures=(), *, cause=None, running=False):
     member.pop("tls", None)
 
 
+def returns(member):
+    """The timer starts this guest again by itself: it was admitted once."""
+    return bool(member.get("admitted_at") or member.get("admission") == "admitted") and not member.get("replaced")
+
+
+def pause(member, now):
+    """A start that found no network costs minutes of a visit: try again later each time, and for ever."""
+    count = member.get("guest_retry", {}).get("count", 0) + 1
+    member["guest_retry"] = {"count": count, "at": now + min(900, 60 * 2 ** min(count, 4))}
+
+
 def findings(member, name):
     """Compare the router report and the independent handshake separately from the saved policy."""
     found = []
@@ -93,10 +104,13 @@ def warning(member, name):
     if way == "offline" and route.get("running"):
         return (
             f"The guest has had no network since {utc(route['since'])}. Fallback is disabled. "
-            "The guest keeps running and its router connects again by itself."
+            "The guest keeps running and its router connects again by itself. "
+            f"If it stays so, run dot_bridge compute guest kill {name}, then compute guest up {name}. "
+            "That ends its programs."
         )
     if way == "offline":
-        return f"The guest has no network. Fallback is disabled. Run dot_bridge compute guest restart {name}."
+        again = "The timer starts it again by itself. To do that now, run" if returns(member) else "Run"
+        return f"The guest has no network. Fallback is disabled. {again} dot_bridge compute guest restart {name}."
     why = route.get("cause") or "the router did not report a cause"
     since = utc(route["since"])
     if wish(member) == "warp" and member.get("tls", {}).get("state") != "whole":

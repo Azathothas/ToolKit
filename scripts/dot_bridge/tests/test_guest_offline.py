@@ -16,6 +16,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from test_compute_draft import HANDLE as LEASED
+from test_compute_draft import lease  # noqa: F401
+from test_compute_routes import admitted_row
 
 from dot_bridge import compute_guest as guest
 from dot_bridge import compute_tls
@@ -236,3 +239,100 @@ def test_the_report_of_a_running_guest_without_network_names_the_way_out(machine
         machine.visit()
     name = machine.root.name
     assert f"compute guest kill {name}, then compute guest up {name}. That ends its programs." in str(caught.value)
+
+
+def offline_reply(monkeypatch, running):
+    monkeypatch.setattr(guest, "local", lambda *a: None)
+    reply = json.dumps({"error": "guest_network_offline", **({"running": True} if running else {})})
+    monkeypatch.setattr(guest, "execute", lambda *a, **kw: reply)
+
+
+def test_a_guest_that_is_gone_is_asked_for_again_later_each_time(monkeypatch):
+    offline_reply(monkeypatch, False)
+    member = {"guest_options": {"net": "podnet", "via": "warp", "fallback": False}, "admitted_at": 1}
+    waits = []
+    for _ in range(6):
+        with pytest.raises(BridgeError) as caught:
+            guest.control(Mock(), HANDLE, {"compute": member}, "up")
+        assert caught.value.code == "upstream_unavailable"
+        waits.append(round(member["guest_retry"]["at"] - time.time()))
+    assert waits == [120, 240, 480, 900, 900, 900]
+    assert "timer starts it again" in str(caught.value)
+    guest.record_network(member, {"network": "podnet", "route": "warp"})
+    assert "guest_retry" not in member
+
+
+def test_a_first_start_without_network_is_not_repeated_by_the_timer(monkeypatch):
+    offline_reply(monkeypatch, False)
+    member = {"guest_options": {"net": "podnet", "via": "warp", "fallback": False}}
+    with pytest.raises(BridgeError) as caught:
+        guest.control(Mock(), HANDLE, {"compute": member}, "up")
+    assert caught.value.code != "upstream_unavailable" and "guest_retry" not in member
+
+
+@pytest.mark.parametrize(
+    "action, before, error, stays",
+    [
+        ("restart", False, "guest_unavailable", False),  # `ssh sync` failed: the router is gone.
+        ("restart", True, "guest_network_offline", True),
+        ("up", True, "guest_network_offline", False),  # After `guest kill`, as the report says.
+        ("restart", True, "guest_unavailable", True),
+    ],
+)
+def test_a_failed_start_by_the_user_leaves_the_guest_to_the_timer(monkeypatch, action, before, error, stays):
+    from contextlib import nullcontext
+
+    from dot_bridge import compute_admission, compute_draft, compute_lifecycle, compute_session
+
+    member = {"guest_options": {"net": "podnet", "fallback": False}, "admitted_at": 1, "admission": "admitted"}
+    member["guest_stopped"] = before
+    manager = Mock()
+    manager.record.return_value = {"state": "running", "compute": member}
+    for module, name in [
+        (guest, "operation"),
+        (compute_lifecycle, "warn_during_command"),
+        (compute_admission, "authority_check"),
+    ]:
+        monkeypatch.setattr(module, name, lambda *a, **kw: nullcontext())
+    for module, name in [
+        (guest, "require_compute_config"),
+        (compute_session, "require_same_disk"),
+        (compute_draft, "access"),
+        (compute_admission, "record_failure"),
+    ]:
+        monkeypatch.setattr(module, name, lambda *a: None)
+    monkeypatch.setattr(compute_session, "resolve_handle", lambda *a: HANDLE)
+    monkeypatch.setattr(compute_draft, "compute_receipt", lambda row: member)
+    monkeypatch.setattr(guest, "prepare", lambda *a: "a" * 64)
+    monkeypatch.setattr(guest, "reserve_allocation", lambda *a: None)
+    failure = BridgeError("failed", code="upstream_unavailable", details={"reason": error})
+    monkeypatch.setattr(guest, "control", Mock(side_effect=failure))
+    args = SimpleNamespace(handle=HANDLE, guest_action=action, net=None, size=None, ram_percent=None)
+    with pytest.raises(BridgeError):
+        guest.command(manager, args)
+    assert member["guest_stopped"] is stays
+    assert member.get("guest_repair_pending", False) is not stays
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_the_timer_keeps_the_grant_and_waits_before_the_next_start(lease, monkeypatch, paused):  # noqa: F811
+    from dot_bridge import compute_admission, compute_lifecycle
+
+    row = admitted_row(lease, guest_options={"net": "podnet", "fallback": False}, uml_identity={"name": "g"})
+    if paused:
+        row["compute"]["guest_retry"] = {"count": 1, "at": time.time() + 600}
+    row["compute"].pop("proof", None)
+    lease.m._store(LEASED, row)
+    started, grant = Mock(side_effect=RuntimeError("started")), time.time() + 20000
+    monkeypatch.setattr(guest, "seen", started)
+    monkeypatch.setattr(compute_lifecycle, "proof", lambda *a, **k: None)
+    monkeypatch.setattr(compute_lifecycle, "guest_deadline", lambda *a: grant)
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda *a: grant)
+    monkeypatch.setattr(compute_admission, "live_proof", Mock(return_value=({}, grant)))
+    if paused:
+        compute_lifecycle.maintain(lease.m, LEASED, lease.m.record(LEASED))
+        assert lease.m.record(LEASED)["compute"]["grant"] == grant
+    else:
+        with pytest.raises(RuntimeError, match="started"):
+            compute_lifecycle.maintain(lease.m, LEASED, lease.m.record(LEASED))
+    assert started.called is not paused

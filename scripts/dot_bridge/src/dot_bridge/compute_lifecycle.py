@@ -1297,6 +1297,7 @@ def maintain(manager, worker, row, *, now=None):
             now < grant
             and (member["admission"] == "admitted" or member.get("guest_repair_pending"))
             and not member.get("replaced")
+            and member.get("guest_retry", {}).get("at", 0) <= now  # A start that found no network waits.
             and (
                 proof_due(member, now, getattr(manager, "look_closely", False) is True)
                 or (member.get("relay_due") and not member.get("guest_stopped"))
@@ -1407,7 +1408,8 @@ def maintain(manager, worker, row, *, now=None):
         if row is None or row.get("state") != "running":
             return False
         member = row["compute"]
-    if member.get("admission") == "admitted":
+    gone = "guest_retry" in member  # No guest to look into or to copy from until a start finds the network.
+    if member.get("admission") == "admitted" and not gone:
         # A machine that is away is looked at in each visit, so that two misses say it within 1 to 2 minutes.
         compute_machine.observe(manager, worker, row, **({"at_once": True} if away else {}))
         if member.get("direct_tailnet"):
@@ -1422,7 +1424,7 @@ def maintain(manager, worker, row, *, now=None):
             from .compute_group import tend as tend_group
 
             tend_group(manager, worker, row)
-    if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
+    if not gone and due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
         try:
             step("copying the declared outputs")
             with long_work():
@@ -1442,12 +1444,14 @@ def maintain(manager, worker, row, *, now=None):
         manager._store(worker, row)
     from .compute_maintenance import _in_timer
 
-    if _in_timer and not away and deadline - service_time(clock()) > checkpoint_margin(row) + 3:
+    if _in_timer and not away and not gone and deadline - service_time(clock()) > checkpoint_margin(row) + 3:
         from .compute_unsaved import measure
 
         measure(manager, worker, row, clock())
     tick = time.time()
     next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
+    if gone:
+        next_copy = tick + RECHECK_S
     margin_at = deadline - checkpoint_margin(row)
     next_due = min(deadline, next_copy, tick + RECHECK_S)
     if checkpoint and checkpoint["verified_at"] < margin_at:

@@ -684,9 +684,15 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
         from . import compute_tls
 
         member = row["compute"]
-        compute_tls.record(member, "offline", running=data.get("running") is True)
+        running = data.get("running") is True
+        compute_tls.record(member, "offline", running=running)
+        again = running or compute_tls.returns(member)
+        if again and not running:
+            compute_tls.pause(member, time.time())
+        else:
+            member.pop("guest_retry", None)
         manager._store(worker, row)
-        if data.get("running") is True:  # It says nothing about the lease: the last proof stays.
+        if again:  # It says nothing about the lease: the last proof stays, and the timer asks again.
             raise BridgeError(
                 compute_tls.warning(member, worker),
                 code="upstream_unavailable",
@@ -740,6 +746,8 @@ def record_network(member, data):
             member["guest_net"] = "passt" if way == "passt" else "podnet"
         member["guest_engine"] = data.get("engine", member.get("guest_engine", "inproc"))
         offline = data.get("offline")
+        if way != "offline":
+            member.pop("guest_retry", None)
         compute_tls.record(member, way, data.get("fallback", []), cause=offline, running=bool(offline))
 
 
@@ -798,7 +806,7 @@ def command(manager, args):
                 record_failure(manager, worker, row, ConfirmedRefusal("Guest listener is being stopped."))
                 member["guest_stopped"] = True
                 member["admission"] = "incomplete"
-                for key in ("routes", "checks", "relay_due"):
+                for key in ("routes", "checks", "relay_due", "guest_retry"):
                     member.pop(key, None)
                 manager._store(worker, row)
 
@@ -818,7 +826,19 @@ def command(manager, args):
             for key, flag in (("net", "--net"), ("ram_percent", "--ram-percent"), ("size", "--size")):
                 if (value := getattr(args, key)) is not None:
                     opts += [flag, str(value)]
-            data = control(manager, worker, row, args.guest_action, *opts)
+            try:
+                data = control(manager, worker, row, args.guest_action, *opts)
+            except Exception as exc:
+                # The user asked for a guest that runs. A start that failed must not leave it to him alone.
+                offline = isinstance(exc, BridgeError) and exc.details.get("reason") == "guest_network_offline"
+                if args.guest_action == "restart" and not stopped_before or args.guest_action == "up" and offline:
+                    from . import compute_tls
+
+                    member["guest_stopped"] = False
+                    if compute_tls.returns(member):
+                        member["guest_repair_pending"] = True
+                    manager._store(worker, row)
+                raise
             if args.guest_action == "status" and data.get("state") == "stopped" and not member.get("guest_stopped"):
                 mark_stopped()
             if "host_key" in data:
