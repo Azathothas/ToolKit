@@ -529,3 +529,21 @@ def test_a_connection_is_known_by_its_path_however_many_slashes_home_has(tmp_pat
             assert (one.pid in group_door.dials()) is same
         finally:
             one.communicate()
+
+
+def test_group_dials_only_select_the_proxy_command(tmp_path, monkeypatch):
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door, "TOP", tmp_path)
+    program = os.fsencode(tmp_path / "group_door.py")
+    commands = {
+        201: [b"python3", b"-IB", program, b"dial", b"peer"],
+        202: [b"python3", b"-IB", program, b"dial", b"peer", b"login"],
+        205: [b"python3", b"-IB", program, b"dial", b"peer"],
+        203: [b"editor", program, b"dial", b"peer"],
+        204: [b"python3", b"-IB", program, b"dial", b"peer", b"extra"],
+    }
+    monkeypatch.setattr(os, "listdir", lambda path: [str(pid) for pid in commands])
+    monkeypatch.setattr(Path, "read_bytes", lambda path: b"\0".join(commands[int(path.parent.name)]) + b"\0")
+    monkeypatch.setattr(Path, "stat", lambda path: SimpleNamespace(st_uid=os.getuid() + (path.name == "205")))
+    assert set(group_door.dials()) == {201, 202}

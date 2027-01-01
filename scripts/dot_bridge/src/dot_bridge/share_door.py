@@ -130,20 +130,26 @@ def plain(path):
     return re.sub(rb"/+", b"/", os.fsencode(path))
 
 
+def door_words(pid, program):
+    proc = Path(f"/proc/{pid}")
+    argv = (proc / "cmdline").read_bytes().removesuffix(b"\0").split(b"\0")
+    if [*argv[1:2], *map(plain, argv[2:3])] != [b"-IB", plain(program)] or not re.fullmatch(rb"python[0-9.]*", os.path.basename(argv[0])):
+        return []
+    return argv[3:] if proc.stat().st_uid == os.getuid() else []
+
+
 def door_pid(note, program, *words, listener_fd=False, session_leader=False):
     """Resolve a PID-BIRTH hint only for the expected live door command."""
     pid, _, born = note.partition("-")
     if not pid.isascii() or not pid.isdecimal() or not born.isdecimal():
         return None
     try:
-        argv = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
-        if listener_fd and not argv.pop().isdigit():
+        argv = door_words(pid, program)
+        if listener_fd and (not argv or not argv.pop().isdigit()):
             return None
-        if [*argv[1:2], *map(plain, argv[2:3]), *argv[3:]] != [b"-IB", plain(program), *map(os.fsencode, words)]:
+        if argv != list(map(os.fsencode, words)):
             return None
         number = int(pid)
-        if re.fullmatch(rb"python[0-9.]*", os.path.basename(argv[0])) is None:
-            return None
         if session_leader and os.getsid(number) != number:
             return None
         return number if number not in ancestors() and birth(number) == born else None
