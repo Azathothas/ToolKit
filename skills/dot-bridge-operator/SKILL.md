@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=eeb7d39e60174ca2751ae0239b4c19ff7132b262eacdaca82c5279ad6e6427fa -->
+<!-- bridge-sha256: PinnedSha256=4ff81e5fd10a6bcad7f8e259cabdbffc778e00d0f5317cb57ca8d8835aa7aef1 -->
 
 # dot-bridge-operator
 
@@ -1711,14 +1711,19 @@ dot_bridge gateway status --owner-only
 | `--expected-owner EXPECTED_OWNER` | `optional` | `Configure a port move only for the owner_revision returned by gateway status.` |
 | `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Turn route before client overrides: saved mode or worker. worker and room spend Dot credits. subagent spends Codex credits and needs --allow-codex-credits.` |
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
-| `--dot-pool DOT_POOL` | `at most one in group 3` | `Profile pool this profile gateway uses from its next start.` |
-| `--no-dot-pool` | `at most one in group 3` | `Configure single-profile routing.` |
-| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). subagent is refused because Codex credits are never a fallback.` |
-| `--allow-codex-credits` | `optional` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
+| `--codex-fallback-model MODEL` | `at most one in group 3` | `When every pool member is limited, paused or switched off at the service, continue new requests on Codex credits. Uses the same model if Codex has it, otherwise MODEL. Requires --allow-codex-credits.` |
+| `--no-codex-fallback` | `at most one in group 3` | `Turn off pool fallback to Codex credits.` |
+| `--codex-daily-limit N` | `optional` | `Most starts on Codex credits per UTC day for --codex-fallback-model, over all gateways of this home (default 5). Counts starts, not an amount: one start can cost any amount that the open Codex places allow.` |
+| `--codex-model MODEL` | `at most one in group 5, repeatable` | `Configure a pool model billed to Codex. Repeat for more models. Requires --allow-codex-credits.` |
+| `--no-codex-models` | `at most one in group 5` | `Clear the pool's Codex models.` |
+| `--dot-pool DOT_POOL` | `at most one in group 4` | `Profile pool this profile gateway uses from its next start.` |
+| `--no-dot-pool` | `at most one in group 4` | `Configure single-profile routing.` |
+| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). For pool fallback use --codex-fallback-model.` |
+| `--allow-codex-credits` | `optional` | `Allow Codex credits for --mode subagent or configured pool routes.` |
 | `--max-body-mib N` | `optional` | `Bridge limit for request bodies in MiB (default 64, range 1-256).` |
 | `--rate-limit-per-minute N` | `optional` | `Bridge limit on requests per minute per principal (default 600).` |
-| `--idle-refresh-days N` | `at most one in group 4` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `at most one in group 4` | `Disable idle refresh.` |
+| `--idle-refresh-days N` | `at most one in group 6` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 6` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--limit-wait SECONDS` | `optional` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
