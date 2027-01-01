@@ -4236,7 +4236,7 @@ them the small files first. Exceeding these general limits makes the save partia
 
 Restore applies selected Git settings for identity, branches, remotes, fetch, pull and push.
 SSH usernames are allowed. By default, save excludes HTTP URLs with login details or query strings and remote URLs containing passwords.
-Excluded settings make the save partial. Use `--include-credentials` only if the destination can hold secrets.
+The receipt counts withheld setting values as routine exclusions. Use `--include-credentials` only if the destination can hold secrets.
 Other custom settings stay under `patches/REPOSITORY/.saved` for inspection.
 
 A completed save with routine exclusions reports

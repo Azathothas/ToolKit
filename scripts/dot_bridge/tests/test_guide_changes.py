@@ -103,6 +103,8 @@ def test_group_and_private_state():
 def test_remote_settings_follow_credential_choice():
     assert "SSH usernames" in reference.COMPUTE
     assert "HTTP" in reference.COMPUTE.split("SSH usernames")[1][:180]
+    assert "withheld setting values as routine exclusions" in reference.COMPUTE
+    assert "Excluded settings make the save partial" not in reference.COMPUTE
 
 
 def test_live_join_is_shorter_than_turn_recovery():
