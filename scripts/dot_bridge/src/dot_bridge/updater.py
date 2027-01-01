@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from functools import partial
 from contextlib import contextmanager, nullcontext, redirect_stdout
+from http.client import HTTPException
 from pathlib import Path
 
 from .windows_console import BACKGROUND
@@ -64,6 +65,38 @@ FORWARDS_SINCE = (0, 2, 0)
 LAUNCHERS = NAMES | {name.removesuffix(".exe") for name in NAMES}
 
 
+# Published once and taken back. Git still lists the tag and cannot say so.
+WITHDRAWN = {"dot-bridge-v0.2.3"}
+
+
+def release_by_git(pin, refusal):
+    """The release API has an hourly limit for an address. The list of refs has none, and needs no Git program."""
+    try:
+        refs = release_archive.git_reply(release_archive.REPOSITORY + "/info/refs?service=git-upload-pack", 8 * 1024**2)
+    except (ValueError, HTTPException, OSError):
+        raise ValueError(f"Cannot confirm a published stable release. {refusal}") from None
+    tags = {t.decode("ascii") for t in re.findall(rb" refs/tags/(dot-bridge-v[0-9]+\.[0-9]+\.[0-9]+)\n", refs)}
+    tags -= WITHDRAWN
+    if pin in tags:
+        # The name is the choice of the user. Its commit and files are verified as with the API.
+        print(
+            f"The release API did not answer. Git confirms the tag {pin}, but cannot tell a withdrawn release.",
+            file=sys.stderr,
+        )
+        return pin
+    if pin:
+        why = "It was withdrawn." if pin in WITHDRAWN else "Git does not list this tag."
+        raise ValueError(f"Cannot confirm a published stable release {pin}. {why} {refusal}")
+    way = ""
+    if tags:
+        tag = max(tags, key=number)
+        way = (
+            f" Or go on without the API: Git lists {tag} as the newest. If {REPO}/releases/tag/{tag} does not call it a "
+            f"pre-release, run dot_bridge update --to {tag}."
+        )
+    raise ValueError(f"Cannot confirm a published stable release. {refusal}{way}")
+
+
 def release(pin):
     if pin and not TAG.fullmatch(pin):
         raise ValueError("--to requires a stable dot-bridge-vX.Y.Z tag")
@@ -73,8 +106,8 @@ def release(pin):
         url = f"{API}/tags/{pin}" if pin else f"{API}?per_page=100&page={page}"
         try:
             rows = release_metadata(url)
-        except release_archive.ReleaseLimit as exc:
-            raise ValueError(f"Cannot confirm a published stable release. {exc}") from None
+        except release_archive.ReleaseUnavailable as exc:
+            return release_by_git(pin, exc)
         rows = [rows] if pin else rows
         if not isinstance(rows, list):
             raise ValueError("Invalid release list. Check access to the release site, then retry.")

@@ -106,16 +106,61 @@ def test_moved_tag_aborts_before_download(monkeypatch):
         archive.resolve_archive(TAG, read=lambda url: {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}})
 
 
-def test_unknown_publication_status_never_offers_a_git_tag(monkeypatch):
+RELEASES = [
+    ("5" * 40, "refs/tags/dot-bridge-v0.2.2"),
+    ("6" * 40, "refs/tags/dot-bridge-v0.2.3"),
+    ("7" * 40, "refs/tags/dot-bridge-v0.2.4"),
+    (COMMIT, "refs/tags/dot-bridge-v0.2.4^{}"),
+    ("8" * 40, "refs/tags/wsl-toolkit-v9.0.0"),
+]
+
+
+def limited_release_api(monkeypatch, refs):
     from dot_bridge import updater
 
-    monkeypatch.setattr(
-        updater, "release_metadata", lambda url: (_ for _ in ()).throw(archive.ReleaseLimit("Retry at reset."))
-    )
-    for pin in (None, "dot-bridge-v0.2.3"):
-        with pytest.raises(ValueError, match="Cannot confirm a published stable release"):
-            updater.release(pin)
+    asked = []
 
+    def fetch(request, timeout):
+        asked.append(request)
+        if request == archive.REPOSITORY + "/info/refs?service=git-upload-pack" and refs is not None:
+            return io.BytesIO(refs)
+        raise archive.ReleaseLimit("Retry at 07:15.")
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    return updater, asked
+
+
+def test_a_named_release_goes_on_through_git_at_the_api_limit(monkeypatch, capsys):
+    updater, asked = limited_release_api(monkeypatch, advertisement(*RELEASES))
+    assert updater.release("dot-bridge-v0.2.4") == "dot-bridge-v0.2.4"
+    said = capsys.readouterr()
+    assert not said.out and "cannot tell a withdrawn release" in said.err
+    assert len(asked) == 2
+
+
+def test_without_a_name_the_api_limit_installs_nothing_and_names_the_way(monkeypatch):
+    updater, _ = limited_release_api(monkeypatch, advertisement(*RELEASES))
+    with pytest.raises(ValueError, match="Cannot confirm a published stable release. Retry at 07:15.") as error:
+        updater.release(None)
+    assert "/releases/tag/dot-bridge-v0.2.4" in str(error.value)
+    assert str(error.value).endswith("run dot_bridge update --to dot-bridge-v0.2.4.")
+
+
+@pytest.mark.parametrize(
+    "pin, refs, why",
+    [
+        ("dot-bridge-v0.2.3", advertisement(*RELEASES), "It was withdrawn"),
+        ("dot-bridge-v0.2.9", advertisement(*RELEASES), "Git does not list this tag"),
+        ("dot-bridge-v0.2.4", b"<html>", "Git does not list this tag"),
+        ("dot-bridge-v0.2.4", None, "Retry at 07:15"),
+        (None, None, "Retry at 07:15"),
+    ],
+)
+def test_an_unconfirmed_release_is_never_installed_at_the_api_limit(monkeypatch, pin, refs, why):
+    updater, _ = limited_release_api(monkeypatch, refs)
+    with pytest.raises(ValueError, match="Cannot confirm a published stable release") as error:
+        updater.release(pin)
+    assert why in str(error.value)
 
 @pytest.mark.parametrize("ref", ["main", "topic/release", "refs/heads/topic/release"])
 def test_branch_fallback_uses_exact_advertised_head(monkeypatch, ref):
