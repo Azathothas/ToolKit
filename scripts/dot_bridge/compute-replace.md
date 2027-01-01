@@ -91,7 +91,7 @@ The winner receives verified setup and workspace files. Running programs, memory
 Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
 
 The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
-Read the completed replacement report. In JSON, each entry in `machines` gives the previous disk’s handle in `source` and its current alias in `source_name`. Use that handle for SOURCE_HANDLE below. Recover other files with `compute ssh SOURCE_HANDLE` before expiry.
+In the completed JSON report, use machines[].source for SOURCE_HANDLE. The alias can be NAME-old or numbered. Inspect files with `compute ssh SOURCE_HANDLE` before expiry.
 
 Below 90 minutes at handover, the timer extends once. With 30 minutes left, unresolved work keeps the previous lease paid at each expiry.
 Use `compute keep SOURCE_HANDLE` to retain it or `compute down SOURCE_HANDLE` to end it now.
