@@ -3450,6 +3450,10 @@ When verification offers an update, run its `next_call`. It uses the reported `u
 dot_bridge configuration update --compute-configuration "dot-bridge compute" --if-release REVISION
 ```
 
+An image of an earlier version still works. A start on it takes the installer and the kernel of this version.
+The bridge fetches what the image does not hold, usually about 48 MB, and says so. `guest_fetch` in the report has the size and the time.
+If the fetch fails, the guest does not start, and the message names the file and the command.
+
 A running lease keeps its snapshot, guest kit and router. If its slot is occupied, the bake reports busy.
 After the lease ends, verify again and run the offered update. New leases use the published snapshot.
 
@@ -3524,6 +3528,8 @@ A guest-tools.json in the inbox replaces the packaged list of image programs. `g
 why the guest last ended, for example a kernel fault or no sign of life. The bridge supplies a fresh lease public
 key. The bake copies bubblewrap or extracts it from the distribution's verified package, then probes unprivileged
 namespaces.
+
+A guest keeps the files that started it. `compute guest restart LEASE` and a start by the lease timer take the current ones.
 
 On the PC, use `dot_bridge compute guest ident LEASE` to inspect or manage an existing UML lease. After a
 restart, `compute up --resume LEASE` certifies its new listener and the same guest identity. Both `compute up` and

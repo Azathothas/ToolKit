@@ -95,6 +95,7 @@ NEEDS_SOMEBODY = {
         The service deleted the machine of this lease.""",
     "lease_ending": "Lease is nearing expiry*",
     "guest_kit_changed": "Guest kit operation failed. *",
+    "guest_kit_older": "Guest kit operation failed. *",
     "guest_capacity_changed": "Recorded guest CPU, memory or task affinity changed. *",
     "cloud_env_config_error": """
         Snapshot executable or manifest verification failed.*

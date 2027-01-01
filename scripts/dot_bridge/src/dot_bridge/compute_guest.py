@@ -40,10 +40,11 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "5fe99c78ce8e9ddf2410a781adf9e4a68badc3a198ee77ed0c24260899bfdf41"  # PinnedSha256
-STAGE_DIGEST = "9719b4287f133b106a85a43e32423a4a6d067998da8d42ffd6e1ce70a99e7e81"  # PinnedSha256
+KIT_DIGEST = "36fcde6650f35d3e00b24b5cfd0e345f80cf5ca89e995e2afb6aff8932b4c493"  # PinnedSha256
+STAGE_DIGEST = "16d694ba0c2db56da475724c55ee3bafe2cc3376f079ce69e9c8c6cfc43b8d60"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "5fe99c78ce8e9ddf2410a781adf9e4a68badc3a198ee77ed0c24260899bfdf41",  # PinnedSha256, 0e049bbb
     "0bd54ff0a098939626169f15388292699222261d867ed8fd7b8bbc89eeac1f76",  # PinnedSha256, 67bf94d4
     "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314",  # PinnedSha256, 7941ef82
     "4b9af05e97e9911565961117e510f26c14e855bc369eae6c15de346f8db588d1",  # PinnedSha256, 1c8386aa
@@ -86,6 +87,8 @@ PRIOR_RECIPE_KITS = (
 GUEST_BUSY_EXIT = 75
 # This version does not know the kit on the machine. A guest that runs keeps it, and one that is shut down gets ours.
 KIT_CHANGED_EXIT = 76
+# No guest runs, or it is about to be restarted, and the lease has the files of an earlier kit.
+KIT_OLDER_EXIT = 77
 
 
 def route_option():
@@ -171,16 +174,38 @@ def execute(manager, row, argv, timeout, **kwargs):
         require(
             False,
             "Guest kit operation failed. " + (detail or "Check the private installer log."),
-            "guest_kit_changed" if status == KIT_CHANGED_EXIT else "guest_unavailable",
+            "guest_kit_changed"
+            if status == KIT_CHANGED_EXIT
+            else "guest_kit_older"
+            if status == KIT_OLDER_EXIT
+            else "guest_unavailable",
         )
     return reply["stdout"].strip()
 
 
-def stage_inputs(manager, worker, row, net):
-    local(manager, worker, row)
-    files, stage = read_kit()
-    spec = row["compute"]["publication"]["manifest"]
-    manifest_check = """
+def input_digests(files):
+    """{name: digest} of the installer and the manifest that the pins of this kit name as current."""
+    lines = (line.split()[0] for line in files["pins.env"].decode().splitlines() if line.startswith("PIN_"))
+    pins = dict(line.split("=", 1) for line in lines)
+    return {"setup.sh": pins["PIN_SETUP_SH"], "kit.pin": pins["PIN_KIT_PIN"]}
+
+
+def own_inputs(files):
+    """{name: bytes} of the same two, from this program."""
+    from .compute_guest_bake import packaged_inputs
+
+    own = packaged_inputs()
+    require(
+        {name: hashlib.sha256(data).hexdigest() for name, data in own.items()} == input_digests(files),
+        "The files of dot_bridge changed while this program ran, for example by an update. Nothing was sent to the "
+        "machine. Run the command again, or start the app again that runs dot_bridge.",
+        "program_replaced",
+    )
+    return own
+
+
+# What the image was baked with, by its approved manifest. Only for an older one it also says what the lease has.
+MANIFEST_CHECK = """
 import hashlib,json,sys
 from pathlib import Path
 raw=(Path.home()/".local/share/dot-bridge-cloud-worker/compute-manifest.json").read_bytes()
@@ -192,9 +217,87 @@ if not all("uml/"+n in files for n in required):
 pin=Path("/workspace/compute-guest-in/proxy-ca.sha256").read_bytes()
 if hashlib.sha256(pin).hexdigest()!=files["uml/proxy-ca.sha256"][1]:
     raise ValueError("published guest proxy CA pin changed")
-print(pin.decode("ascii").strip())
+pin=pin.decode("ascii").strip()
+older=[name for name,digest in json.loads(sys.argv[3]).items() if files["uml/"+name][1]!=digest]
+if older:
+    import os,socket
+    root=Path("/workspace")/sys.argv[2]
+    have=[p.name for d in (Path("/workspace/compute-guest-in/releases"),root/"fetched") if d.is_dir() for p in d.iterdir()]
+    for p in (root/"vm/bin/linux",root/"vm/bin/passt"):
+        if p.is_file(): have.append(hashlib.sha256(p.read_bytes()).hexdigest())
+    if (root/"vm/root.ext4").is_file(): have.append("root.ext4.zst")
+    with socket.socket(socket.AF_UNIX) as s:
+        try:
+            # The descriptor keeps the path short.
+            s.connect("/proc/self/fd/%d/guest.sock" % os.open(root,os.O_DIRECTORY)); runs=True
+        except BlockingIOError: runs=True
+        except (FileNotFoundError,ConnectionRefusedError): runs=False
+    pin+=" "+json.dumps(dict(older=older,have=have,runs=runs))
+print(pin)
 """
-    published_pin = execute(manager, row, ["python3", "-IB", "-c", manifest_check, spec], 30)
+
+
+def look_at_image(manager, worker, row, files):
+    """(the CA pin of the publication, what an image with older files has or None)."""
+    spec = row["compute"]["publication"]["manifest"]
+    argv = ["python3", "-IB", "-c", MANIFEST_CHECK, spec, worker, json.dumps(input_digests(files))]
+    pin, _, older = execute(manager, row, argv, 60).partition(" ")
+    return pin, json.loads(older) if older else None
+
+
+def fetch_files(manager, worker, row, seen, own, *, runs=False):
+    """Bring what the current manifest names and neither the image nor the lease has, checked by its digest."""
+    from .compute_guest_bake import megabytes
+    from .compute_repeat import tell
+    from .guest_kit import release_cache
+
+    files = release_cache.wanted(own["kit.pin"].decode("ascii"))
+    missing = {name: source for name, source in files.items() if not {name, source[0]} & set(seen["have"])}
+    if not missing:
+        return
+    size, names = megabytes(missing), ", ".join(missing)
+    name = (row["compute"].get("publication") or {}).get("name") or "this configuration"
+    tell(
+        f"The image of {name!r} is older than this program. This start fetches about {size} MB more ({names}). "
+        "configuration verify names the command that makes the image current."
+    )
+    program = (KIT / "release_cache.py").read_text(encoding="utf8")
+    asked = {
+        "missing": {digest: url for digest, url in missing.values()},
+        "keep": [digest for digest, _ in files.values()],
+    }
+    try:
+        argv = ["python3", "-IB", "-c", program, "--fetch", worker, json.dumps(asked)]
+        told = json.loads(execute(manager, row, argv, 1500))
+    except BridgeError as exc:
+        if exc.details.get("reason") != "guest_unavailable":
+            raise
+        again = f"guest restart {worker}" if runs else f"up --resume {worker}"
+        raise BridgeError(
+            f"The guest was not {'restarted and goes on as it is' if runs else 'started'}: this program needs a newer "
+            f"{names} than the image has, and the fetch failed. {str(exc).removeprefix('Guest kit operation failed. ')} "
+            f"Repeat with dot_bridge compute {again}.",
+            code="upstream_unavailable",
+            details={"reason": "guest_files_unavailable"},
+        ) from exc
+    local(manager, worker, row)
+    row["compute"]["guest_fetch"] = {
+        "at": time.time(),
+        "files": list(missing),
+        "megabytes": round(told["bytes"] / 1e6, 1),
+        "seconds": told["seconds"],
+    }
+    manager._store(worker, row)
+
+
+def stage_inputs(manager, worker, row, net):
+    local(manager, worker, row)
+    files, stage = read_kit()
+    published_pin, older = look_at_image(manager, worker, row, files)
+    if older and not older["runs"]:  # A guest that runs keeps what it has.
+        own = own_inputs(files)
+        fetch_files(manager, worker, row, older, own)
+        files.update({"in/" + name: own[name] for name in older["older"]})
     public = compute_keys.identity(manager.home, worker)
     # A lost reply can follow a successful write. Leave that outcome visible to an offline downgrade.
     member = row["compute"]
@@ -354,17 +457,45 @@ try:
         if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
             refuse("invalid guest kit file")
         found[name]=hashlib.sha256(path.read_bytes()).hexdigest()
-    if hashlib.sha256(json.dumps(found,sort_keys=True).encode()).hexdigest() not in asked["kits"]:
+    whole=hashlib.sha256(json.dumps(found,sort_keys=True).encode()).hexdigest()
+    if whole not in asked["kits"]:
         refuse("This version of dot_bridge does not know the kit of the guest: another version started it, or a file "
             "changed. Use that version. After a shutdown of the guest compute up --resume gives it this version's kit")
 except FileNotFoundError: refuse("FileNotFoundError: guest kit file missing")
+def older():
+    for name,digest in asked["inputs"].items():
+        path=root.parent/"in"/name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=digest: return True
+    return whole!=asked["kits"][0]
+def runs():
+    import socket
+    with socket.socket(socket.AF_UNIX) as s:
+        try: s.connect("/proc/self/fd/%d/guest.sock" % os.open(root.parent,os.O_DIRECTORY))
+        except BlockingIOError: return True
+        except (FileNotFoundError,ConnectionRefusedError): return False
+    return True
+if asked.get("inputs") and older() and (sys.argv[3]=="restart" or not runs()):
+    print("The lease has the files of an earlier kit.",file=sys.stderr); sys.exit(77)
 import runpy
 sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
 runpy.run_path(str(root/"guest_up.py"))["main"](receipt=True)
 """
 
 
-def control(manager, worker, row, action, *options, **environment):
+def start_current(manager, worker, row, action, *options, **environment):
+    """The next start of a guest takes the files of this program, whoever asks for it: a command or the lease timer. A
+    restart fetches first, so that a fetch that fails leaves the guest as it is."""
+    if action == "restart":
+        files, _ = read_kit()
+        _, seen = look_at_image(manager, worker, row, files)
+        if seen:
+            fetch_files(manager, worker, row, seen, own_inputs(files), runs=True)
+        control(manager, worker, row, "stop")
+    prepare(manager, worker, row, row["compute"]["guest_options"]["net"])
+    return control(manager, worker, row, "up", *options, staged=True, **environment)
+
+
+def control(manager, worker, row, action, *options, staged=False, **environment):
     require(
         handle_of(worker) == worker and action in {"up", "stop", "restart", "kill", "ident", "status", "router"},
         "Invalid guest operation.",
@@ -375,12 +506,17 @@ def control(manager, worker, row, action, *options, **environment):
 
         heal(manager, worker, row)  # Every start of a guest comes through here, also the user's own command.
     kits = {"files": FILES, "kits": known_kits(row["compute"])}
+    if action in {"up", "restart"} and not staged:
+        kits["inputs"] = input_digests(payload())
     argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(kits), action, *options]
     # A kit of an earlier build ignores a variable that it does not know. An unknown option would refuse the guest.
     extra = {"environment": environment} if environment else {}
     try:
-        data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart", "router"} else 180, **extra))
+        answer = execute(manager, row, argv, 2100 if action in {"up", "restart", "router"} else 180, **extra)
+        data = json.loads(answer)
     except BridgeError as exc:
+        if exc.details.get("reason") == "guest_kit_older":
+            return start_current(manager, worker, row, action, *options, **environment)
         if exc.details.get("reason") == "guest_kit_changed":
             from .compute_session import ask_disk
 

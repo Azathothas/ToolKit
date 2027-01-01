@@ -402,6 +402,43 @@ def bake(directory):
     os.sync()
 
 
+def obtain(url, digest, folder):
+    """One pinned release, checked, from its published address into this folder. Nothing unchecked gets its name."""
+    target = folder / digest
+    if target.is_file() and binary_digest(target) == digest:
+        return target
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    partial = folder / (digest + ".part")
+    try:
+        fetch_release(url, partial)
+        if binary_digest(partial) != digest:
+            raise ReleaseUnavailable(f"{url.rsplit('/', 1)[-1]} does not have its pinned digest.")
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
+    return target
+
+
+def wanted(manifest):
+    """{name: (digest, address)} of what a first start installs. The kernels for other hosts are fetched when needed."""
+    addresses = {digest: url for url, digest in releases(manifest).items()}
+    rows = [line[5:].split() for line in manifest.splitlines() if line.startswith("file=")]
+    return {row[0]: (row[1], addresses[row[1]]) for row in rows if row[2] != "-"}
+
+
+def fetch_missing(root, missing, keep):
+    """Before the start of a guest whose image is older than the kit: what the cache of the image does not hold."""
+    import time
+
+    folder, began, size = root / "fetched", time.monotonic(), 0
+    for path in folder.iterdir() if folder.is_dir() else ():
+        if path.name not in keep:
+            path.unlink()  # Of an earlier kit, or of a fetch that was cut off.
+    for digest, url in missing.items():
+        size += obtain(url, digest, folder).stat().st_size
+    return {"bytes": size, "seconds": round(time.monotonic() - began, 1)}
+
+
 def serve(argv):
     # setup.sh's fetch helper passes its release URL last. Other curl calls are regular guest connectivity probes.
     index = releases(Path("/workspace/lease/in/kit.pin").read_text())
@@ -409,6 +446,8 @@ def serve(argv):
         os.execv("/usr/bin/curl", ["curl", *argv])
     digest = index[argv[-1]]
     file = Path("/releases") / digest
+    if not file.is_file():  # The image is older than the kit.
+        file = obtain(argv[-1], digest, Path("/workspace/lease/fetched"))
     with file.open("rb") as src:
         if hashlib.file_digest(src, "sha256").hexdigest() != digest:
             raise ValueError("damaged cached guest release")
@@ -424,7 +463,18 @@ def serve(argv):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) in {3, 4} and sys.argv[1] == "--bake":
+    if len(sys.argv) == 4 and sys.argv[1] == "--fetch":
+        if not re.fullmatch("env-[0-9a-f]{32}", sys.argv[2]):
+            sys.exit("invalid guest lease")
+        asked = json.loads(sys.argv[3])
+        try:
+            os.umask(0o077)
+            print(json.dumps(fetch_missing(Path("/workspace") / sys.argv[2], asked["missing"], asked["keep"])))
+        except ReleaseUnavailable as exc:
+            sys.exit(str(exc))
+        except OSError as exc:
+            sys.exit(f"Could not store a fetched file ({exc.strerror}).")
+    elif len(sys.argv) in {3, 4} and sys.argv[1] == "--bake":
         try:
             if len(sys.argv) == 4:
                 default_inputs(Path(sys.argv[2]), json.loads(sys.argv[3]))

@@ -103,7 +103,9 @@ def supervised(lease):
 
 
 def stage(handle, public, payload, net, known, *, report_kit=False):
-    """`known`: the whole kits that the bridge accepts under a guest that runs (compute_guest.kit_digest)."""
+    """`known`: the whole kits that the bridge accepts under a guest that runs (compute_guest.kit_digest).
+
+    The bridge adds `in/NAME` to the payload for an input that the image has in an older version."""
     import io
     from contextlib import ExitStack, closing
 
@@ -111,6 +113,11 @@ def stage(handle, public, payload, net, known, *, report_kit=False):
         raise ValueError("invalid guest lease")
     if not re.fullmatch("ssh-ed25519 [A-Za-z0-9+/]{68}", public):
         raise ValueError("invalid lease public key")
+
+    payload = dict(payload)
+    newer = {name[3:]: payload.pop(name) for name in tuple(payload) if name.startswith("in/")}
+    if newer.keys() - {"setup.sh", "kit.pin"}:
+        raise ValueError("invalid guest input name")
 
     with ExitStack() as stack:
 
@@ -171,6 +178,9 @@ def stage(handle, public, payload, net, known, *, report_kit=False):
         for name, key in () if running else files.items():
             if name == "podnet" and held(inbox, name) == pins["PIN_PODNET"]:
                 continue  # The lease already has the current router, whatever its snapshot was baked with.
+            if name in newer:
+                put(inbox, name, io.BytesIO(newer[name]), pins["PIN_" + key], 0o700)
+                continue
             try:
                 with source(name) as stream:
                     digest = pins["PIN_" + key]

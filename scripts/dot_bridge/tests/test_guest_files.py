@@ -1,0 +1,295 @@
+# SPDX-License-Identifier: 0BSD
+"""A start uses the guest files of the program, not those of an old image."""
+
+import hashlib
+import json
+import re
+import socket
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import history
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_guest_supervisor import bash, vm  # noqa: F401
+
+from dot_bridge import compute_guest as guest
+from dot_bridge import compute_guest_bake as bake
+from dot_bridge import compute_repeat
+from dot_bridge.errors import BridgeError
+from dot_bridge.guest_kit import release_cache
+
+linux = pytest.mark.skipif(sys.platform != "linux", reason="These programs run in the container.")
+CA = "c" * 64
+KERNEL = b"the repaired kernel" * 1000
+# What changed since the images of 0.2.4. The disk and one list have another address and the same digest.
+ASSETS = {
+    "uml-inproc-linux": KERNEL,
+    "passt-linux-amd64": b"passt",
+    "uml-inproc-modules.builtin.modinfo": b"modinfo",
+}
+OLD_KERNEL = "e50f96ed036180240d4f1870450d1ba0e632e7737bce00b6585d30c64e2a984b"  # PinnedSha256
+FETCHED = ["linux", "passt", "linux.modules.builtin.modinfo"]
+sha = lambda data: hashlib.sha256(data).hexdigest()  # noqa: E731
+
+# In place of /usr/bin/curl: it writes what the address names, or it fails as curl does.
+CURL = """#!{python}
+import sys
+from pathlib import Path
+here=Path(__file__).parent
+url,target=sys.argv[-1],sys.argv[sys.argv.index("-o")+1]
+with (here/"asked").open("a") as log: log.write(url.rsplit("/",1)[1]+"\\n")
+body=here/url.rsplit("/",1)[1]
+if not body.is_file():
+    print("curl: (22) The requested URL returned error: 404",file=sys.stderr); sys.exit(22)
+Path(target).write_bytes(body.read_bytes())
+"""
+# In place of guest_up.py: it notes each action and the kernel line that the guest would start with.
+GUEST_UP = b"""
+import json,sys
+from pathlib import Path
+def main(receipt):
+    root=Path(__file__).parent.parent
+    line=next(l for l in (root/"in/kit.pin").read_text().splitlines() if l.startswith("file=linux "))
+    with (root/"actions").open("a") as log: log.write(sys.argv[1]+" "+line.split()[1]+"\\n")
+    (root/"vm").mkdir(exist_ok=True); (root/"vm/engine").write_text("inproc\\n")
+    told={"state":"stopped"} if sys.argv[1]=="stop" else {"state":"up","host_key":"k"}
+    print(json.dumps(told))
+"""
+
+
+@pytest.fixture
+def program(monkeypatch):
+    """This program with a changed kernel line in its manifest, as a release with a new kernel has it."""
+    own = bake.packaged_inputs()
+    text = own["kit.pin"].decode()
+    for name, body in ASSETS.items():
+        line = re.search(rf"(?m)^file=\S+ \S+ {re.escape(name)} .*$", text)[0]
+        text = text.replace(line, line.replace(line.split()[1], sha(body)))
+    own["kit.pin"] = text.encode()
+    files = guest.payload()
+    pins = files["pins.env"].decode()
+    for name, key in (("setup.sh", "SETUP_SH"), ("kit.pin", "KIT_PIN")):
+        pins = re.sub(rf"(?m)^PIN_{key}=\S+", f"PIN_{key}={sha(own[name])}", pins)
+    monkeypatch.setattr(bake, "packaged_inputs", lambda: dict(own))
+    read = dict(line.split()[0].split("=", 1) for line in pins.splitlines() if line.startswith("PIN_"))
+    monkeypatch.setattr(bake, "read_pins", lambda: read)
+    return SimpleNamespace(own=own, files={**files, "pins.env": pins.encode(), "guest_up.py": GUEST_UP})
+
+
+def released(tmp_path):
+    folder = history.unpack(tmp_path / "0.2.4", "dot-bridge-v0.2.4", "src/dot_bridge/guest_kit/vm")
+    files = folder / "src/dot_bridge/guest_kit/vm"
+    return {
+        "setup.sh": (files / "setup.bash").read_bytes().replace(b"\r\n", b"\n"),
+        "kit.pin": (files / "kit.pin").read_bytes().replace(b"\r\n", b"\n"),
+    }
+
+
+@pytest.fixture
+def machine(lease, program, tmp_path, monkeypatch):  # noqa: F811
+    """A lease on an image of 0.2.4. The commands for its container run here, in folders of their own."""
+    f = lease
+    workspace, home = tmp_path / "w", tmp_path / "home"
+    baked = workspace / "compute-guest-in"
+    (baked / "releases").mkdir(parents=True, mode=0o755)
+    f.old, f.program, f.workspace, f.root = released(tmp_path), program, workspace, workspace / HANDLE
+    pins = program.files["pins.env"].decode()
+
+    def image(contents):
+        for name, data in contents.items():
+            (baked / name).write_bytes(data)
+        for digest, _ in release_cache.wanted(contents["kit.pin"].decode()).values():
+            (baked / "releases" / digest).write_bytes(b"cached")
+        names = ("setup.sh", "kit.pin", "debugfs", "resize2fs", "e2fsck", "proxy-ca.pem", "proxy-ca.sha256")
+        entries = {"uml/" + name: [name, sha((baked / name).read_bytes())] for name in names}
+        raw = json.dumps({"files": {**entries, "uml/bwrap": [], "uml/releases": []}}).encode()
+        path = home / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        f.row["compute"]["publication"]["manifest"] = sha(raw)
+
+    for name, key in (("resize2fs", "RESIZE2FS"), ("debugfs", "DEBUGFS"), ("e2fsck", "E2FSCK"), ("podnet", "PODNET")):
+        (baked / name).write_bytes(name.encode())
+        pins = re.sub(rf"(?m)^PIN_{key}=\S+", f"PIN_{key}=" + sha(name.encode()), pins)
+    program.files["pins.env"] = pins.encode()
+    (baked / "proxy-ca.pem").write_bytes(b"pem")
+    (baked / "proxy-ca.sha256").write_text(CA)
+    f.image = image
+    image(f.old)
+    f.curl = tmp_path / "curl"
+    f.curl.mkdir()
+    (f.curl / "curl").write_text(CURL.replace("{python}", sys.executable))
+    (f.curl / "curl").chmod(0o755)
+    for name, body in ASSETS.items():
+        (f.curl / name).write_bytes(body)
+    monkeypatch.setattr(guest, "payload", lambda: dict(program.files))
+    monkeypatch.setattr(guest, "KIT_DIGEST", guest.kit_digest({n: sha(b) for n, b in program.files.items()}))
+    monkeypatch.setattr(guest.compute_keys, "identity", lambda *a: "ssh-ed25519 " + "A" * 68)
+    monkeypatch.setattr(guest, "lease_proxy_ca", lambda manager, worker, row, published: published)
+    f.row["compute"]["guest_options"] = {"net": "podnet", "ram_percent": 80}
+    f.m._store(HANDLE, f.row)
+    f.sent = []
+
+    def execute(environment, argv, **options):
+        f.sent.append(argv)
+        code = argv[3].replace('"/workspace', f'"{workspace}').replace('"/usr/bin/curl"', repr(str(f.curl / "curl")))
+        env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+        done = subprocess.run([sys.executable, *argv[1:3], code, *argv[4:]], capture_output=True, text=True, env=env)
+        return {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
+
+    f.m.service.execute = execute
+    f.asked = lambda: (f.curl / "asked").read_text().split() if (f.curl / "asked").exists() else []
+    f.inbox = lambda: {name: (f.root / "in" / name).read_bytes() for name in ("setup.sh", "kit.pin")}
+    f.actions = lambda: [tuple(line.split()) for line in (f.root / "actions").read_text().splitlines()]
+    f.prepare = lambda: guest.prepare(f.m, HANDLE, f.row, "podnet")
+    return f
+
+
+@contextmanager
+def guest_runs(f):
+    path = f.root / "guest.sock"
+    with socket.socket(socket.AF_UNIX) as listener:
+        import os
+
+        before = os.getcwd()
+        os.chdir(path.parent)
+        try:
+            listener.bind(path.name)
+        finally:
+            os.chdir(before)
+        listener.listen(8)
+        try:
+            yield
+        finally:
+            path.unlink()
+
+
+@linux
+def test_an_old_image_starts_with_the_files_of_this_program(machine):
+    f, said = machine, []
+    with compute_repeat.telling(said.append):
+        assert f.prepare() == CA
+    assert f.inbox() == f.program.own and OLD_KERNEL not in f.inbox()["kit.pin"].decode()
+    assert f.asked() == list(ASSETS)  # Not the disk of 431 MB, which the image has under another address.
+    assert (f.root / "fetched" / sha(KERNEL)).read_bytes() == KERNEL
+    (line,) = said
+    assert f.row["compute"]["publication"]["name"] in line and "49 MB" in line and "linux" in line
+    stored = f.m.record(HANDLE)["compute"]["guest_fetch"]
+    assert stored["files"] == FETCHED and stored["megabytes"] == 0.0 and stored["seconds"] >= 0
+    f.prepare()
+    assert f.asked() == list(ASSETS) and len(said) == 1  # The lease has it now.
+
+
+@linux
+def test_a_current_image_costs_nothing_more(machine):
+    f = machine
+    f.image(f.program.own)
+    f.m._store(HANDLE, f.row)
+    assert f.prepare() == CA and f.inbox() == f.program.own and not f.asked()
+    assert len(f.sent) == 2 and "guest_fetch" not in f.m.record(HANDLE)["compute"]
+    from dot_bridge.guest_kit import stage
+
+    assert stage.received(f.sent[1][6]).keys() == f.program.files.keys()
+    assert all(len(word) < 131_071 for argv in f.sent for word in argv)
+
+
+@linux
+def test_an_older_installer_alone_needs_no_fetch(machine):
+    f = machine
+    f.image({"setup.sh": f.old["setup.sh"], "kit.pin": f.program.own["kit.pin"]})
+    f.m._store(HANDLE, f.row)
+    f.prepare()
+    assert f.inbox() == f.program.own and not f.asked() and len(f.sent) == 2
+
+
+@linux
+@pytest.mark.parametrize("fault", ["absent", "another file"])
+def test_a_fetch_that_fails_starts_nothing(machine, fault):
+    f = machine
+    (f.curl / "uml-inproc-linux").unlink()
+    if fault == "another file":
+        (f.curl / "uml-inproc-linux").write_bytes(b"another kernel")
+    with pytest.raises(BridgeError) as refused:
+        f.prepare()
+    text = str(refused.value)
+    assert "newer linux" in text and "uml-inproc-linux" in text and f"compute up --resume {HANDLE}" in text
+    assert refused.value.details["reason"] == "guest_files_unavailable"
+    assert not (f.root / "in").exists() and not list((f.root / "fetched").iterdir())
+
+
+@linux
+def test_a_running_guest_keeps_its_files_until_its_restart(machine):
+    f = machine
+    f.prepare()
+    for name, data in f.old.items():
+        (f.root / "in" / name).write_bytes(data)
+    for path in (f.root / "fetched").iterdir():
+        path.unlink()
+    with guest_runs(f):
+        f.prepare()
+        assert f.inbox() == f.old and f.asked() == list(ASSETS)
+        guest.control(f.m, HANDLE, f.row, "up")
+        assert f.actions() == [("up", OLD_KERNEL)]
+    (f.curl / "uml-inproc-linux").rename(f.curl / "away")
+    with guest_runs(f), pytest.raises(BridgeError, match="goes on as it is"):
+        guest.control(f.m, HANDLE, f.row, "restart")
+    assert f.inbox() == f.old and len(f.actions()) == 1  # Nobody stopped it.
+    (f.curl / "away").rename(f.curl / "uml-inproc-linux")
+    guest.control(f.m, HANDLE, f.row, "restart")
+    assert f.actions()[1:] == [("stop", OLD_KERNEL), ("up", sha(KERNEL))] and f.inbox() == f.program.own
+    guest.control(f.m, HANDLE, f.row, "restart")
+    assert f.actions()[3:] == [("restart", sha(KERNEL))]  # With current files it is one call, as before.
+
+
+@linux
+def test_the_timer_starts_a_guest_that_is_down_with_the_current_files(machine):
+    """A restart of the container ends the guest. The timer only says `up`."""
+    f = machine
+    f.prepare()
+    for name, data in f.old.items():
+        (f.root / "in" / name).write_bytes(data)
+    before = len(f.sent)
+    guest.control(f.m, HANDLE, f.row, "up")
+    assert f.actions() == [("up", sha(KERNEL))]
+    f.sent.clear()
+    guest.control(f.m, HANDLE, f.row, "up")
+    assert before and len(f.sent) == 1
+
+
+@linux
+def test_the_installer_gets_a_fetched_release_from_the_lease(machine, tmp_path):
+    """It asks for the address in kit.pin and knows nothing of the two places."""
+    f = machine
+    f.prepare()
+    url = release_cache.wanted(f.program.own["kit.pin"].decode())["linux"][1]
+    text = Path(release_cache.__file__).read_text(encoding="utf8").replace("/workspace/lease", str(f.root))
+    text = text.replace('"/releases"', repr(str(f.workspace / "compute-guest-in/releases")))
+    target = f.root / "kernel"
+    subprocess.run([sys.executable, "-IB", "-c", text, "-fsSL", "-o", target, url], check=True)
+    assert target.read_bytes() == KERNEL and f.asked() == list(ASSETS)
+    disk = release_cache.wanted(f.program.own["kit.pin"].decode())["root.ext4.zst"]
+    assert disk[1] not in f.old["kit.pin"].decode() and "vm-20261226" not in disk[1]
+    body = f.workspace / "compute-guest-in/releases" / disk[0]
+    text = text.replace('"sha256").hexdigest() != digest', '"sha256").hexdigest() == ""')  # It is a stand-in.
+    done = subprocess.run([sys.executable, "-IB", "-c", text, "-fsSL", disk[1]], capture_output=True, check=True)
+    assert done.stdout == body.read_bytes() == b"cached" and f.asked() == list(ASSETS)
+
+
+@linux
+def test_a_reboot_from_inside_keeps_the_kernel_of_the_start(vm):  # noqa: F811
+    """The supervisor in the container starts the same program again. It reads no manifest and fetches nothing."""
+    (vm / "bin/linux").write_bytes(b"the old kernel")
+    (vm.parent / "kit.pin").write_text(f"url=https://new\nfile=linux {sha(KERNEL)} uml-inproc-linux\n")
+    body = """
+watch() { :; }; enough() { :; }; ended() { :; }; curl() { echo fetched >> "$W"/lives; }
+machine() { sha256sum < "$W"/bin/linux >> "$W"/lives; : > "$R"/console
+  [ "$(wc -l < "$W"/lives)" -ge 2 ] && { touch "$R"/stop; return 0; }; return 10; }
+run
+"""
+    code, said = bash(vm, body, timeout=30)
+    assert code == 0, said
+    assert (vm / "lives").read_text().split()[::2] == [sha(b"the old kernel")] * 2

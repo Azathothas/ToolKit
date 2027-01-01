@@ -37,6 +37,21 @@ CACHE_PROGRAM = VM.parent / "release_cache.py"
 PACKAGED = {"setup.sh": "setup.bash"}
 
 
+def packaged_inputs():
+    """{"setup.sh": bytes, "kit.pin": bytes} of this program, as its pins name them."""
+    return {
+        name: (VM / PACKAGED.get(name, name)).read_bytes().replace(b"\r\n", b"\n") for name in ("setup.sh", "kit.pin")
+    }
+
+
+# The size in MB of each file that a guest needs, for a forecast. A published digest says nothing about it.
+SIZES = {"linux": 48.3, "passt": 0.4, "root.ext4.zst": 431.5}
+
+
+def megabytes(names):
+    return round(sum(SIZES.get(name, 0) for name in names)) or 1
+
+
 def inputs(folder=None):
     require(CACHE_PROGRAM.is_file(), "Missing release_cache.py. Reinstall the guest package.")
     try:

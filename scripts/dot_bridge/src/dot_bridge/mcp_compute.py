@@ -130,6 +130,7 @@ HTTP_FIELDS = (
     "error_class",
     "cause",
     "guest_end",
+    "guest_fetch",
     "advice",
     "unsaved",
     "disk",
@@ -142,6 +143,7 @@ HTTP_NESTED = {
     "checkpoint": ("sha256", "bytes", "files", "copied_at"),
     "retirement": ("phase", "lease_absent"),
     "guest_end": ("at", "lived_s", "cause", "console", "evidence"),
+    "guest_fetch": ("at", "files", "megabytes", "seconds"),
     "disk": ("before_bytes", "bytes", "most_bytes", "file_system_before_bytes", "file_system_bytes"),
     "machine": (
         "size",
