@@ -181,6 +181,15 @@ def claude_entry(
     return {"type": "stdio", "command": sys.executable, "args": ["-P", "-m", "dot_bridge", *args]}
 
 
+def _all_servers(doc):
+    """Every MCP server that a Claude file names, for the user and for each project."""
+    projects = doc.get("projects")
+    places = {None: doc, **(projects if isinstance(projects, dict) else {})}
+    return {
+        key: place["mcpServers"] for key, place in places.items() if isinstance(place, dict) and place.get("mcpServers")
+    }
+
+
 def _cli_version_key(folder):
     return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.-]", folder.name))
 
@@ -485,8 +494,17 @@ def install_claude(
             raw = read_shared_bytes(path) if existed else b"{}"
             # External writers may spell the same number as 1 or 1.0. Compare
             # exact numeric values before restoring the original tokens.
-            if not same(_config(path, raw, exact_numbers=True), _config(path, rendered.encode(), exact_numbers=True)):
-                raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
+            found, asked = (_config(path, text, exact_numbers=True) for text in (raw, rendered.encode()))
+            if not same(found, asked):
+                if not same(_all_servers(found), _all_servers(asked)):
+                    raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
+                # At its first start, or with the file of an older version, the client also writes and removes settings
+                # of its own (MEASURED with 2.1.352). They belong to it, so they stay as it left them.
+                doc = host = _config(path, raw)
+                if project:
+                    host = doc.setdefault("projects", {}).setdefault(project, {})
+                servers = host.get("mcpServers", {})
+                rendered = json_text(original, doc)
 
         if uninstall:
             # If a project replaced the entire file created by its CLI, only

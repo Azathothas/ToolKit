@@ -237,6 +237,52 @@ def test_the_claude_cli_path_is_finished_the_same_way(tmp_path, monkeypatch):
     assert path.read_bytes() == b'{"a": 1}'
 
 
+@pytest.mark.parametrize("before", [None, b'{\n\t"migrationVersion": 11,\n\t"autoUpdates": false,\n\t"mine": 1.0\n}'])
+@pytest.mark.parametrize("loses", [False, True])
+def test_the_claude_cli_may_change_settings_of_its_own(tmp_path, monkeypatch, before, loses):
+    """Claude Code 2.1.352 on a computer where it never ran, and with the file of an older version. Both installs ended
+    with "verification failed", although the entry was there."""
+    path = tmp_path / ".claude.json"
+    if before:
+        other = {"mcpServers": {"other": {"command": "x"}}}
+        path.write_bytes(before[:-2] + b',\n\t"mcpServers": ' + json.dumps(other["mcpServers"]).encode() + b"\n}")
+    executable = tmp_path / "claude.exe"
+    executable.write_bytes(pe_header())
+    executable.chmod(0o755)
+    monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: str(executable))
+
+    def fake_claude(command, **kwargs):
+        if command[1:] == ["--version"]:
+            return subprocess.CompletedProcess(command, 0)
+        doc = json.loads(path.read_text()) if path.exists() else {"firstStartVersion": "2.1.352"}
+        doc.pop("autoUpdates", None)
+        doc["migrationVersion"] = 15
+        servers = doc.setdefault("mcpServers", {})
+        if command[2] == "add-json":
+            servers[command[-2]] = json.loads(command[-1])
+        else:
+            servers.pop(command[-1])
+        if loses:
+            servers.pop("other", None) or servers.pop("dot_bridge", None)
+        path.write_text(json.dumps(doc, indent=2) + "\n")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("dot_bridge.hosts.subprocess.run", fake_claude)
+    ctx = _ctx(tmp_path)
+    if loses:  # A server that is missing afterwards is no setting of the client.
+        with pytest.raises(ValidationError, match="verification failed"):
+            install_claude(ctx, "claude-code", tmp_path, "user", "workers", False, False)
+        return
+    install_claude(ctx, "claude-code", tmp_path, "user", "workers", False, False)
+    doc = json.loads(path.read_bytes())
+    assert doc["mcpServers"]["dot_bridge"]["args"] and doc["migrationVersion"] == 15 and "autoUpdates" not in doc
+    install_claude(ctx, "claude-code", tmp_path, "user", "workers", True, False)
+    doc = json.loads(path.read_bytes())
+    assert "dot_bridge" not in doc.get("mcpServers", {}) and doc["migrationVersion"] == 15
+    if before:
+        assert doc["mcpServers"] == other["mcpServers"] and b'\n\t"mine": 1.0' in path.read_bytes()
+
+
 def test_install_mcp_cli_takes_the_chat_folder_by_its_canonical_name(tmp_path, capsys, no_claude_cli):
     write_auth_json(tmp_path)
     base = ["--codex-home", str(tmp_path), "install-mcp", "--target", "claude-desktop", "--dry-run", "--json"]
