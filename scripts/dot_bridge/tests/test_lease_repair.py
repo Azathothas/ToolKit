@@ -18,6 +18,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from filelock import FileLock
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import OTHER, collection, spec, zip_bytes
 from test_compute_routes import ORIGIN, admitted_row, args_for, parse, with_pin
@@ -2024,6 +2025,7 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
         record=rows.get,
         _store=rows.__setitem__,
         _stop_request=lambda worker: tmp_path / (worker + ".stop"),
+        _lease_lock=lambda worker, kind: FileLock(tmp_path / f"{worker}.{kind}.lock"),
         _check_lease=check,
         asb=SimpleNamespace(unary=unary),
     )

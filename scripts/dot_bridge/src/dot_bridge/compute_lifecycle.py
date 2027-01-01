@@ -520,7 +520,7 @@ def allow_journal_failure(manager, worker):
 
 
 def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, automatic_ahead=None):
-    from . import lease_space
+    from . import compute_revive, lease_space
     from .compute_admission import FAILURES, authority_check, unavailable
 
     member = row["compute"]
@@ -566,18 +566,21 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
                     member["grant"] = min(member.get("grant", grant), grant)
         if before_dispatch is not None:
             before_dispatch()
-        attempt.update(dispatched=True, attempt_at=now + (time.time() - wall))
-        member["renewal"] = attempt
-        with allow_journal_failure(manager, worker):
-            manager._store(worker, row)
-        local(manager, worker, row)
-        if row.get("state") != "running" or manager._stop_request(worker).exists() or another_machine(member):
-            raise RenewalPrecondition(
-                "The lease is retiring or has been replaced. Check its current status.", code="lease_changed"
-            )
-        with authority_check(manager, worker, row):
-            ask_to_renew(manager, row, grant)
-            observed = grant_deadline(manager, row)
+        # Whoever ends this machine stores that first and then waits for this lock and for this entry of the journal.
+        with compute_revive.sending(manager, worker):
+            attempt.update(dispatched=True, attempt_at=now + (time.time() - wall))
+            member["renewal"] = attempt
+            with allow_journal_failure(manager, worker):
+                manager._store(worker, row)
+            local(manager, worker, row)
+            if row.get("state") != "running" or manager._stop_request(worker).exists() or another_machine(member):
+                attempt["dispatched"] = False
+                raise RenewalPrecondition(
+                    "The lease is retiring or has been replaced. Check its current status.", code="lease_changed"
+                )
+            with authority_check(manager, worker, row):
+                ask_to_renew(manager, row, grant)
+                observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
         member["renewal"] = {**attempt, "failure_type": type(exc).__name__, "unanswered": unavailable(exc)}

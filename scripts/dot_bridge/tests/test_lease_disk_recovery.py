@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 
 from dot_bridge import compute_admission, compute_lifecycle as life
+from dot_bridge.env_access import Environments
 
 
 def test_full_journal_near_expiry_reads_service_before_repeating(tmp_path, monkeypatch, capsys):
@@ -26,6 +27,8 @@ def test_full_journal_near_expiry_reads_service_before_repeating(tmp_path, monke
         home=tmp_path,
         path=path,
         asb=Mock(),
+        record=lambda _: row,
+        _lease_lock=Environments(tmp_path, None, None)._lease_lock,
         _stop_request=lambda _: tmp_path / "stop",
         _store=Mock(side_effect=OSError(errno.ENOSPC, "full")),
     )

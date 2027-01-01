@@ -933,7 +933,9 @@ def _stop(manager, worker, row):
     if status["phase"] != "deleted" or rev is not None and (status.get("inferred") or kept):
         if not row.get("discard_ack"):
             from .cloud_worker_env import ConfigService
+            from .compute_revive import wait_for_renewal
 
+            wait_for_renewal(manager, worker, row)
             confirm(manager, worker, row)
             if status["phase"] == "running":
                 compute_writers.check_final_copy(manager, worker, row)
