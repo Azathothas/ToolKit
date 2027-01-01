@@ -138,12 +138,13 @@ def test_preview_names_the_holders_without_an_answer_of_the_release_site(tmp_pat
     monkeypatch.setattr(updater, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
     monkeypatch.setattr("dot_bridge.release_layout.os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
     monkeypatch.setattr(updater, "settled_root", lambda retry: tmp_path)
-    monkeypatch.setattr(updater, "pending_launchers", lambda root: held)
+    monkeypatch.setattr(updater, "pending_launchers", lambda root: asked.append("look") or held)
     monkeypatch.setattr(updater, "release", release)
-    monkeypatch.setattr("dot_bridge.upgrade_install.holders", lambda target: [21, 22])
+    monkeypatch.setattr("dot_bridge.upgrade_install.holders", lambda target: asked.append("search") or [21, 22])
     monkeypatch.setattr("dot_bridge.upgrade_install.owner_counts", lambda pids: {"editor.exe": len(pids)})
     report = updater.update_release(SimpleNamespace(to=None, dry_run=True, keep_gateways=False, unattended=False))
-    assert asked == [None] and str(refusal) in report["error"]
+    # Only a refusal needs this look. With an answer the preview looks later, and a second search takes seconds.
+    assert asked == [None, "look", *["search" for _ in held]] and str(refusal) in report["error"]
     if held:
         assert report["publication"]["launchers"] == {"dot_bridge.exe": {"editor.exe": 2}}
         assert "editor.exe (2)" in report["publication"]["message"]

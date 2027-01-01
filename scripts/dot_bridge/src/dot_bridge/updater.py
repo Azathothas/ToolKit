@@ -1446,12 +1446,14 @@ def _update_release(args, *, ask=None):
 
             if advice := posix_install.staging_advice(root):
                 report["installation_advisories"] = advice
-        # What holds the launchers is known without the release site, which can refuse for an hour.
-        if args.dry_run and os.name == "nt" and (held := pending_launchers(root)):
-            report["publication"] = publication_preview(held, public_launcher(root).parent, None)
         try:
             tag = release(args.to)
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (ValueError, OSError) as exc:
+            # What holds the launchers is known without the release site, which can refuse for an hour.
+            if args.dry_run and os.name == "nt" and (held := pending_launchers(root)):
+                report["publication"] = publication_preview(held, public_launcher(root).parent, None)
+            if not isinstance(exc, (urllib.error.URLError, TimeoutError)):
+                raise
             return dict(
                 report, error=f"Could not check the release. No changes made. Check access to the release site. ({exc})"
             )
