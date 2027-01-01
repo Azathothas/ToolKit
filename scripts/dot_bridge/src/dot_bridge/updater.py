@@ -1047,6 +1047,7 @@ def older_processes(tools):
 def older_images_line(home, launcher):
     """The published images of this profile that hold the guest files of an earlier version, in one line, or None."""
     from .compute_guest_bake import older_images, older_images_text
+    from .owned_compute import _display_command
 
     try:
         found = older_images(home)
@@ -1055,7 +1056,7 @@ def older_images_line(home, launcher):
     if not found:
         return None
     argv = [launcher, "--codex-home", home, "configuration", "update", "--compute-configuration", found["names"][0]]
-    return older_images_text(found, command_line(argv))
+    return older_images_text(found, _display_command(list(map(str, argv)))["action"])
 
 
 def old_kernels_line(home):

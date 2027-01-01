@@ -2179,7 +2179,7 @@ def test_pooled_wait_expires_across_requests_and_restart(h, monkeypatch, wait):
     # Reuse the monotonic origin already written by the initial refused request.
     anchor = receipt.path.with_suffix(".first_seen.clock")
     epoch = json.loads(anchor.read_text())["mono"] if anchor.exists() else time.monotonic()
-    for elapsed in (0, 10, 59, 60, 180):
+    for elapsed in (0, 10, 59, 60.001, 180):  # (epoch + 60) - epoch can be less than 60.
         clock.monotonic.return_value = epoch + elapsed
         clock.time.return_value = start + elapsed
         if elapsed == 59:
