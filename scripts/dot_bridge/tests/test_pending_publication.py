@@ -295,7 +295,7 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
     monkeypatch.setattr(distribution.sysconfig, "get_path", lambda key: str(base / "Scripts"))
     monkeypatch.setattr(distribution, "build_commit", lambda: None)
     monkeypatch.setattr(updater, "__version__", "0.2.6")
-    monkeypatch.setattr(updater, "release", lambda pin: pin or "dot-bridge-v0.2.6")
+    monkeypatch.setattr(updater, "release", lambda pin: pin or "dot-bridge-v0.2.7")
     monkeypatch.setattr(updater, "find_uv", lambda: "uv")
     monkeypatch.setattr(updater, "path_launcher", lambda: launcher)
     monkeypatch.setattr(updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=[]))
@@ -337,7 +337,7 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
     contenders = []
 
     def install(folder, command, tree):
-        if not args.dry_run and folder.name == "dot-bridge-v0.2.6":
+        if not args.dry_run and folder.name == "dot-bridge-v0.2.7":
             from concurrent.futures import ThreadPoolExecutor
 
             other = SimpleNamespace(**(vars(args) | {"to": "dot-bridge-v0.2.4"}))
@@ -374,7 +374,7 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
     assert not versions.exists()
     args.dry_run = False
     for pin, expected in (
-        (None, "0.2.6"),
+        (None, "0.2.7"),
         ("dot-bridge-v0.2.4", "0.2.4"),
         ("dot-bridge-v0.2.2", "0.2.2"),
         ("dot-bridge-v0.2.6", "0.2.6"),
