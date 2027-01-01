@@ -100,5 +100,6 @@ def test_the_lease_list_asks_for_the_timer_once(tmp_path, monkeypatch):
     asked = []
     monkeypatch.setattr(compute_maintenance, "alive", lambda home: asked.append(home) or True)
     found = owned_compute.inventory(tmp_path, None, None, offline=True)
-    kept = [one for one in found["resources"] if one.get("compute", {}).get("ends_if_pc_off_at")]
-    assert len(kept) == 5 and len(asked) == 1
+    leases = [one for one in found["resources"] if one["kind"] == "lease"]
+    assert len(leases) == 5 and all(one["compute"]["ends_if_pc_off_at"] for one in leases)
+    assert len(asked) == 1
