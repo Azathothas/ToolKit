@@ -305,7 +305,7 @@ def quick(args):
         return supervise(args, alone=True)
 
 
-def _managed_args(root, instance, port, *, saved):
+def _managed_args(root, instance, port, *, saved, crashed=False):
     from .gateway import _read_record, _saved_settings, gateway_settings, require_dot_settings, serve_argv
 
     path = root / "managed.json"
@@ -320,6 +320,12 @@ def _managed_args(root, instance, port, *, saved):
             pass  # Somebody allowed it for the gateway that runs.
         else:
             require_dot_settings(values)  # As at a start: a saved route cannot spend other credits without a new word.
+    if crashed:
+        try:
+            kept = _saved_settings(root.parent) if (root / "gateway-settings.json").is_file() else {}
+        except BridgeError:
+            kept = {}
+        values = _both_allow(values, kept)
     settings, _ = gateway_settings(**values, environ={})
     if str(settings.port) != port:
         raise BridgeError("The saved port changed. Stop and start the gateway.")
@@ -330,15 +336,46 @@ def _managed_args(root, instance, port, *, saved):
     return ["--codex-home", str(root.parent), "serve", *serve_argv(settings, root)], record, env
 
 
+# What a damaged record can raise. None of it may end a gateway.
+UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError, BridgeError)
+
+
+def _both_allow(now, saved):
+    """After a crash the gateway spends Codex credits only as far as its record and the saved settings allow it.
+
+    The record can be older than the last restart, and `gateway configure` can have taken the consent back since."""
+    out = dict(now)
+    allowed = all(s.get("allow_codex_credits") is True for s in (now, saved))
+    for key, safe in (("mode", "worker"), ("fallback", "none")):
+        if out.get(key) == "subagent" and not (allowed and saved.get(key) == "subagent"):
+            out[key] = safe
+    out["codex_models"] = [
+        m for m in now.get("codex_models") or () if allowed and m in (saved.get("codex_models") or ())
+    ]
+    if not (allowed and saved.get("codex_fallback_model")):
+        out["codex_fallback_model"] = None
+    limits = [s["codex_daily_limit"] for s in (now, saved) if s.get("codex_daily_limit") is not None]
+    out["codex_daily_limit"] = min(limits, default=None) if out.get("codex_fallback_model") else None
+    out["codex_accounts"] = [
+        a for a in now.get("codex_accounts") or () if allowed and a in (saved.get("codex_accounts") or ())
+    ]
+    pool_spends = out["codex_models"] or out.get("codex_fallback_model")
+    out["allow_codex_credits"] = bool(allowed and (pool_spends or not now.get("dot_pool")))
+    return out
+
+
 def _dot_only(args):
     """These arguments without the ones that spend Codex credits, and whether there were any."""
     left, values = [], iter(args)
     for value in values:
         if value in ("--codex-model", "--codex-fallback-model", "--codex-daily-limit", "--codex-accounts"):
             next(values, None)
+        elif value in ("--force-plane", "--fallback-plane"):
+            plane = next(values, "")
+            left += [value, plane if plane != "subagent" else "worker" if value == "--force-plane" else "none"]
         elif value != "--allow-codex-credits":
             left.append(value)
-    return left, len(left) != len(args)
+    return left, left != list(args)
 
 
 def supervise(args, *, alone=False, crashes=0, instance=None):
@@ -348,9 +385,9 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
         # a readable record the first ones count. But nobody knows then if Codex credits are still allowed.
         try:
             args, _, overrides = _managed_args(
-                Path(args[1]) / ".dot_bridge", instance, args[args.index("--port") + 1], saved=False
+                Path(args[1]) / ".dot_bridge", instance, args[args.index("--port") + 1], saved=False, crashed=True
             )
-        except (OSError, ValueError, KeyError, BridgeError) as exc:
+        except UNREADABLE as exc:
             args, dropped = _dot_only(args)
             if dropped:
                 print(
@@ -380,13 +417,15 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
                     asked, _, drain = read_shared(request).partition(" ")
                     drain = float(drain) if drain else DRAIN_SECONDS
                     deadline = min(float(asked), time.monotonic() + HANDOFF_SECONDS)
-                    candidate, owner, overrides = args, None, None
+                    candidate, owner, env = args, None, overrides
                     if instance and (root / "gateway-settings.json").is_file():
-                        candidate, owner, overrides = _managed_args(root, instance, port, saved=True)
-                    replacement = active.replace(candidate, deadline, overrides)
-                except (EOFError, OSError, ValueError, BridgeError) as exc:
+                        candidate, owner, env = _managed_args(root, instance, port, saved=True)
+                    replacement = active.replace(candidate, deadline, env)
+                except (EOFError, *UNREADABLE) as exc:
                     ended = isinstance(exc, (EOFError, ConnectionError))
                     why = "The new gateway ended during its start. Its log says more." if ended else str(exc)
+                    if isinstance(exc, (KeyError, TypeError, AttributeError)):
+                        why = "The gateway record or its saved settings are damaged. Run dot_bridge gateway configure."
                     print(f"Gateway replacement failed: {why}", file=sys.stderr)
                     # The one who asked reads it here. The log of this gateway is not where anybody looks.
                     record["refused"] = {"request": record["generation"], "why": why[:500]}
@@ -396,6 +435,8 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
                     # Its own deadline comes first. Then it closes its connections and its workers.
                     stop_by = time.monotonic() + drain + CLOSE_SECONDS
                     previous, active = active, replacement
+                    # A later restart or a missing file goes on from here, not from the first start.
+                    args, overrides = candidate, env
                     draining.append((previous, stop_by))
                     for left in reversed(range(5 if owner else 0)):
                         try:

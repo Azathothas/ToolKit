@@ -214,30 +214,30 @@ test_cmp3_compute.py	49	_clock	admission.time.sleep	replacement
 test_cmp3_compute.py	181	_busy_ssh	guest_up.time.sleep	0.0
 test_codex_reserve.py	109	test_the_reply_to_the_first_request_gets_lost	MAX_UNCERTAIN_S	1.0
 test_codex_reserve.py	131	test_the_reply_to_the_first_request_gets_lost	time.sleep	0.5
-test_codex_reserve.py	183	Clock.__init__	time.time() + offset	0.0
-test_codex_reserve.py	270	test_a_turn_holds_its_place_as_long_as_it_runs	time.sleep	0.02
-test_codex_reserve.py	274	test_a_turn_holds_its_place_as_long_as_it_runs	time.sleep	0.2
-test_codex_reserve.py	286	test_a_turn_holds_its_place_as_long_as_it_runs	time.sleep	0.02
-test_codex_reserve.py	301	test_the_place_of_a_dead_gateway_ends_after_one_period	embedded time.sleep	600.0
-test_codex_reserve.py	447	test_machine_stream_waits_in_order	dot_bridge.http_server.SHARE_WAIT_S	0.25
-test_codex_reserve.py	479	test_a_wait_for_the_client_share_is_no_wait_for_all_accounts	dot_bridge.http_server.SHARE_WAIT_S	0.25
-test_codex_reserve.py	517	test_machine_stream_deadline_and_disconnect	limit_wait_seconds	0.6
-test_codex_reserve.py	552	test_machine_stream_waits_for_recorded_reset.evidence	time.time() + offset	0.7
-test_codex_reserve.py	571	test_queue_rank_survives_client_admission	shares.wait	1.0
-test_codex_reserve.py	572	test_queue_rank_survives_client_admission	shares.wait	2.0
-test_codex_reserve.py	586	test_machine_stream_waits_after_empty_quota_refusal.window	time.time() + offset	0.5
-test_codex_reserve.py	609	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room.window	time.time() + offset	2.0
-test_codex_reserve.py	618	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room	LEAST_S	1.0
-test_codex_reserve.py	633	test_served_turn_reopens_only_its_account	CONFIRM_S	0.0
-test_codex_reserve.py	682	test_waiters_notice_cleared_windows	WINDOW_CHECK_S	0.1
-test_codex_reserve.py	705	test_background_reads_share_budget_and_resume_stream	WINDOW_CHECK_S	0.1
-test_codex_reserve.py	750	test_false_zeros_allow_only_one_turn_before_refusal	replace(microsecond)	0.0
-test_codex_reserve.py	798	test_wait_for_early_release_before_weekly_deadline	WINDOW_CHECK_S	0.1
-test_codex_reserve.py	817	test_trial_taken_during_selection_still_reports_recorded_limit	CONFIRM_S	0.0
-test_codex_reserve.py	822	test_trial_taken_during_selection_still_reports_recorded_limit	_queue_s	0.0
-test_codex_reserve.py	840	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	WINDOW_CHECK_S	0.1
-test_codex_reserve.py	845	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	_queue_s	0.0
-test_codex_reserve.py	1161	test_mixed_credit_pool_keeps_member_capacity	router._queue_s	0.0
+test_codex_reserve.py	192	Clock.__init__	time.time() + offset	0.0
+test_codex_reserve.py	284	test_a_turn_holds_its_place_as_long_as_it_runs	time.sleep	0.02
+test_codex_reserve.py	288	test_a_turn_holds_its_place_as_long_as_it_runs	time.sleep	0.2
+test_codex_reserve.py	300	test_a_turn_holds_its_place_as_long_as_it_runs	time.sleep	0.02
+test_codex_reserve.py	315	test_the_place_of_a_dead_gateway_ends_after_one_period	embedded time.sleep	600.0
+test_codex_reserve.py	463	test_machine_stream_waits_in_order	dot_bridge.http_server.SHARE_WAIT_S	0.25
+test_codex_reserve.py	496	test_a_wait_for_the_client_share_is_no_wait_for_all_accounts	dot_bridge.http_server.SHARE_WAIT_S	0.25
+test_codex_reserve.py	535	test_machine_stream_deadline_and_disconnect	limit_wait_seconds	0.6
+test_codex_reserve.py	570	test_machine_stream_waits_for_recorded_reset.evidence	time.time() + offset	0.7
+test_codex_reserve.py	589	test_queue_rank_survives_client_admission	shares.wait	1.0
+test_codex_reserve.py	590	test_queue_rank_survives_client_admission	shares.wait	2.0
+test_codex_reserve.py	604	test_machine_stream_waits_after_empty_quota_refusal.window	time.time() + offset	0.5
+test_codex_reserve.py	627	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room.window	time.time() + offset	2.0
+test_codex_reserve.py	636	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room	LEAST_S	1.0
+test_codex_reserve.py	651	test_served_turn_reopens_only_its_account	CONFIRM_S	0.0
+test_codex_reserve.py	704	test_waiters_notice_cleared_windows	WINDOW_CHECK_S	0.1
+test_codex_reserve.py	727	test_background_reads_share_budget_and_resume_stream	WINDOW_CHECK_S	0.1
+test_codex_reserve.py	772	test_false_zeros_allow_only_one_turn_before_refusal	replace(microsecond)	0.0
+test_codex_reserve.py	826	test_wait_for_early_release_before_weekly_deadline	WINDOW_CHECK_S	0.1
+test_codex_reserve.py	845	test_trial_taken_during_selection_still_reports_recorded_limit	CONFIRM_S	0.0
+test_codex_reserve.py	850	test_trial_taken_during_selection_still_reports_recorded_limit	_queue_s	0.0
+test_codex_reserve.py	868	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	WINDOW_CHECK_S	0.1
+test_codex_reserve.py	873	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	_queue_s	0.0
+test_codex_reserve.py	1179	test_mixed_credit_pool_keeps_member_capacity	router._queue_s	0.0
 test_command_contract.py	328	test_interrupted_setup_keeps_the_ready_report	shell sleep	300.0
 test_compute_clone_proof.py	92	test_copy_a_prepared_pair_refreshes_source_and_checks_both_disks.send	routes.transfer(sample_seconds)	0.01
 test_compute_clone_routes.py	40	test_transfer_resumes_after_a_lost_ack_and_checks_bytes	routes.transfer(sample_seconds)	0.02
@@ -1173,6 +1173,13 @@ test_h6_update.py	1018	test_staging_lease_outlives_an_updater_killed_during_inst
 test_hotfix_pid.py	43	test_a_reused_pid_never_blocks_the_installer	shell sleep	60.0
 test_hotfix_pid.py	43	test_a_reused_pid_never_blocks_the_installer	shell sleep	1.0
 test_hotfix_pid.py	73	test_a_live_installer_still_blocks_a_second_one	shell sleep	60.0
+test_idle_places.py	33	Service.__init__.script	time.sleep	seconds
+test_idle_places.py	55	test_twenty_messages_at_once	SPACING_S	0.05
+test_idle_places.py	87	test_twenty_messages_one_after_the_other	time.monotonic() - began	2.0
+test_idle_places.py	150	test_who_waited_longer_gets_the_idle_place	shares.wait	1.0
+test_idle_places.py	171	test_the_wait_is_visible_and_ends_with_the_time_of_the_client	time.monotonic() - began	2.5
+test_idle_places.py	195	test_a_client_that_leaves_the_queue_costs_nothing	httpx.post(timeout)	1.0
+test_idle_places.py	199	test_a_client_that_leaves_the_queue_costs_nothing	time.sleep	0.5
 test_job_wait_lease_contention.py	22	test_job_wait_does_not_spend_five_seconds_retrying_a_one_second_wait	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	37	test_job_wait_reports_expiry_during_service_lookup	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	59	test_job_wait_bounds_the_inner_admission_retry	compute_job.tool(timeout_s)	1.0
@@ -1222,33 +1229,33 @@ test_ledger_window.py	255	test_failed_unlock_does_not_turn_the_next_append_into_
 test_limit_wait.py	93	make	POLL_S	0.02
 test_limit_wait.py	94	make	SPACING_S	0.02
 test_limit_wait.py	97	make	Gateway(confirm_wait_seconds)	0.2
-test_limit_wait.py	138	until	time.sleep	0.01
-test_limit_wait.py	178	test_ten_running_workers_survive_a_limit	time.sleep	0.3
-test_limit_wait.py	183	test_ten_running_workers_survive_a_limit	time.sleep	0.3
-test_limit_wait.py	185	test_ten_running_workers_survive_a_limit	time.sleep	0.2
-test_limit_wait.py	231	test_refusal_that_is_recorded_late.late	time.sleep	0.4
-test_limit_wait.py	231	test_refusal_that_is_recorded_late.late	time.sleep	0.0
-test_limit_wait.py	239	test_refusal_that_is_recorded_late	time.sleep	0.8
-test_limit_wait.py	264	test_stream_shows_signs_of_life_that_the_client_counts	sse_keepalive_seconds	0.1
-test_limit_wait.py	283	test_other_protocols_wait_too	sse_keepalive_seconds	0.05
-test_limit_wait.py	294	test_other_protocols_wait_too	time.sleep	0.4
-test_limit_wait.py	353	test_refused_at_once	make(limit_wait_seconds)	0.0
-test_limit_wait.py	437	test_tool_result_waits_longer_than_the_tool_deadline	tool_deadline_s	0.5
-test_limit_wait.py	446	test_tool_result_waits_longer_than_the_tool_deadline	time.sleep	1.5
-test_limit_wait.py	530	test_waiting_requests_go_on_in_order_and_apart	SPACING_S	0.2
-test_limit_wait.py	558	test_nobody_waits_no_test_turn	time.sleep	0.3
-test_limit_wait.py	584	test_a_client_that_goes_frees_everything	until	2.0
-test_limit_wait.py	585	test_a_client_that_goes_frees_everything	until	2.0
-test_limit_wait.py	589	test_a_client_that_goes_frees_everything	time.sleep	0.2
-test_limit_wait.py	691	test_pool_waits_only_when_all_accounts_are_limited	time.sleep	0.3
-test_limit_wait.py	728	test_signed_out_pool_member_does_not_end_the_wait_of_the_others	time.sleep	1.0
-test_limit_wait.py	818	test_setting_reaches_the_managed_gateway	gateway.gateway_settings(limit_wait_s)	0.0
-test_limit_wait.py	906	test_policy_refusal_keeps_the_pool_member_and_never_waits	time.sleep	0.01
-test_limit_wait.py	907	test_policy_refusal_keeps_the_pool_member_and_never_waits	time.sleep	0.1
-test_limit_wait.py	936	test_refused_limit_probe_is_counted_once	dot_limits.snapshot(h.home, now=time.time())['policy_refusals']['count']	1.0
-test_limit_wait.py	1007	test_partial_quota_closes_without_protocol_terminal	time.sleep	0.02
-test_limit_wait.py	1081	test_pool_can_move_after_a_heartbeat_before_content	sse_keepalive_seconds	0.05
-test_limit_wait.py	1129	test_released_request_expires_while_the_producer_slot_is_busy	state.concurrency_sem.acquire(timeout)	1.0
+test_limit_wait.py	145	until	time.sleep	0.01
+test_limit_wait.py	185	test_ten_running_workers_survive_a_limit	time.sleep	0.3
+test_limit_wait.py	190	test_ten_running_workers_survive_a_limit	time.sleep	0.3
+test_limit_wait.py	192	test_ten_running_workers_survive_a_limit	time.sleep	0.2
+test_limit_wait.py	238	test_refusal_that_is_recorded_late.late	time.sleep	0.4
+test_limit_wait.py	238	test_refusal_that_is_recorded_late.late	time.sleep	0.0
+test_limit_wait.py	246	test_refusal_that_is_recorded_late	time.sleep	0.8
+test_limit_wait.py	271	test_stream_shows_signs_of_life_that_the_client_counts	sse_keepalive_seconds	0.1
+test_limit_wait.py	290	test_other_protocols_wait_too	sse_keepalive_seconds	0.05
+test_limit_wait.py	301	test_other_protocols_wait_too	time.sleep	0.4
+test_limit_wait.py	360	test_refused_at_once	make(limit_wait_seconds)	0.0
+test_limit_wait.py	444	test_tool_result_waits_longer_than_the_tool_deadline	tool_deadline_s	0.5
+test_limit_wait.py	453	test_tool_result_waits_longer_than_the_tool_deadline	time.sleep	1.5
+test_limit_wait.py	537	test_waiting_requests_go_on_in_order_and_apart	SPACING_S	0.2
+test_limit_wait.py	565	test_nobody_waits_no_test_turn	time.sleep	0.3
+test_limit_wait.py	591	test_a_client_that_goes_frees_everything	until	2.0
+test_limit_wait.py	592	test_a_client_that_goes_frees_everything	until	2.0
+test_limit_wait.py	596	test_a_client_that_goes_frees_everything	time.sleep	0.2
+test_limit_wait.py	698	test_pool_waits_only_when_all_accounts_are_limited	time.sleep	0.3
+test_limit_wait.py	735	test_signed_out_pool_member_does_not_end_the_wait_of_the_others	time.sleep	1.0
+test_limit_wait.py	825	test_setting_reaches_the_managed_gateway	gateway.gateway_settings(limit_wait_s)	0.0
+test_limit_wait.py	913	test_policy_refusal_keeps_the_pool_member_and_never_waits	time.sleep	0.01
+test_limit_wait.py	914	test_policy_refusal_keeps_the_pool_member_and_never_waits	time.sleep	0.1
+test_limit_wait.py	943	test_refused_limit_probe_is_counted_once	dot_limits.snapshot(h.home, now=time.time())['policy_refusals']['count']	1.0
+test_limit_wait.py	1014	test_partial_quota_closes_without_protocol_terminal	time.sleep	0.02
+test_limit_wait.py	1088	test_pool_can_move_after_a_heartbeat_before_content	sse_keepalive_seconds	0.05
+test_limit_wait.py	1136	test_released_request_expires_while_the_producer_slot_is_busy	state.concurrency_sem.acquire(timeout)	1.0
 test_live_findings.py	54	h	Harness(confirm_wait_seconds)	0.0
 test_live_findings.py	74	test_repeat_without_stream_waits_for_the_same_answer	OWNER_WAIT_S	0.2
 test_live_findings.py	92	test_repeat_without_stream_waits_for_the_same_answer	time.sleep	1.0
@@ -1537,16 +1544,16 @@ test_podssh_pool.py	615	test_no_late_start	time.sleep	1.5
 test_podssh_pool.py	624	test_silent_line_takes_no_command	time.sleep	1.0
 test_podssh_pool.py	716	test_real_host_key_change	time.sleep	0.3
 test_podssh_pool.py	724	test_real_host_key_change	time.sleep	1.0
-test_pool_accounts.py	41	test_a_closed_account_gets_no_test_turn_before_its_time	time.sleep	0.05
-test_pool_accounts.py	73	test_a_request_waits_for_a_place	dot_bridge.http_server.SHARE_WAIT_S	0.1
-test_pool_accounts.py	94	test_a_request_waits_for_a_place	time.sleep	0.5
-test_pool_accounts.py	156	test_a_tool_result_for_a_limited_account_goes_on_elsewhere	time.time() + offset	2.0
-test_pool_accounts.py	175	test_a_tool_result_that_lost_its_place_goes_on_elsewhere	dot_bridge.http_server.SHARE_WAIT_S	0.1
-test_pool_accounts.py	193	test_a_tool_result_that_lost_its_place_goes_on_elsewhere	time.time() + offset	2.0
-test_pool_accounts.py	214	test_the_old_turn_ends_when_its_tool_result_moves	TOOL_SETTLE_S	0.0
-test_pool_accounts.py	261	test_who_waits_longest_gets_the_next_place	dot_bridge.http_server.SHARE_WAIT_S	0.4
-test_pool_accounts.py	390	test_request_waits_for_timed_reopening_beside_indefinite_closure	dot_bridge.http_server.SHARE_WAIT_S	0.01
-test_pool_accounts.py	445	test_voluntary_move_needs_no_catalog_fetch	dot_bridge.http_server.SHARE_WAIT_S	0.05
+test_pool_accounts.py	55	test_a_closed_account_gets_no_test_turn_before_its_time	time.sleep	0.05
+test_pool_accounts.py	88	test_a_request_waits_for_a_place	dot_bridge.http_server.SHARE_WAIT_S	0.1
+test_pool_accounts.py	109	test_a_request_waits_for_a_place	time.sleep	0.5
+test_pool_accounts.py	171	test_a_tool_result_for_a_limited_account_goes_on_elsewhere	time.time() + offset	2.0
+test_pool_accounts.py	190	test_a_tool_result_that_lost_its_place_goes_on_elsewhere	dot_bridge.http_server.SHARE_WAIT_S	0.1
+test_pool_accounts.py	208	test_a_tool_result_that_lost_its_place_goes_on_elsewhere	time.time() + offset	2.0
+test_pool_accounts.py	228	test_the_old_turn_ends_when_its_tool_result_moves	TOOL_SETTLE_S	0.0
+test_pool_accounts.py	283	test_who_waits_longest_gets_the_next_place	dot_bridge.http_server.SHARE_WAIT_S	0.4
+test_pool_accounts.py	413	test_request_waits_for_timed_reopening_beside_indefinite_closure	dot_bridge.http_server.SHARE_WAIT_S	0.01
+test_pool_accounts.py	468	test_voluntary_move_needs_no_catalog_fetch	dot_bridge.http_server.SHARE_WAIT_S	0.05
 test_pool_fallback.py	218	test_a_lost_dot_submission_never_reaches_codex	MAX_OUTAGE_S	2.0
 test_pool_fallback.py	219	test_a_lost_dot_submission_never_reaches_codex	MAX_UNCERTAIN_S	0.5
 test_pool_fallback.py	243	test_a_lost_dot_submission_never_reaches_codex	time.sleep	0.3

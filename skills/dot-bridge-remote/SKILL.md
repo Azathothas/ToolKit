@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=f70ac05b77a7987f24d66a8af9c9baae15382ea901fb785e4741b713fff55569 -->
+<!-- bridge-sha256: PinnedSha256=d3cd5f53ae0a6e9a0e45dc424501c33be9193259f9dfddc500f36cf5189200bc -->
 
 # dot-bridge-remote
 
@@ -485,8 +485,8 @@ dot_bridge serve --token-file FILE
 
 Select `--allow-codex-credits` and repeat `--codex-model MODEL` for models that should use Codex credits. The remaining models draw on Dot credits. To keep a specific member on Dot credits, pass `--dot-model-member MODEL=PROFILE`.
 
-Set a shared cap with `dot_bridge gateway share set --codex --max 3` (0 to 9223372036854775807). A zero or expired cap blocks new Codex admissions, as does `dot_bridge gateway share remove --codex`. Running turns keep their places through tool calls. A place also stays one minute after completion.
+Set a shared cap with `dot_bridge gateway share set --codex --max 3` (0 to 9223372036854775807). A zero or expired cap blocks new Codex admissions, as does `dot_bridge gateway share remove --codex`. Running turns keep their places through tool calls. An idle place stays reserved for 60 seconds, but another conversation takes it at once.
 
-At a full cap, machine worker streams can queue. They wait in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). 
+If every place is at work, requests wait in arrival order up to `--limit-wait`. `X-Dot-Bridge-Limit-Wait: N` sets a shorter wait in seconds, and 0 declines it. After it the answer is HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). 
 
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. Local refusals before dispatch report `x-dot-bridge-billing: none`.

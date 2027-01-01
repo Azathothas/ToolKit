@@ -280,7 +280,10 @@ class Fallback:
             # The request can wait for that place. If it does not, it gets the refusal of Dot.
             refusal.full_place, exc.instead = exc, refusal
             refusal.second_payer_note = f" Every place on Codex credits is at work (limit {exc.fields['max']})."
-        log.warning("The pool did not go on with Codex credits: %s", exc.code)
+        from .http_server import _rpc_fields
+
+        # The client reads only the refusal of Dot, so the reason of Codex stands here.
+        log.warning("The pool did not go on with Codex credits: %s %s", exc.code, _rpc_fields(exc) or "")
         self.leave()
         return refusal
 
@@ -295,9 +298,12 @@ class Fallback:
             refusal.second_payer_note = f" The {self.limit} {messages} used."
         return refusal
 
-    def bind(self, store, key, hold):
+    def bind(self, store, key, hold, slow=0):
         """The message that this request sends: the same input is the same message, whatever else a repeat changes."""
-        self.store, self.key, self.hold = store, key, hold
+        self.store, self.key = store, key
+        # A lost turn of Dot can still run as long as a turn may, and Codex must not do its work again. A lost turn of
+        # Codex binds the words only for the usual time: Dot may take them, and holding them longer spends credits.
+        self.hold = {"dot": hold + slow, "codex": hold}
 
     def payer(self):
         """Who may have run this message: `dot`, `codex` or None. Each submission that may have done something counts."""
@@ -315,7 +321,7 @@ class Fallback:
             self._submissions(db)
             db.execute(
                 "INSERT OR REPLACE INTO pool_submissions VALUES (?,?,?,?)",
-                (self.key, attempt, time.time() + self.hold, payer),
+                (self.key, attempt, time.time() + self.hold[payer], payer),
             )
 
     def forget(self, attempt):

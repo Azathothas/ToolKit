@@ -303,6 +303,8 @@ class Shares:
     @staticmethod
     def _places(db):
         """Older gateways of this home do not know these two. They only keep an idle place longer."""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='resting'").fetchone():
+            return
         # A turn that runs at a place, and the gateway that serves it. `running` has the ones on Codex credits.
         db.execute(
             "CREATE TABLE IF NOT EXISTS places (run TEXT, kind TEXT, name TEXT, conversation TEXT, holder TEXT, "
@@ -471,7 +473,6 @@ class Shares:
             db.execute("DELETE FROM account_runs WHERE run=?", (run,))
             db.execute("INSERT OR REPLACE INTO account_last VALUES(?,?)", (*account, now))
             return
-        cls._places(db)
         for *subject, conversation in db.execute(
             "SELECT kind,name,conversation FROM places WHERE run=?", (run,)
         ).fetchall():
@@ -504,6 +505,7 @@ class Shares:
         self._over[run] = rest, idle
         try:
             with self.transaction() as db:
+                self._places(db)
                 if self._mapped and (rest is None or self._mapped.page[0]):
                     self._drain(db, self._lease[0])
                 self._end(db, run, rest, time.time(), idle)

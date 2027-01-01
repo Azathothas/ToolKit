@@ -367,7 +367,7 @@ def _restart_once(dispatch):
     @contextmanager
     def route(self, req, **options):
         how = None
-        fallback = options.get("fallback")
+        fallback, refusal = options.get("fallback"), None
         with ExitStack() as held:
             try:
                 try:
@@ -385,20 +385,23 @@ def _restart_once(dispatch):
                 if not fallback:
                     raise
                 back = isinstance(exc, StartsUsed) and not fallback.refusal and not fallback.home
-                refusal = fallback.answer(exc)
+                shown = fallback.answer(exc)
                 if not (back and _portable(req) and options.get("environment", "none") == "none"):
-                    fallback.explain(refusal or exc)
-                    if refusal:
-                        # Not its cause: what one payer said would stand in the answer of the other one.
-                        refusal.__context__ = refusal.__cause__ = None
-                        raise refusal from None
-                    raise
-                # Dot can take it. The history is complete, so the conversation goes on there at once.
-                fallback.home = True
-                try:
-                    turn = held.enter_context(dispatch(self, req, **options))
-                except StartsUsed:
-                    raise refusal from exc
+                    fallback.explain(shown or exc)
+                    if not shown:
+                        raise
+                    refusal = shown
+                else:
+                    # Dot can take it. The history is complete, so the conversation goes on there at once.
+                    fallback.home = True
+                    try:
+                        turn = held.enter_context(dispatch(self, req, **options))
+                    except StartsUsed:
+                        raise shown from exc
+            if refusal:
+                # Out here Python notes no context. What one payer said must not stand in the answer of the other one.
+                refusal.__context__ = refusal.__cause__ = None
+                raise refusal
             yield turn
 
     return route
@@ -891,7 +894,9 @@ class DotPool:
             route = conv.route
             had_intent = bool(route.intent)
             if fallback:
-                fallback.bind(conv.store, message, MARK_S if explicit else replay.TTL + fallback.turn_s)
+                fallback.bind(
+                    conv.store, message, MARK_S if explicit else replay.TTL, slow=0 if explicit else fallback.turn_s
+                )
                 if (
                     had_intent
                     and not route.intent.codex

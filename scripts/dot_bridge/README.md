@@ -4790,9 +4790,9 @@ dot_bridge serve --token-file FILE
 
 Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `--codex-model MODEL`. Those models use Codex credits by default. Use `--dot-model-member MODEL=PROFILE` to assign Dot credits on a member.
 
-Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new Codex admissions. Running turns keep their places through tool calls. A place also stays one minute after completion.
+Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new Codex admissions. Running turns keep their places through tool calls. An idle place stays reserved for 60 seconds, but another conversation takes it at once.
 
-At a full cap, machine worker streams can queue. They wait in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). 
+If every place is at work, requests wait in arrival order up to `--limit-wait`. `X-Dot-Bridge-Limit-Wait: N` sets a shorter wait in seconds, and 0 declines it. After it the answer is HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). 
 
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. Local refusals before dispatch report `x-dot-bridge-billing: none`.
 
@@ -7116,6 +7116,7 @@ Dot often accepts a message and then ends it with the usage limit. If that turn 
 goes on with Codex. A message that Dot did some work for, or may have, never runs on Codex credits as well. This holds
 until its finished answer went to the client, and else for a week in a conversation, or for an equal message
 without a conversation as long as a turn can run and one hour more. After its answer the same words are a new message.
+An equal message whose turn on Codex got lost stays there for one hour only, for Dot may be open again.
 A message whose answer from Codex got lost stays with Codex in the same way. Only when the conversation returns to Dot,
 as described below, Dot can run it again.
 A message that waits for the end of the Dot limit goes on with Codex as soon as a place opens, unless Dot returns
@@ -7129,7 +7130,8 @@ There is no limit on these messages unless you set one. `--codex-daily-limit N` 
 of the home. 0 switches the step off, and `none` takes the number away again. Each message that Codex answers counts
 as one, also each separate request of a program, like a title. One message can cost any amount. The result of a tool
 call does not count, nor does a message that Codex refuses.
-After the last one the pool gives the usual Dot refusal with the time of its reset.
+After the last one the pool gives the usual Dot refusal with the time of its reset, and says that the messages for
+today are used. If every place on Codex credits is at work, the message waits for one.
 A conversation on Codex credits then returns to Dot at once if it can.
 With a limit, a gateway that cannot read or write the count sends nothing on Codex credits.
 `--allow-codex-credits` also lets programs start Codex workers over `/mcp`. They are not part of this number.
@@ -7137,6 +7139,8 @@ With a limit, a gateway that cannot read or write the count sends nothing on Cod
 In the managed gateway the consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
 in with another account, serves Dot only. `gateway status` names it. Another pool needs the consent again.
 To allow all present members, repeat `gateway configure` with `--allow-codex-credits`.
+After a crash the gateway spends Codex credits only as far as its record and the saved settings both allow it. If its
+record is damaged, it goes on with Dot credits only, also in the mode `subagent`. Start it again to change that.
 In a standalone `serve` the option holds for every member, also for one that joins later.
 Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
 The pool then uses Dot only.
@@ -7151,10 +7155,12 @@ All members share that cap for Codex conversations. Dot conversations use the me
 Changes take effect without restarting.
 
 Zero, removal or expiry closes new Codex admissions. Existing conversations can continue while holding a place.
-A turn keeps its place while running or waiting for tools and for one minute after completion.
-After failure or detection of gateway loss, the return period is fifteen minutes.
+A turn keeps its place while running or waiting for tools. Then the place stays reserved for its conversation for one
+minute, or for fifteen after a failure. But if another conversation needs a place, it takes the longest idle one at
+once. The conversation that lost it goes on with the same worker when it gets a place again.
+After detection of gateway loss nobody knows if the turn ended, so its place stays taken for fifteen minutes.
 
-At a full cap, machine worker streams wait in arrival order up to `--limit-wait`. A waiting stream can move to a
+If every place is at work, requests wait in arrival order up to `--limit-wait`. A waiting stream can move to a
 member with room. If all credit windows are full, it can wait for one to open.
 
 The pool reports its earliest eligible retry. A refusing member can have a later reset.
@@ -7168,8 +7174,9 @@ Changing the principals, removing members or changing a routing rule requires re
 A listener started with `--pool-profiles` uses the list supplied at startup.
 Machine status shows the credits and updates the recheck time while the stream waits.
 
-Other requests receive HTTP 429
-`gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).
+`gateway status` shows under `limit_wait` how many wait, since when and for what (`codex_full`). A request without a
+stream waits as well. Send `X-Dot-Bridge-Limit-Wait: N` to wait at most N seconds, from 2, or 0 to decline.
+When the wait is over, the answer is HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions.
 
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
@@ -7483,6 +7490,7 @@ End one with `dot_bridge gateway share remove --client NAME` or `--account PROFI
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
 A client or Dot account visit counts for three minutes. The time starts at its last admission.
+If nothing of the conversation runs, another one takes its place at once, the longest idle place first.
 The same conversation can renew its visit within fifteen minutes. That holds even after the maximum falls to zero.
 A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
@@ -7505,15 +7513,15 @@ Earlier versions can close new Dot conversations through their ordinary zero lim
 A temporary pause preserves any older cap that must outlast it. Use updated gateways for full pause enforcement.
 The pause leaves direct MCP connections and apps with separate sign-ins unchanged.
 
-A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
-Other requests receive the same 429.
+A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share or Dot account, requests wait.
 
 Check `max`, `until` and `retry_at`. Follow `Retry-After` when present. An indefinite closure has no Retry-After.
 Ask the gateway operator to reopen admissions.
 
-For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
-Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
-Some requests get an immediate share refusal. These are nonstreaming requests and indefinite closures without alternatives.
+Set the longest wait with `--limit-wait` from 0 to 86400 seconds (default 4500).
+Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait. A number of seconds from 2 makes it shorter.
+A request without a stream waits too, without a sign of life. It leaves the queue when its client hangs up.
+An indefinite closure without alternatives refuses at once.
 
 The oldest waiting conversation gets that account's next place. This holds across gateways in the same profile.
 Later requests cannot jump the queue. Disconnecting normally removes the request.
