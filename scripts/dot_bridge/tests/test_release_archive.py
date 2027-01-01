@@ -85,13 +85,9 @@ def test_same_tree_from_another_commit_stops_before_build(tmp_path, monkeypatch)
         archive.writestr("repo/scripts/dot_bridge/pyproject.toml", b"approved project")
     monkeypatch.setattr(release_archive, "open_release", lambda *a, **kw: BytesIO(buf.getvalue()))
     monkeypatch.setattr(release_archive.subprocess, "run", lambda *a, **kw: pytest.fail("built another commit"))
+    tree = "tree-c8f57ae84f04fe445ac9513140095313bcc53e0e"  # PinnedCommit
     with pytest.raises(ValueError, match="ZIP commit mismatch"):
-        release_archive.prepared_wheel(
-            "uv",
-            source,
-            "tree-c8f57ae84f04fe445ac9513140095313bcc53e0e",
-            tmp_path / "cache",  # PinnedCommit
-        )
+        release_archive.prepared_wheel("uv", source, tree, tmp_path / "cache")
 
 
 @pytest.mark.parametrize(
