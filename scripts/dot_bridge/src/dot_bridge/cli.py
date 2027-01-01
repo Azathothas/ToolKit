@@ -3230,7 +3230,8 @@ def _doctor_report(args, pctx, cli_info, binary):
     )
 
     advisories.extend(approval_advisories(args.claude_config_dir, args.all_claude_profiles))
-    advisories.extend(profile_permissions(pctx.codex_home))
+    checks["profile_permissions"] = profile_permissions(pctx.codex_home)
+    advisories.extend(checks["profile_permissions"])
     if advice := ssh_path_advisory(pctx.codex_home):
         advisories.append(advice)
 
@@ -3821,8 +3822,12 @@ def main(argv: list[str] | None = None) -> int:
             res["checkout_moves"] = moves
             if args.codex_home:
                 from .documentation import refresh
+                from .fileio import make_profile_home
 
-                res["documents"] = refresh(Path(args.codex_home).expanduser(), preview=args.dry_run)
+                home = Path(args.codex_home).expanduser()
+                if not args.dry_run:
+                    make_profile_home(home)
+                res["documents"] = refresh(home, preview=args.dry_run)
             _emit(res, as_json=args.as_json)
             return 0
 
@@ -4332,6 +4337,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(pause)
                 for warning in report.get("lease_timer", {}).get("setting_warnings", []):
                     print(warning)
+                from .gateway_lines import advice
+
+                rows = [*advice(report.get("serve_gateways", [])), *report.get("profile_permissions", [])]
+                for row in rows[:10]:
+                    print(row)
+                if len(rows) > 10:
+                    print(f"{len(rows) - 10} more lines of this kind are in the full report.")
                 print("Repeat this command with --json for the full report.")
                 return 1
             _emit_quota_report(report, args.as_json)

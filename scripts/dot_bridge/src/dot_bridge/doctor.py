@@ -191,6 +191,13 @@ def profile_permissions(home):
 
     root = home / ".dot_bridge"
     issues = []
+    try:
+        open_to = stat.S_IMODE(home.stat().st_mode) if os.name == "posix" else 0
+    except OSError:
+        open_to = 0
+    if open_to & 0o077:
+        fix = shlex.join(["chmod", "700", "--", str(home)])
+        issues.append(f"{home} has mode {open_to:04o}, and Codex keeps databases there that others may read. Run {fix}")
 
     def inspect(path, wanted):
         try:

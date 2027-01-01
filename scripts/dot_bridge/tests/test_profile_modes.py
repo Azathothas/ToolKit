@@ -57,6 +57,57 @@ with lock(Path(sys.argv[1])):
         assert mode(path) == 0o600
 
 
+@pytest.mark.parametrize("mask", [0o022, 0o002])
+@pytest.mark.parametrize("command", ["post-install", "setup-profile", "install", "gateway configure --port 18999"])
+def test_a_new_profile_home_is_private_from_its_creation(tmp_path, monkeypatch, capsys, command, mask):
+    """Codex writes its databases there with the mode of the umask."""
+    from pathlib import Path
+
+    from dot_bridge import cli, post_install
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    client = tmp_path / "codex"
+    client.write_text(f"#!/bin/sh\necho codex-cli {post_install.CODEX}\n")
+    client.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    home = tmp_path / "between/new"
+    first = []
+    create = Path.mkdir
+
+    def observe(path, *args, **options):
+        create(path, *args, **options)
+        if path == home:
+            first.append(mode(path))
+
+    monkeypatch.setattr(Path, "mkdir", observe)
+    words = command.split()
+    if command == "install":
+        words += ["--dest", str(tmp_path / "bin")]
+    previous = os.umask(mask)
+    try:
+        cli.main(["--codex-home", str(home), *words])
+    finally:
+        os.umask(previous)
+    assert first == [0o700] and mode(home) == 0o700, capsys.readouterr()
+    assert mode(home.parent) == 0o777 & ~mask
+
+
+def test_signed_out_doctor_names_open_folders_with_their_command(tmp_path, capsys):
+    from dot_bridge.cli import main
+
+    home = tmp_path / "profile"
+    state = home / ".dot_bridge"
+    state.mkdir(parents=True)
+    for folder in (home, state):
+        folder.chmod(0o755)
+    assert main(["--codex-home", str(home), "doctor", "--local-only"]) == 1
+    shown = capsys.readouterr().out
+    for folder in (home, state):
+        command = shlex.join(["chmod", "700", "--", str(folder)])
+        assert any(line.endswith(command) for line in shown.splitlines()), shown
+        assert mode(folder) == 0o755
+
+
 def test_old_directory_stays_as_found_and_doctor_quotes_repair(tmp_path):
     root = tmp_path / ".dot_bridge"
     legacy = root / "old 'profile"

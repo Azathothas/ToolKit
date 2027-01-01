@@ -474,8 +474,19 @@ def _chmod_private(path: Path) -> None:
         _warn_not_private(path)
 
 
+def make_profile_home(home: Path) -> None:
+    """Create a missing profile home for its owner only. Codex writes databases there with the mode of the umask.
+
+    On Windows a new folder takes the permissions of the user's folder above it.
+    """
+    if not home.is_dir():
+        home.mkdir(mode=0o700 if os.name == "posix" else 0o777, parents=True, exist_ok=True)
+
+
 def _ensure_private_dir(path: Path) -> None:
     """Create `path` and remember its owner-only permissions; files created in it inherit that on Windows."""
+    if ".dot_bridge" in path.parts:
+        make_profile_home(Path(*path.parts[: path.parts.index(".dot_bridge")]))
     make_directory(path, parents=True, exist_ok=True)
     if creation_mode(path, None, directory=True) is not None:
         return

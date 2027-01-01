@@ -461,7 +461,9 @@ def post_install(
             if codex_plan["action"] != "install_private"
             else f"Installed Codex CLI {CODEX} at {codex}."
         )
-    make_directory(home, parents=True, exist_ok=True)
+    from .fileio import make_profile_home
+
+    make_profile_home(home)
     from .documentation import refresh
 
     with config_lock(home):
