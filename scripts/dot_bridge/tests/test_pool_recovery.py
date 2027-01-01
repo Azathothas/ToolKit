@@ -189,10 +189,10 @@ class Service:
     def running(self, thread=None):
         return [t for t in self.turns.values() if t["row"]["status"] == RUNNING and thread in (None, t["thread"])]
 
-    def fail(self, share):
+    def fail(self, share, only=lambda turn: True):
         """One of `share` running turns ends without an answer."""
         with self.lock:
-            for turn in self.running()[::share]:
+            for turn in [turn for turn in self.running() if only(turn)][::share]:
                 turn["row"]["status"] = FAILED
                 turn["open"] = None
                 self.asb.feed(turn["thread"]).put(done(turn["thread"], turn["row"]["id"], FAILED))
@@ -1818,6 +1818,24 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
     def rebuilt():
         return sum(row.get("replay_outcome") == "isolated_rebuild" for row in h.log(0))
 
+    hit, holding, answer = set(), threading.Event(), h.service.reply
+
+    def number(turn):
+        return int(turn["task"].split("-")[1])
+
+    def target(turn):
+        """A client that starts a new turn instead of waiting, and that this cut has not hit yet."""
+        return number(turn) % 2 == 1 and number(turn) not in hit
+
+    def lose_once(name, value):
+        with h.service.lock:
+            if name == "ADD_USER_MESSAGE" and holding.is_set() and target(turn := h.service.turns[value["turn"]["id"]]):
+                hit.add(number(turn))
+                raise AsbRpcError("no reply", method=RPC_METHODS[name], status_code=504)
+        return answer(name, value)
+
+    h.service.reply = lose_once
+
     def cuts():
         for unlisted in (False, True, True):
             time.sleep(1.5)
@@ -1830,13 +1848,16 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
             time.sleep(0.7)
             h.service.down = False
             time.sleep(1.5)
-            # On a slow machine fewer requests come in a fixed time. The fault stays until it has hit two clients.
-            hit = rebuilt() + 2
-            while unlisted and rebuilt() < hit and not all(reply.done() for reply in replies):
-                h.service.lose["ADD_USER_MESSAGE"] = 3
-                h.service.fail(3)
+            # On a slow machine fewer requests come in a fixed time. So the fault stays until two clients have started
+            # again because of it. It hits each client once: after three lost repeats the gateway gives up, and rightly.
+            hit.clear()
+            wanted = rebuilt() + 2
+            while unlisted and rebuilt() < wanted and not all(reply.done() for reply in replies):
+                holding.set()
+                if len(hit) < 3:
+                    h.service.fail(1, target)
                 time.sleep(1)
-            h.service.lose.clear()
+            holding.clear()
             h.service.unlisted = False
 
     breaker = threading.Thread(target=cuts)
