@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import sys
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -1375,8 +1376,9 @@ def test_update_preserves_install_folder_advice_when_windows_target_is_too_long(
     assert "install.ps1" in report["install_folder"]
 
 
-@pytest.mark.parametrize("as_json", [False, True])
-def test_deferred_update_finishes_with_what_to_close(update, monkeypatch, capsys, as_json):
+@pytest.mark.parametrize(("as_json", "tty"), [(False, True), (False, False), (True, True)])
+def test_deferred_update_finishes_with_what_to_close(update, monkeypatch, capsys, as_json, tty):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
     from dot_bridge.cli import main
 
     args, _, home, _ = update
@@ -1392,7 +1394,7 @@ def test_deferred_update_finishes_with_what_to_close(update, monkeypatch, capsys
     code = main(["--codex-home", str(home), "update", "--to", args.to, *(["--json"] if as_json else [])])
     out = capsys.readouterr().out
     assert code == 13
-    if as_json:
+    if as_json or not tty:
         report = json.loads(out)
         assert report["finished"] is False and report["profile_errors"] == 0
         last = report["publication"]["message"]
@@ -1402,19 +1404,26 @@ def test_deferred_update_finishes_with_what_to_close(update, monkeypatch, capsys
         assert word in last.lower()
 
 
-def test_update_already_selected(update, monkeypatch, capsys):
+@pytest.mark.parametrize("tty", [True, False])
+def test_update_already_selected(update, monkeypatch, capsys, tty):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
     from dot_bridge.cli import main
 
     args, _, home, _ = update
     monkeypatch.setattr(updater, "base_version", lambda *_: ("2.0.0", None))
     cmd = ["--codex-home", str(home), "update", "--to", args.to]
     assert main(cmd) == 0
-    assert capsys.readouterr().out.lower().startswith("already at 2.0.0")
+    out = capsys.readouterr().out
+    if tty:
+        assert out.lower().startswith("already at 2.0.0")
+    else:
+        assert json.loads(out)["finished"] is True
     assert main([*cmd, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["finished"] is True
 
 
 def test_both_old_listeners_have_restart_commands(update, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     import socket
     from filelock import FileLock
     from dot_bridge import cli, gateway

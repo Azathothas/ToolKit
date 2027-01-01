@@ -3753,8 +3753,9 @@ def main(argv: list[str] | None = None) -> int:
             if not args.as_json and result.get("status") == "unsupported_installation":
                 print(result["error"], file=sys.stderr)
                 return 1
+            terminal = not args.as_json and sys.stdout.isatty()
             if (
-                not args.as_json
+                terminal
                 and result.get("finished")
                 and not result["install_required"]
                 and result["previous_version"] == result["tag"]
@@ -3762,12 +3763,12 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 print(f"Already at {result['path_version']}.")
             _emit(result, as_json=args.as_json)
-            if not args.as_json and result.get("older_gateways"):
+            if terminal and result.get("older_gateways"):
                 from .gateway_lines import advice
 
                 for line in advice(result["older_gateways"]):
                     print(line)
-            if not args.as_json and "publication" in result:
+            if terminal and "publication" in result:
                 print(result["publication"]["message"])
             if "path_version" in result and not result["finished"]:
                 return 13
