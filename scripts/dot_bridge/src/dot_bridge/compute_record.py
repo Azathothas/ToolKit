@@ -488,6 +488,16 @@ class WorkLock:
             _atomic_write_json(note_path(self.path), self.note)
 
 
+def env_names(home):
+    """The names in the folder of the leases, read once for a report of many, or None if nobody can list it."""
+    try:
+        return frozenset(os.listdir(home / ".dot_bridge" / "env"))
+    except FileNotFoundError:
+        return frozenset()
+    except OSError:
+        return None
+
+
 def note_path(path):
     return Path(path).with_suffix(".work")
 

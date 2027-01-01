@@ -92,12 +92,14 @@ def workers_on(home):
         return None
 
 
-def machine(home, profile, handle, row, now, workers=None, setting=None, living=None):
-    """One machine for the answer. Every key is always there, and null is a value that nobody knows."""
+def machine(home, profile, handle, row, now, workers=None, **shared):
+    """One machine for the answer. Every key is always there, and null is a value that nobody knows.
+
+    `shared`: what `projection` takes, read once for all machines of the profile."""
     from .compute_guest import old_kernel
 
     kernel_old, kernel_started_old = old_kernel(row)
-    lease = projection(home, handle, row, setting=setting, living=living)
+    lease = projection(home, handle, row, **shared)
     seen = lease["machine"] or {}
     name = lease["name"] or handle
     age = seen.get("observed_seconds_ago")
@@ -191,10 +193,25 @@ def profile_machines(place, profile, now, warnings=None):
     except Exception as exc:  # noqa: BLE001
         rows, unread = {}, {"leases": getattr(exc, "code", type(exc).__name__)}
     workers = workers_on(place) if rows else {}
-    from .compute_lifecycle import profile_lead
-    from .compute_maintenance import living
+    setting, once = None, {}
+    if rows:
+        from functools import cache
+        from .compute_autostart import state
+        from .compute_lifecycle import profile_lead
+        from .compute_maintenance import living, waiting_launcher
+        from .compute_record import env_names
+        from .install_mcp import launcher_command
 
-    setting, runs = profile_lead(place) if rows else None, living(place)  # Once for all its leases.
+        setting = profile_lead(place)  # Once for all its leases, as all of these.
+        once = dict(
+            launcher=launcher_command(),
+            timer_state=cache(state),
+            holder_profile=profile,
+            living=living(place),
+            setting=setting,
+            names=env_names(place),
+            waiting=cache(waiting_launcher),
+        )
     if warnings is not None and setting and setting[1]:
         warnings.append(f"{profile}: {setting[1]}")
     for handle, row in rows.items():
@@ -202,7 +219,7 @@ def profile_machines(place, profile, now, warnings=None):
             continue
         try:
             count = None if workers is None else workers.get(handle, 0)
-            one = machine(place, profile, handle, row, now, count, setting, runs)
+            one = machine(place, profile, handle, row, now, count, **once)
             table({"machines": [one], "errors": {}})  # A damaged value shows here and costs only this lease.
             machines.append(one)
         except Exception as exc:  # noqa: BLE001

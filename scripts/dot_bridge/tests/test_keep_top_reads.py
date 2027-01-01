@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: 0BSD
-"""`compute top` reads config.toml once for a profile, however many leases it has."""
+"""The lists read what is the same for all leases of a profile once, however many it has."""
 
 import json
+import os
 import time
+from collections import Counter
 
 import pytest
 
@@ -103,3 +105,93 @@ def test_the_lease_list_asks_for_the_timer_once(tmp_path, monkeypatch):
     leases = [one for one in found["resources"] if one["kind"] == "lease"]
     assert len(leases) == 5 and all(one["compute"]["ends_if_pc_off_at"] for one in leases)
     assert len(asked) == 1
+
+
+@pytest.fixture
+def twenty(tmp_path, monkeypatch):
+    """A profile with 20 leases, and a count of the files that a report looks at or reads."""
+    from types import SimpleNamespace
+    from dot_bridge import compute_record
+
+    path = tmp_path / ".dot_bridge/env/leases.json"
+    path.parent.mkdir(parents=True)
+    member = dict(schema=2, admission="admitted", grant=time.time() + 20_000, ttl_seconds=3600, keep={"set_at": 1})
+    member["class"] = "dot_draft"
+    row = dict(mode="draft", state="running", create_at=time.time(), compute=member)
+    names = [f"env-{n:032x}" for n in range(20)]
+    path.write_text(json.dumps({name: {**row, "environment_id": name} for name in names}))
+    (tmp_path / "config.toml").write_text('[dot_bridge.compute]\nkeep_lead = "4h"\n')
+    seen = Counter()
+
+    def counted(real):
+        def call(path, *args, **options):
+            name = os.path.basename(path) if isinstance(path, (str, os.PathLike)) else ""
+            seen[name if name == "config.toml" else os.path.splitext(name)[1]] += 1
+            return real(path, *args, **options)
+
+        return call
+
+    monkeypatch.setattr(os, "stat", counted(os.stat))
+    monkeypatch.setattr(compute_record, "read_shared", counted(compute_record.read_shared))
+    monkeypatch.setattr(compute_maintenance, "alive", lambda home: True)
+    monkeypatch.setattr(compute_top, "homes", lambda home: {home: "current"})
+    return SimpleNamespace(home=tmp_path, names=names, seen=seen, env=path.parent)
+
+
+def listed(home):
+    from dot_bridge import owned_compute
+
+    rows = owned_compute.inventory(home, None, None, offline=True)["resources"]
+    return {row["name"]: row["compute"] for row in rows if row["kind"] == "lease"}
+
+
+def shown(home):
+    return {row["handle"]: row for row in compute_top.look(home)["machines"]}
+
+
+@pytest.mark.parametrize("report", [listed, shown])
+def test_a_list_looks_for_no_file_of_each_lease(twenty, report):
+    assert list(report(twenty.home)) == twenty.names
+    assert twenty.seen["config.toml"] <= 1
+    assert twenty.seen[".renewal-warning"] == twenty.seen[".work"] == 0
+
+
+def test_the_list_still_shows_the_files_of_one_lease(twenty, monkeypatch):
+    from dot_bridge import compute_lifecycle
+
+    first, second, *rest = twenty.names
+    (twenty.env / f"{first}.renewal-warning").touch()
+    (twenty.env / f"{second}.work").touch()
+    monkeypatch.setattr(compute_lifecycle, "holder", lambda path: dict(action="checkpoint", pid=1, since=1.0))
+    found = listed(twenty.home)
+    assert "could not record a lease renewal" in found[first]["warning"]
+    assert found[second]["work"]["action"] == "checkpoint"
+    assert not any("work" in found[name] for name in (first, *rest))
+    assert not any("could not record" in (found[name].get("warning") or "") for name in (second, *rest))
+
+
+@pytest.mark.parametrize("report", [listed, shown])
+def test_a_list_asks_once_for_an_update_that_waits(twenty, monkeypatch, report):
+    asked = []
+    monkeypatch.setattr(compute_maintenance, "waiting_launcher", lambda: asked.append(1) or "Close it.")
+    assert len(report(twenty.home)) == 20 and len(asked) == 1
+
+
+def test_the_list_asks_for_ended_machines_only_if_there_are_any(twenty, monkeypatch):
+    from dot_bridge import compute_revive
+
+    asked = []
+
+    class Listing:
+        def __init__(self, *args, **options):
+            asked.append(1)
+
+        def running(self):
+            return []
+
+    monkeypatch.setattr(compute_revive, "Listing", Listing)
+    listed(twenty.home)
+    assert not asked
+    (twenty.env / "released").mkdir()
+    listed(twenty.home)
+    assert asked == [1]

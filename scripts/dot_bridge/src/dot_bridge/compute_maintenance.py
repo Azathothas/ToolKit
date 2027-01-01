@@ -86,8 +86,8 @@ FIND_TIMER = {
 }
 
 
-def publication_notice(row, check=None):
-    """A held Windows launcher delays publication independently of lease maintenance."""
+def waiting_launcher():
+    """What to close so that the update can replace the launcher, or None if no update waits. The same for all leases."""
     if os.name != "nt" or _in_timer:
         return None
     import json
@@ -95,7 +95,6 @@ def publication_notice(row, check=None):
     from .fileio import read_shared
     from .release_layout import install_root
     from .upgrade_install import NAMES, owner_counts, replacement_stage
-    from .compute_admission import timer_check, was_admitted
 
     try:
         stage = replacement_stage(install_root())
@@ -114,11 +113,19 @@ def publication_notice(row, check=None):
     except (OSError, ValueError, LookupError, TypeError, psutil.Error):
         return None
     programs = ", ".join(f"{name} ({count})" for name, count in counts.items())
-    action = (
+    return (
         f"Close {programs} to finish the update."
         if programs
         else "Close programs using the launcher to finish the update."
     )
+
+
+def publication_notice(row, check=None, *, waiting=waiting_launcher):
+    """A held Windows launcher delays publication independently of lease maintenance."""
+    if not (action := waiting()):
+        return None
+    from .compute_admission import timer_check, was_admitted
+
     if (check or timer_check(row["compute"], row))["ok"]:
         effect = (
             "Lease renewal continues while the update waits."

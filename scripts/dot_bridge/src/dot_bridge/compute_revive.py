@@ -10,6 +10,7 @@ after 5 seconds and at two later visits. If it runs, the timer ends it again. Th
 machine, and env/ended has one small file for each look that is open."""
 
 import json
+import os
 import time
 from contextlib import contextmanager, suppress
 
@@ -355,7 +356,8 @@ class Listing:
     def recent(self, account):
         """Ended within the longest grant. After that only another renewal could keep a machine alive."""
         try:
-            files = [(path.stat().st_mtime, path.name) for path in folder(self.home).with_name("released").iterdir()]
+            with os.scandir(folder(self.home).with_name("released")) as found:
+                files = [(item.stat().st_mtime, item.name) for item in found]
         except OSError:
             return []
         limit = time.time() - GRANT_S

@@ -45,7 +45,7 @@ from .compute_errors import (
     told,
 )
 from .compute_fleet_mark import spare
-from .compute_record import clock_text, describe, holder, quiet_deadline, soon_text, step
+from .compute_record import clock_text, describe, holder, note_path, quiet_deadline, soon_text, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvExpiredError, redact_text
 from .runtime_env import CLOCK_SKEW_TTL_SECONDS, recent_service_time, server_clock_offset
@@ -1774,9 +1774,24 @@ def reap_running(manager, worker, *, dry_run):
         return True
 
 
-def projection(home, worker, row, *, launcher=None, timer_state=None, holder_profile=None, living=None, setting=None):
+def projection(
+    home,
+    worker,
+    row,
+    *,
+    launcher=None,
+    timer_state=None,
+    holder_profile=None,
+    living=None,
+    setting=None,
+    names=None,
+    waiting=None,
+):
+    """One lease for a report. What is the same for all leases of the home can be given: a list reads it once.
+
+    `names`: `env_names`. A file that is not among them is not looked for."""
     from .compute_admission import unfinished
-    from .compute_maintenance import held, publication_notice
+    from .compute_maintenance import held, publication_notice, waiting_launcher
     from .compute_platform import shown_routes
     from .compute_platform import warnings as route_warnings
     from .compute_session import alias_of
@@ -1854,7 +1869,8 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         )
     from . import lease_space
 
-    if lease_space.marker(home, worker).exists():
+    warned = lease_space.marker(home, worker)
+    if (names is None or warned.name in names) and warned.exists():
         out["warning"] = " ".join(
             filter(
                 None, (out.get("warning"), "The PC could not record a lease renewal. Check the lease journal volume.")
@@ -1898,7 +1914,7 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out["warning"] = " ".join(filter(None, (str(replaced_error(member)), out.get("warning"))))
     if compute_switch.is_off(home):
         out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
-    if row.get("state") == "running" and (message := publication_notice(row)):
+    if row.get("state") == "running" and (message := publication_notice(row, waiting=waiting or waiting_launcher)):
         out["timer_publication"] = message
         out["warning"] = " ".join(filter(None, (out.get("warning"), message)))
     elif text := held(home, row, out["name"] or worker) or unfinished(row, out["name"] or worker):
@@ -1907,7 +1923,8 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out["warning"] = " ".join(filter(None, (out.get("warning"), finding["text"])))
     if found := [*compute_machine.warnings(out["machine"], out["name"] or worker), *route_warnings(member, now)]:
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
-    if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):
+    lock = home / ".dot_bridge" / "env" / (worker + ".lock")
+    if (names is None or note_path(lock).name in names) and (work := holder(lock)):
         out["work"] = {**work, "since": utc(work["since"])}
     if member.get("replacement_old"):
         from .compute_replace_old import status as old_status

@@ -192,9 +192,13 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     leases = read("leases", lambda: manager.records(errors=errors), {})
     account = read("account_slot", lambda: compute_root(home, asb), None)
 
-    from .compute_revive import Listing
+    from .compute_record import env_names
 
-    ended = None if configurations_only else Listing(manager, account, offline=offline)
+    ended = None
+    if not configurations_only and ((names := env_names(home)) is None or not names.isdisjoint(("released", "ended"))):
+        from .compute_revive import Listing
+
+        ended = Listing(manager, account, offline=offline)
 
     receipts_here = set()
 
@@ -463,9 +467,12 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 "Nobody confirmed this fork. dot_bridge dot-worker gc checks it again. Add --dry-run to list it there."
             )
     profile = holder_profile(home) if leases else None
-    from .compute_maintenance import living
+    from .compute_lifecycle import profile_lead
+    from .compute_maintenance import living, waiting_launcher
 
-    runs = living(home)
+    # Once for all leases: no lease asks again for what is the same for each of them.
+    runs, waiting = living(home), cache(waiting_launcher)
+    setting, names = (profile_lead(home), env_names(home)) if leases else (None, None)
     for handle, lease in leases.items():
         state = lease.get("state") or "unverified"
         command = ["env", "stop", "--worker", handle]
@@ -509,6 +516,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                     timer_state=timer_state,
                     holder_profile=profile,
                     living=runs,
+                    setting=setting,
+                    names=names,
+                    waiting=waiting,
                 ),
                 profile=profile or "current",
             )
