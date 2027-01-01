@@ -201,7 +201,24 @@ def serve(peer, number):
 def running():
     """The process that holds the door, or None."""
     note = door.read(TOP / "runs").strip()
-    return door.door_pid(note, TOP / "group_door.py", "run")
+    program = TOP / "group_door.py"
+    if pid := door.door_pid(note, program, "run"):
+        return pid
+    # The daemon takes its exclusive flock before publishing runs. A lost note must not
+    # hide the live door from shutdown or start a competing service.
+    try:
+        info = (TOP / "run.lock").lstat()
+    except FileNotFoundError:
+        return None
+    device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+    with Path("/proc/locks").open() as locks:
+        for row in locks:
+            fields = row.split()
+            if len(fields) >= 6 and fields[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and fields[5] == device:
+                pid = fields[4]
+                if found := door.door_pid(f"{pid}-{door.birth(pid)}", program, "run"):
+                    return found
+    return None
 
 
 def shut():

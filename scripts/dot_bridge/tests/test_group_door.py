@@ -547,3 +547,30 @@ def test_group_dials_only_select_the_proxy_command(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_bytes", lambda path: b"\0".join(commands[int(path.parent.name)]) + b"\0")
     monkeypatch.setattr(Path, "stat", lambda path: SimpleNamespace(st_uid=os.getuid() + (path.name == "205")))
     assert set(group_door.dials()) == {201, 202}
+
+
+@pytest.mark.parametrize("record", [None, "partial", "link"])
+def test_group_recovers_a_missing_process_record_from_its_lock(tmp_path, monkeypatch, record):
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door, "TOP", tmp_path)
+    program = tmp_path / "group_door.py"
+    program.write_text(
+        "import fcntl, sys\n"
+        "lock = open('run.lock', 'a')\n"
+        "fcntl.flock(lock, fcntl.LOCK_EX)\n"
+        "print('locked', flush=True)\nsys.stdin.read()\n"
+    )
+    if record == "link":
+        (tmp_path / "runs").symlink_to(tmp_path / "absent")
+    elif record is not None:
+        (tmp_path / "runs").write_text(record)
+    with subprocess.Popen(
+        [sys.executable, "-IB", str(program), "run"], cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as group:
+        try:
+            assert group.stdout.readline() == b"locked\n"
+            assert group_door.running() == group.pid
+        finally:
+            group.communicate()
+    assert group_door.running() is None
