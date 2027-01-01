@@ -1997,6 +1997,8 @@ The bridge can translate them into a different process exit.
 | `23` | Docker could not select the dot-bridge context. For separate storage, lease a guest with dot_bridge compute up NAME. |
 | `24` | The requested storage driver did not become ready. Details are in dot-bridge-docker/daemon.log under the runtime directory. For separate storage, lease a guest with dot_bridge compute up NAME. |
 | `76` | The guest kit changed. |
+| `78` | A newer version on this PC looks after the guest. |
+| `79` | Another version began to change the guest kit and has not finished. |
 | `86` | File checksum mismatch. |
 | `87` | The file destination is a directory. |
 | `88` | The source is not a regular file. |
