@@ -49,6 +49,7 @@ from .compute_record import clock_text, describe, holder, quiet_deadline, soon_t
 from .env_access import _HANDLE, RECHECK_S
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvExpiredError, redact_text
 from .runtime_env import CLOCK_SKEW_TTL_SECONDS, recent_service_time, server_clock_offset
+from .upstream import current_deadline
 
 CLOCK_CHECK_SCOPE = "Renewal uses the service clock. A missing or stale service date requires a fresh service response."
 
@@ -493,12 +494,47 @@ def ask_to_renew(manager, row, grant):
         ) from exc
 
 
+_clock_lock = threading.Lock()
+_clock_read = None  # The request for the time that runs now.
+
+
+def read_clock(manager, row):
+    """Any answer of the service dates all leases of this process, also a refusal. So threads that need the time at the
+    same moment share one request and its failure. Returns the failure, or None."""
+    from concurrent.futures import Future
+
+    global _clock_read
+    with _clock_lock:
+        shared, asks = _clock_read, _clock_read is None
+        if asks:
+            shared = _clock_read = Future()
+    if not asks:
+        until = current_deadline()
+        try:
+            return shared.exception(None if until is None else max(0, until - time.monotonic()))
+        except TimeoutError as exc:
+            return exc
+    failure = TimeoutError("The request for the time of the service was interrupted.")
+    try:
+        manager.service.status(row["environment_id"])
+        failure = None
+    except Exception as exc:  # noqa: BLE001 - the callers raise it
+        failure = exc
+    finally:
+        with _clock_lock:
+            _clock_read = None
+        shared.set_result(None) if failure is None else shared.set_exception(failure)
+    return failure
+
+
 def renewal_clock(manager, row):
     """Read the service only when this process has no current response date."""
     current = recent_service_time(CLOCK_SKEW_TTL_SECONDS)
     if current is None:
-        manager.service.status(row["environment_id"])
+        failure = read_clock(manager, row)
         current = recent_service_time(CLOCK_SKEW_TTL_SECONDS)
+        if current is None and failure is not None:
+            raise failure
     if current is None:
         raise RenewalPrecondition(
             "The service returned no current date. Retry when the service can confirm its time.",
