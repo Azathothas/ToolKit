@@ -4,10 +4,11 @@ import time
 
 import pytest
 
-from dot_bridge import cli, compute_lifecycle as life
+from dot_bridge import cli, compute_lifecycle as life, runtime_env
 
 
 def test_extend_only_kept_leases_in_own_profiles(tmp_path, monkeypatch, capsys):
+    runtime_env.note_clock_offset(0, "date_header")
     handles = [f"env-{i:032x}" for i in range(4)]
     profiles = {n: {"codexHomeDir": str(tmp_path / n)} for n in ("first", "second")}
     config = tmp_path / "cg_profiles.json"

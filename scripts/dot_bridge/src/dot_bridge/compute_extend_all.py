@@ -6,7 +6,7 @@ from .asb import AsbClient
 from .auth import AuthManager
 from .backend import DotsBackendClient
 from .compute_admission import prefix
-from .compute_draft import other_build, service_time
+from .compute_draft import other_build
 from .compute_maintenance import ensure_for_leases
 from .compute_session import alias_of
 from .env_access import Environments
@@ -35,14 +35,15 @@ def extend_kept(context, args):
             rows = local.records(errors=errors)
             for key, reason in errors.items():
                 results.append(dict(name=f"{profile}/{key}", exit_code=1, reason=reason))
-            now = service_time()
+            now = life.recent_service_time(life.CLOCK_SKEW_TTL_SECONDS)
             for handle, row in rows.items():
                 member = row.get("compute") or {}
                 try:
                     keep = member.get("keep")
                     # A machine that was replaced has no promise any more, and the user is told.
                     gone = keep and not keep.get("off") and life.another_machine(member)
-                    active = (life.promised(row) or 0) > now if keep else False
+                    until = life.promised(row) if keep else None
+                    active = until is not None and until > (now if now is not None else 0)
                 except (TypeError, ValueError, AttributeError):
                     results.append(
                         dict(
@@ -81,6 +82,15 @@ def extend_kept(context, args):
 
             def extend(manager, handle):
                 try:
+                    row = rows[handle]
+                    until = life.promised(row)
+                    if until != life.FOREVER:
+                        current = life.recent_service_time(life.CLOCK_SKEW_TTL_SECONDS)
+                        if current is None:
+                            life.local(manager, handle, row)
+                            current = life.renewal_clock(manager, row)
+                        if until <= current:
+                            return {"reason": "keep_ended"}, 0
                     return life.compute_extend(manager, handle)
                 except Exception as exc:  # Client setup or a damaged record must not hide other results.
                     return life._refused(life.result(manager.home, handle), exc), 1
@@ -92,6 +102,8 @@ def extend_kept(context, args):
             ):
                 batch, _ = life.for_each(Environments(home, backend, asb), list(names), extend)
             for handle, result in zip(names, batch["machines"], strict=True):
+                if result.get("reason") == "keep_ended":
+                    continue
                 # Only the live result can establish expiry, even if the recorded grant is in the past.
                 if result["exit_code"] and result.get("reason") in ("lease_expired", "machine_deleted"):
                     why = result.get("detail") or result["reason"]

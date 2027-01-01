@@ -100,3 +100,13 @@ def test_an_old_cached_grant_cannot_hide_a_sign_in_failure(tmp_path, monkeypatch
     (row,) = json.loads(out)["machines"]
     assert calls == [HANDLE] and code == 1
     assert row["reason"] == "reauth_required" and not row.get("skipped")
+
+
+@pytest.mark.parametrize("pc,service,active", [(100_000, 10_000, True), (10_000, 100_000, False)])
+def test_timed_keep_selection_uses_service_time(tmp_path, monkeypatch, capsys, pc, service, active):
+    monkeypatch.setattr(time, "time", lambda: pc)
+    monkeypatch.setattr(life, "local", lambda *args: None)
+    monkeypatch.setattr(life, "renewal_clock", lambda *args: service)
+    code, calls, out = run(tmp_path, monkeypatch, capsys, EXTENDED, keep={"until": 50_000})
+    assert code == 0 and calls == ([HANDLE] if active else [])
+    assert bool(json.loads(out)["machines"]) is active
