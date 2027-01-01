@@ -124,3 +124,30 @@ def test_undelivered_tool_result_cannot_replay_an_earlier_answer(tmp_path):
     assert receipt.retire(replay.Lookup("admitted", "completed", "turn"), asb=service, thread="thread")
     assert receipt.data["undelivered"] and receipt.data["state"] == "retired"
     assert "settled_text" not in receipt.data
+
+
+def test_status_after_crash_preserves_confirmed_reader_timeout(tmp_path, monkeypatch):
+    # The interrupt reached the service. The reaper exited before it could publish the terminal receipt.
+    key = "a" * 64
+    with replay.claim(tmp_path, key) as receipt:
+        receipt.save(
+            state="active",
+            phase="admitted",
+            turn_id="first",
+            key="binding",
+            generation=1,
+            thread_hash="tag",
+            created_at=time.time(),
+            pooled="member",
+            abandoned=True,
+            stop_requested="first",
+            stop_at_deadline=True,
+        )
+    monkeypatch.setattr(replay, "_worker_index", lambda _: {(1, "tag"): {"thread_id": "thread"}})
+    monkeypatch.setattr(replay, "lookup", lambda *_: replay.Lookup("admitted", "interrupted", "first"))
+    assert replay.status(tmp_path, Mock())["retired"] == 1
+    from dot_bridge.errors import BridgeError
+
+    with pytest.raises(BridgeError) as failure, replay.claim(tmp_path, key, retry_terminal=True):
+        pytest.fail("The confirmed timeout allowed a new submission")
+    assert failure.value.code == "reader_timeout"

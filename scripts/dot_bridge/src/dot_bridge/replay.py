@@ -1236,7 +1236,6 @@ class Receipt:
                 require_proof=True,
                 asb=asb,
                 thread=thread,
-                reader_timeout=READER_TIMEOUT_S if timed_out else None,
             )
         return interrupted
 
@@ -1437,7 +1436,7 @@ class Receipt:
                     return result
                 time.sleep(min(POLL_S, remaining))
 
-    def retire(self, result=None, *, require_proof=False, asb=None, thread=None, reader_timeout=None):
+    def retire(self, result=None, *, require_proof=False, asb=None, thread=None):
         saved = self.data
         expired = saved.get("state") == "retired" and saved.get("phase") == "expired"
         if saved.get("state") not in ("submitting", "active") and not expired:
@@ -1508,8 +1507,10 @@ class Receipt:
         # A stop requested by the gateway still has its own reader timeout policy.
         if phase == "terminal" and not saved.get("pooled") and self.detached() and not saved.get("stop_requested"):
             fence["unread"] = True
-        if reader_timeout or saved.get("reader_timeout"):
-            fence["reader_timeout"] = reader_timeout or saved["reader_timeout"]
+        if stopped and saved.get("stop_at_deadline") and result.status == "interrupted":
+            fence["reader_timeout"] = READER_TIMEOUT_S
+        elif saved.get("reader_timeout"):
+            fence["reader_timeout"] = saved["reader_timeout"]
         if phase == "expired":
             # The replay window closed offline. Keep only the lookup identity until
             # a later pool request can positively settle the outstanding intent.
