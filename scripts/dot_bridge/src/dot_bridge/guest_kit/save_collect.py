@@ -792,7 +792,7 @@ class Collection:
         while data is None and os.path.lexists(source.parent / name.rpartition("/")[2]):
             name += "-settings"  # The user has a file of that name there.
         entries = self.git(
-            repo, "config", "--no-includes", "--file", str(source) if data is None else "-", "--list", "-z", data=data
+            "/", "config", "--no-includes", "--file", str(source) if data is None else "-", "--list", "-z", data=data
         )
         contents = source.read_bytes() if data is None else data
         others, notes, withheld, includes = screen_settings(source, entries, contents, self.scan["credentials"], safe)
@@ -1189,7 +1189,7 @@ class Collection:
                 self.omit(repo, self.problem(exc), True)
         self.git_folders()
         if not self.scan["credentials"]:
-            self.includes.update(omitted_includes(self.scan, self.git))
+            self.includes.update(omitted_includes(self.scan, self.git, {repo for repo, _ in waiting}))
         if self.includes:
             self.collect_includes(waiting)
         for repo, row in waiting:

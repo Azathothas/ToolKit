@@ -341,13 +341,15 @@ def nested_includes(git, source):
             pending.append(target)
 
 
-def omitted_includes(scan, git):
-    """An unchanged dependency clone may include a settings file in a folder that will be saved."""
-    retained = {row["path"] for row in scan["lost"]}
+def config_sources(scan, retained, git):
+    """Settings outside the repositories whose metadata was successfully collected."""
+    home = scan["home"]
+    yield home / ".gitconfig", home
+    yield Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "git/config", home
     for row in scan["repos"]:
-        if row["path"] in retained:
-            continue
         repo = Path(row["path"])
+        if repo in retained:
+            continue
         store = repo / ".git"
         gitfile = store.is_file()
         if gitfile and not store.stat().st_size:
@@ -361,10 +363,18 @@ def omitted_includes(scan, git):
                 source = Path(os.fsdecode(location[:-1]))
             else:
                 source = (store if store.is_dir() else repo) / name
-            if source.is_file():
-                with source.open("rb") as stream:
-                    if any(line.lstrip().lower().startswith(b"[include") for line in stream):
-                        yield from ((target, repo) for target in nested_includes(git, source))
+            yield source, repo
+
+
+def omitted_includes(scan, git, retained):
+    for source, repo in config_sources(scan, retained, git):
+        if source.is_file():
+            # Global settings can themselves be loose files in the survey.
+            if repo == scan["home"]:
+                yield source.resolve(), repo
+            with source.open("rb") as stream:
+                if any(line.removeprefix(b"\xef\xbb\xbf").lstrip().lower().startswith(b"[include") for line in stream):
+                    yield from ((target, repo) for target in nested_includes(git, source))
 
 
 def read_included_settings(path, limit):

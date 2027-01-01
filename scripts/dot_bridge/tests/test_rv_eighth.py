@@ -290,3 +290,21 @@ def test_an_old_repository_with_a_cycle_still_saves_unrelated_work(machine):
     code, report = machine.save()
     assert code == 0, report
     assert "workspace/notes" in files(json.loads((machine.dest / "manifest.json").read_bytes()))
+
+
+@pytest.mark.parametrize("source", [".gitconfig", ".config/git/config", "damaged repository"])
+def test_includes_outside_a_healthy_repository(machine, tmp_path, source):
+    settings = machine.home / "preferences"
+    settings.write_text(f"[user]\n name = Chosen name\n[sendemail]\n smtpPass = {PW}\n")
+    if source == "damaged repository":
+        app = pushed(machine.work / "app")
+        git(app, "config", "include.path", str(settings))
+        (app / ".git/index").write_bytes(b"broken")
+    else:
+        config = machine.home / source
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(f'[include]\n path = "{settings}"\n')
+    machine.save()
+    after = restored(machine, tmp_path)
+    data = everything(after)
+    assert MARK not in data and b"Chosen name" in data
