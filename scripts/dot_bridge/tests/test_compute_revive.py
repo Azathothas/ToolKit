@@ -576,3 +576,22 @@ def test_sender_rearms_between_final_status_sample_and_commit(service, monkeypat
         patch.setattr(compute_revive, "phase_of", final_sample)
         assert s.visit(31)
     assert s.visit(6) and s.phase == "deleted"
+
+
+def test_listing_reports_a_live_machine_even_when_it_cannot_schedule_the_discard(service, monkeypatch):
+    import errno
+    from dot_bridge import compute_revive
+
+    s = service
+    s.down(skip_copy=True)
+    while s.visit(31):
+        pass
+    s.arrive()
+
+    def full(*args):
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr(compute_revive, "arm", full)
+    account = SimpleNamespace(name=s.lease.row["account"])
+    listing = compute_revive.Listing(s.m, account, offline=False)
+    assert listing.running() == [(HANDLE, "dev")]

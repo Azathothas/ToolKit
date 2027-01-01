@@ -448,10 +448,10 @@ class Listing:
         for worker, phase in self.phases.items():
             with suppress(Exception):  # A hint. It must not take the listing away.
                 if lives(phase) and self.manager.record(worker) is None:
+                    seen.add(worker)  # A failed journal write cannot undo a service observation.
                     if entry(self.home, worker) is None:
                         arm(self.manager, worker)  # The timer ends it, as its user has asked before.
                     needs_timer = True
-                    seen.add(worker)
                 elif phase in PHASE_STOPPED:
                     seen.discard(worker)
         if needs_timer:
