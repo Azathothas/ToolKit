@@ -491,7 +491,7 @@ def test_failed_watch_write_leaves_retirement_retryable(service, monkeypatch):
     s = service
     with monkeypatch.context() as patch:
 
-        def full(*args):
+        def full(*args, **kwargs):
             raise OSError(errno.ENOSPC, "full")
 
         patch.setattr(compute_revive, "arm", full)
@@ -588,7 +588,7 @@ def test_listing_reports_a_live_machine_even_when_it_cannot_schedule_the_discard
         pass
     s.arrive()
 
-    def full(*args):
+    def full(*args, **kwargs):
         raise OSError(errno.ENOSPC, "full")
 
     monkeypatch.setattr(compute_revive, "arm", full)
@@ -613,3 +613,27 @@ def test_down_reports_a_journal_failure_before_the_revived_machine_is_ended(serv
     assert s.phase == "running"
     assert code and out["state"] == "pending" and out["next_argv"][-2:] == ["down", HANDLE]
     assert "volume" in out["detail"]
+
+
+def test_live_listing_supersedes_the_last_negative_sample(service, monkeypatch):
+    from dot_bridge import compute_revive
+
+    s = service
+    s.down(skip_copy=True)
+    s.visit(5)
+    s.visit(31)
+    phase_of = compute_revive.phase_of
+
+    def interleave(manager, known, *args, **options):
+        phase = phase_of(manager, known, *args, **options)
+        if not options.get("optional"):
+            assert phase == "deleted"
+            s.arrive()
+            account = SimpleNamespace(name=s.lease.row["account"])
+            assert compute_revive.Listing(s.m, account, offline=False).running() == [(HANDLE, "dev")]
+        return phase
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_revive, "phase_of", interleave)
+        s.visit(31)
+    assert s.visit(6) and s.phase == "deleted"

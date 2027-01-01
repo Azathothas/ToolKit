@@ -214,10 +214,12 @@ def _write(manager, worker, found, *, expected=...):
         return True
 
 
-def arm(manager, worker):
+def arm(manager, worker, *, listed=False):
     now = time.time()
     with manager.lock:
         found = entry(manager.home, worker, strict=True) or {}
+        if listed and (found.get("runs") or found.get("left") == LOOKS):
+            return  # Repeated listings must not postpone or invalidate a pending discard.
         found.pop("check_boot", None)  # A late renewal starts a new observation window.
         _write(manager, worker, {**found, "since": now, "due": now + FIRST_LOOK_S, "left": LOOKS})
 
@@ -459,8 +461,7 @@ class Listing:
             with suppress(Exception):  # A hint. It must not take the listing away.
                 if lives(phase) and self.manager.record(worker) is None:
                     seen.add(worker)  # A failed journal write cannot undo a service observation.
-                    if entry(self.home, worker) is None:
-                        arm(self.manager, worker)  # The timer ends it, as its user has asked before.
+                    arm(self.manager, worker, listed=True)
                     needs_timer = True
                 elif phase in PHASE_STOPPED:
                     seen.discard(worker)
