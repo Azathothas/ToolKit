@@ -306,13 +306,20 @@ def quick(args):
 
 
 def _managed_args(root, instance, port, *, saved):
-    from .gateway import _read_record, _saved_settings, gateway_settings, serve_argv
+    from .gateway import _read_record, _saved_settings, gateway_settings, require_dot_settings, serve_argv
 
     path = root / "managed.json"
     record = _read_record(path)
     if record["instance"] != instance:
         raise BridgeError("Gateway ownership changed. Check gateway status.")
     values = _saved_settings(root.parent) if saved else record["settings"]
+    if saved:
+        try:
+            require_dot_settings(record["settings"])
+        except BridgeError:
+            pass  # Somebody allowed it for the gateway that runs.
+        else:
+            require_dot_settings(values)  # As at a start: a saved route cannot spend other credits without a new word.
     settings, _ = gateway_settings(**values, environ={})
     if str(settings.port) != port:
         raise BridgeError("The saved port changed. Stop and start the gateway.")
@@ -364,8 +371,15 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
                     stop_by = time.monotonic() + drain + CLOSE_SECONDS
                     previous, active = active, replacement
                     draining.append((previous, stop_by))
-                    if owner:
-                        atomic_write_text(root / "managed.json", json.dumps(owner), private=True)
+                    for left in reversed(range(5 if owner else 0)):
+                        try:
+                            atomic_write_text(root / "managed.json", json.dumps(owner), private=True)
+                            break
+                        except OSError as exc:
+                            # The successor serves already. Its record must not end both.
+                            if not left:
+                                print(f"Gateway settings are in force but not recorded: {exc}", file=sys.stderr)
+                            time.sleep(0.2)
                     # The successor already accepts. Keep it even if retirement cannot be confirmed.
                     record["previous_draining"] = previous.begin_drain(drain, min(deadline, stop_by))
                     record["generation"] = secrets.token_hex(16)

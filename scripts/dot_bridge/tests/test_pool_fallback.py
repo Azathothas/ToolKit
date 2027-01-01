@@ -1,19 +1,32 @@
 # SPDX-License-Identifier: 0BSD
 """Codex credits for a pool without Dot credits: only on request, only for a new request, and only so many starts."""
 
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from test_codex_reserve import CODEX_MODEL, DOT_MODEL, clock, h, reserve  # noqa: F401
+from test_fix32_f5 import error_for
 from test_limit_wait import PATH
 from test_managed_pool_credits import configure, wired  # noqa: F401
-from test_worker_plane import tool_req
+from test_worker_plane import notif, tool_req
 
-from dot_bridge import dot_limits, gateway, model_health, pool, replay, upstream
-from dot_bridge.asb import RPC_METHODS
+from dot_bridge import (
+    dot_limits,
+    gateway,
+    gateway_restart,
+    limit_wait,
+    model_health,
+    pool,
+    pool_credits,
+    replay,
+    upstream,
+)
+from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
 from dot_bridge.cli import _build_parser
 from dot_bridge.errors import (
     AsbRpcError,
@@ -234,15 +247,17 @@ def test_a_proven_refusal_takes_only_its_own_mark_away(enabled, tmp_path):
     from dot_bridge.affinity import Affinity
     from dot_bridge.pool_credits import Fallback
 
-    fallback = Fallback(CODEX_MODEL, lambda codex: None, enabled.shares, 2, fresh=True)
+    fallback = Fallback(CODEX_MODEL, lambda codex: None, enabled.shares, 2)
     store = Affinity(tmp_path / "marks")
-    assert fallback.mark(store, "one") and fallback.began(store, "one")
-    assert not fallback.mark(store, "one"), "an earlier submission keeps its mark"
-    fallback.unmark(store, "one")
-    assert not fallback.began(store, "one")
+    fallback.bind(store, "one", 3600)
+    assert fallback.payer() is None and fallback.mark("dot") is None and fallback.payer() == "dot"
+    fallback.unmark(fallback.mark("dot"))
+    assert fallback.payer() == "dot", "an earlier submission keeps its mark"
+    fallback.unmark(None)
+    assert fallback.payer() is None
     store.path.unlink()
     store.path.write_bytes(b"no database" * 100)
-    assert fallback.began(store, "one"), "unreadable marks prove nothing"
+    assert fallback.payer() == "dot", "unreadable marks prove nothing"
 
 
 # --- the number of starts
@@ -297,8 +312,9 @@ def test_a_used_up_limit_without_a_way_back_is_the_refusal_of_dot(enabled):
     enabled.shares.resume("b")
     part = enabled.ask("one", DOT_MODEL, ("only the end",))
     error = part.json()["error"]
-    assert part.status_code == 400 and error["code"] == dot_limits.WORKER
-    assert error["retry_after"] == enabled.shares.fallback_usage(1)["reset"]
+    assert part.status_code == 429 and error["code"] == "gateway_share_limit"
+    # Dot is open. The answer must not speak of a Dot limit that does not exist.
+    assert "complete history" in error["message"] and "quota exhausted" not in error["message"]
     assert len(enabled.turns) == 1
 
 
@@ -325,7 +341,7 @@ def test_an_unreadable_counter_spends_nothing(enabled, tmp_path):
 def test_a_counter_that_breaks_before_the_start_spends_nothing(enabled, tmp_path, monkeypatch):
     usage = Shares.fallback_usage
 
-    def broken(self, limit, *, reason=None):
+    def broken(self, limit, *, reason=None, give_back=None):
         if reason:
             raise BridgeError("disk full")
         return usage(self, limit)
@@ -347,17 +363,397 @@ def test_fallback_setting(wired):  # noqa: F811
     status = gateway.manage(home, "start")
     assert status["healthy"]
     info = gateway.manage(home, "status")["codex_fallback"]
-    assert info["enabled"] and info["starts_per_day"] == 5 and info["starts_today"] == 0
-    assert "starts, not an amount" in info["note"] and not any("spen" in key for key in info)
+    assert info["enabled"] and info["messages_per_day"] == 50 and info["used_today"] == 0 and info["left_today"] == 50
+    assert "Each message that Codex answers counts as one" in info["note"] and not any("spen" in key for key in info)
     configure(home, "--codex-daily-limit", "9")
     assert gateway._saved_settings(home)["codex_daily_limit"] == 9
     configure(home, "--no-codex-fallback")
     assert not gateway._saved_settings(home).get("allow_codex_credits")
 
 
-def test_the_help_says_that_it_counts_starts(capsys):
+def test_the_help_says_what_counts(capsys):
     for command in ("serve", "gateway"):
         with pytest.raises(SystemExit):
             _build_parser().parse_args([command, "--help"])
         text = " ".join(capsys.readouterr().out.split())
-        assert "Counts starts, not an amount: one start can cost any amount" in text
+        assert "Each message that Codex answers counts as one" in text and "One message can cost any amount" in text
+
+
+# --- an accepted turn that the limit ended at once
+
+
+LIMIT = {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"}
+
+
+def limit_over_attach():
+    """As in a real case: the service accepts the message, and 11 ms later the stream ends with the typed limit."""
+    return _unwrap_asb_error(
+        RPC_METHODS["ATTACH"], None, {"code": "UNKNOWN", "codexErrorInfo": LIMIT, "message": "You have hit your limit."}
+    )
+
+
+def service_shows(r, *, limited="ab", turns=None, items=None, events=()):
+    """Dot ends each message of these accounts with the limit. The list of turns shows that, or what `turns` says."""
+    asb, answer, script = r.h.asb, r.h.asb.script, r.h.asb.script
+    for name in limited:
+        r.limited[name] = True
+
+    def ended(thread, turn, text):
+        out = answer(thread, turn, text)
+        name, credits = r.turns[-1]
+        if credits == "codex" or not r.limited[name]:
+            return out
+        row = dict(id=turn, status="TURN_STATUS_FAILED", error={"codexErrorInfo": LIMIT, "message": "limit"})
+        asb.listed_turns[thread] = turns(row) if turns else [row]
+        return [*events, limit_over_attach()]
+
+    asb.script = ended
+    asb.list_items = lambda thread, turn_id=None, **kw: {"items": items or [{"userMessage": {"content": []}}]}
+    return script
+
+
+def test_a_message_that_dot_ended_at_once_goes_on_with_codex(enabled):
+    r = enabled
+    service_shows(r)
+    reply = r.ask("one", DOT_MODEL)
+    assert reply.status_code == 200 and reply.headers["x-dot-bridge-billing"] == "codex"
+    assert reply.headers["x-dot-bridge-fallback-reason"] == "limit"
+    assert sorted(c for _, c in r.turns) == ["codex", "dot", "dot"]  # Each Dot account once, and the answer once.
+    row = r.h.log(3)[-1]  # The two accounts of Dot that refused have a row each.
+    assert row["billing"] == "codex" and row["fallback_reason"] == "limit"
+
+
+def test_another_open_dot_account_comes_first(enabled):
+    r = enabled
+    service_shows(r, limited="a")
+    for number in range(4):
+        reply = r.ask(f"c{number}", DOT_MODEL)
+        assert reply.status_code == 200 and reply.headers["x-dot-bridge-billing"] == "dot"
+    assert billed(r, "codex") == 0
+
+
+@pytest.mark.parametrize("repeat", ["same", "no stream", "cache key"])
+def test_an_accepted_turn_without_proof_stays_on_dot(enabled, repeat):
+    r = enabled
+    service_shows(r, items=[{"userMessage": {"content": []}}, {"reasoning": {}}])
+    body = dict(model=DOT_MODEL, input="hello", stream=False)
+    assert r.h.post(PATH, body, {}).headers.get("x-dot-bridge-billing") != "codex"
+    change = {"same": {}, "no stream": {"stream": True}, "cache key": {"prompt_cache_key": "other"}}[repeat]
+    r.h.post(PATH, body | change, {"X-Dot-Bridge-Limit-Wait": "0"})
+    assert billed(r, "codex") == 0
+    assert r.h.post(PATH, dict(body, input="another"), {}).headers["x-dot-bridge-billing"] == "codex"
+
+
+def proof(**change):
+    """A turn that the service ended with the limit, in all that the proof reads."""
+    cause = limit_over_attach()
+    rows = [dict(id="t2", status="TURN_STATUS_FAILED"), dict(id="t1", status="TURN_STATUS_COMPLETED")]
+    asb = SimpleNamespace(
+        list_turns=lambda *a, **k: {"turns": change.get("turns", rows)},
+        list_items=lambda *a, **k: {"items": change.get("items", [{"id": "i", "userMessage": {"content": []}}])},
+    )
+    session = SimpleNamespace(pool=SimpleNamespace(asb=asb), thread_id="thread")
+    handle = dict(turn_id="t2", session=session, status="failed", upstream_error=cause, first_output_ms=None)
+    handle = SimpleNamespace(**(handle | dict(partial_text="", usage={}) | change.get("handle", {})))
+    binding = SimpleNamespace(**(dict(calls={}, paused={}) | change.get("binding", {})))
+    receipt = SimpleNamespace(data=dict(turn_id="t2", baseline="t1") | change.get("receipt", {}), events=[])
+    if "slow" in change:
+        asb.list_turns = Mock(side_effect=change["slow"])
+    exchange = SimpleNamespace(handle=handle, binding=binding, _output_seen=change.get("output", False))
+    return pool_credits.missing_proof(exchange, receipt)
+
+
+def test_the_proof_holds_for_a_turn_that_did_nothing():
+    assert proof() is None
+    assert proof(turns=[dict(id="t2", status="TURN_STATUS_FAILED")], receipt={"baseline": None}) is None
+
+
+ROW = dict(id="t2", status="TURN_STATUS_FAILED")
+OLD = dict(id="t1", status="TURN_STATUS_COMPLETED")
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        dict(handle=dict(status="running")),
+        dict(handle=dict(turn_id=None)),
+        dict(handle=dict(upstream_error=None)),
+        dict(handle=dict(upstream_error=AsbRpcError("gone", method="Attach", rpc_code="UNKNOWN"))),
+        dict(handle=dict(upstream_error=UsageLimitExceededError("limit", status_code=429))),
+        dict(handle=dict(first_output_ms=5)),
+        dict(handle=dict(partial_text="half")),
+        dict(handle=dict(usage={"output_tokens": 1})),
+        dict(handle=dict(usage={"input_tokens": 9})),
+        dict(output=True),
+        dict(binding=dict(calls={"c": "r"})),
+        dict(binding=dict(paused={"calls": {}})),
+        dict(receipt=dict(turn_id="t9")),
+        dict(receipt=dict(attempted=["r"])),
+        dict(receipt=dict(baseline="t0")),
+        dict(turns=[]),
+        dict(turns=[OLD]),
+        dict(turns=[dict(ROW, status="TURN_STATUS_IN_PROGRESS"), OLD]),
+        dict(turns=[dict(ROW, status="TURN_STATUS_COMPLETED"), OLD]),
+        dict(turns=[dict(id="t2"), OLD]),
+        dict(turns=[dict(ROW, id="t3"), ROW]),
+        dict(turns=[ROW, dict(id="t3", status="TURN_STATUS_FAILED")]),
+        dict(slow=TimeoutError("slow")),
+        dict(slow=BridgeError("no answer")),
+        dict(items=[{"userMessage": {}}, {"reasoning": {}}]),
+        dict(items=[{"userMessage": {}}, {"commandExecution": {}}]),
+        dict(items=[{"agentMessage": {"text": ""}}]),
+        dict(items=None),
+    ],
+    ids=lambda change: " ".join(f"{k}:{v}"[:60] for k, v in change.items()),
+)
+def test_the_proof_needs_every_sign(missing):
+    assert proof(**missing)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"previous_response_id": "resp_1"},
+        {"input": [{"type": "message", "role": "user", "content": [{"type": "input_image", "file_id": "f"}]}]},
+    ],
+)
+def test_only_a_complete_history_without_files_changes_the_payer(enabled, extra):
+    r = enabled
+    service_shows(r)
+    r.h.post(PATH, dict(model=DOT_MODEL, input="hello") | extra, {"thread-id": "one"})
+    assert billed(r, "codex") == 0
+
+
+def test_a_client_that_left_gets_no_second_payer(enabled, monkeypatch):
+    r = enabled
+    service_shows(r)
+    real = pool_credits.missing_proof
+    handler = {}
+
+    def left(exchange, receipt):
+        handler["asked"] = True
+        return real(exchange, receipt)
+
+    monkeypatch.setattr(pool_credits, "missing_proof", left)
+    server = r.h.server.RequestHandlerClass
+    monkeypatch.setattr(server, "_disconnected", lambda self: bool(r.turns))
+    try:
+        r.ask("one", DOT_MODEL)
+    except httpx.HTTPError:
+        pass
+    time.sleep(0.5)
+    assert billed(r, "codex") == 0 and not handler
+
+
+@pytest.mark.parametrize("after", ["the proof", "the submission"])
+def test_a_gateway_that_dies_between_the_payers_runs_nothing_twice(enabled, monkeypatch, after):
+    """Nothing but the notes on the disk is left. The message has no conversation and no id."""
+    r = enabled
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1.0)
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 0.5)
+    service_shows(r)
+    send, died = r.h.asb.add_user_message, []
+
+    class Dead(BaseException):
+        pass
+
+    if after == "the proof":
+        mark = pool_credits.Fallback.mark
+
+        def noted(self, payer):
+            out = mark(self, payer)
+            if payer == "ended" and not died and len(r.turns) == 2:
+                died.append(True)
+                raise Dead
+            return out
+
+        monkeypatch.setattr(pool_credits.Fallback, "mark", noted)
+    else:
+
+        def lost(thread, text, **kw):
+            out = send(thread, text, **kw)
+            if r.turns[-1][1] == "codex" and not died:
+                died.append(True)
+                raise Dead
+            return out
+
+        r.h.asb.add_user_message = lost
+    body = dict(model=DOT_MODEL, input="hello", stream=False)
+    try:
+        r.h.post(PATH, body, {})
+    except httpx.HTTPError:
+        pass
+    assert died
+    restart(r)
+    for name in "ab":  # Dot is open again. Nobody may run there what Codex runs already.
+        r.limited[name] = after == "the proof"
+    before = len(r.turns)
+    r.h.post(PATH, dict(body, user="someone"), {})
+    assert billed(r, "codex") == (1 if after == "the proof" else billed(r, "codex"))
+    assert after == "the proof" or "dot" not in [c for _, c in r.turns[before:]]
+
+
+# --- a message that waits for Dot
+
+
+@pytest.mark.parametrize("place", ["opens later", "was open"])
+def test_a_message_that_waits_for_dot_looks_at_codex_again(enabled, monkeypatch, tmp_path, place):
+    r = enabled
+    monkeypatch.setattr(limit_wait, "LOOK_S", 0.2)
+    restart(r, limit_wait_seconds=30)
+    service_shows(r)
+    if place == "opens later":
+        r.shares.set(*CODEX, 0, None)
+    with ThreadPoolExecutor(1) as clients:
+        try:
+            body = dict(model=DOT_MODEL, input=[dict(type="message", role="user", content="hello")], stream=True)
+            reply = clients.submit(r.h.post, PATH, body, {"thread-id": "one"})
+            if place == "opens later":
+                time.sleep(1.5)
+                assert not reply.done() and billed(r, "codex") == 0
+                r.shares.set(*CODEX, 5, None)
+            assert "OK" in reply.result(20).text
+        finally:
+            r.h.stop()
+    assert billed(r, "codex") == 1
+
+
+def test_a_running_test_of_the_limit_is_no_reason_to_pay(enabled, monkeypatch):
+    r = enabled
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="refused", probe_owner="x", retry_after=None))
+    assert r.ask("one", DOT_MODEL).status_code >= 400
+    assert billed(r, "codex") == 0
+
+
+# --- refusals at the submission
+
+
+@pytest.mark.parametrize(
+    "status, code, extra, clean",
+    [
+        (429, None, {}, True),
+        (400, None, {}, True),
+        (403, None, {}, True),
+        (200, "RESOURCE_EXHAUSTED", {}, True),
+        (200, "RESOURCE_EXHAUSTED", {"turnId": "t"}, False),
+        (200, "RESOURCE_EXHAUSTED", {"admissionOutcome": "ADMISSION_OUTCOME_STARTED"}, False),
+        (409, None, {}, False),
+        (200, "ABORTED", {}, False),
+        (503, None, {}, False),
+    ],
+)
+def test_only_a_plain_refusal_at_the_submission_changes_the_payer(enabled, status, code, extra, clean):
+    answer = {
+        "codexErrorInfo": LIMIT,
+        "message": "You have hit your limit.",
+        **({"code": code} if code else {}),
+        **extra,
+    }
+    refuse_dot(enabled, lambda: _unwrap_asb_error(RPC_METHODS["ADD_USER_MESSAGE"], status, answer))
+    enabled.ask("one", DOT_MODEL)
+    assert billed(enabled, "codex") == clean
+
+
+def test_a_message_that_codex_refuses_is_not_counted(enabled, tmp_path):
+    record_limits(tmp_path)
+    r, send = enabled, enabled.h.asb.add_user_message
+
+    def full(*args, **kwargs):
+        raise UsageLimitExceededError(
+            "limit", method=RPC_METHODS["ADD_USER_MESSAGE"], status_code=429, codex_error_info="USAGE_LIMIT_EXCEEDED"
+        )
+
+    r.h.asb.add_user_message = full
+    assert r.ask("one", DOT_MODEL).status_code >= 400
+    assert r.shares.fallback_usage(2)["used"] == 0
+    r.h.asb.add_user_message = send
+
+
+# --- the other roads
+
+
+def test_each_round_begins_with_dot_and_is_counted(enabled, monkeypatch):
+    """Dot and Codex refuse this model for one account. The next round must not spend without a count."""
+    r = enabled
+    restart(r, codex_daily_limit=1)
+    monkeypatch.setattr(model_health, "refused_models", lambda home: {DOT_MODEL: {}} if home.name == "a" else {})
+    pause(r)
+    answer = r.h.asb.script
+
+    def script(thread, turn, text):
+        out = answer(thread, turn, text)
+        if r.turns[-1][0] != "a":
+            return out
+        failed = dict(id=turn, status="TURN_STATUS_FAILED", error=error_for(DOT_MODEL))
+        r.h.asb.listed_turns[thread] = [failed]
+        return [notif("turnCompleted", threadId=thread, turn=failed)]
+
+    r.h.asb.script, r.h.asb.list_items = script, lambda *a, **k: {"items": []}
+    for number in range(4):
+        r.ask(f"c{number}", DOT_MODEL)
+    assert billed(r, "codex") == 1 == r.shares.fallback_usage(1)["used"]
+
+
+@pytest.mark.parametrize("history", ["edited", "without answers"])
+def test_an_edited_history_goes_back_but_never_loses_answers(enabled, monkeypatch, history):
+    r = enabled
+    pause(r)
+    first = r.ask("one", DOT_MODEL)
+    r.shares.resume("a")
+    r.shares.resume("b")
+    monkeypatch.setattr(pool, "RETURN", 0)
+    items = ("hello, changed", first.json()["output"][-1], "next") if history == "edited" else ("hello", "next")
+    reply = r.ask("one", DOT_MODEL, items)
+    assert reply.headers["x-dot-bridge-billing"] == ("dot" if history == "edited" else "codex")
+
+
+def test_codex_closed_and_dot_open_goes_back_at_once(enabled):
+    r = enabled
+    pause(r)
+    first = r.ask("one", DOT_MODEL)
+    r.shares.resume("a")
+    r.shares.resume("b")
+    r.shares.set(*CODEX, 0, None)
+    reply = r.ask("one", DOT_MODEL, ("hello", first.json()["output"][-1], "next"))
+    assert reply.status_code == 200 and reply.headers["x-dot-bridge-billing"] == "dot"
+
+
+def test_a_clock_that_jumps_ahead_keeps_the_count_of_today(tmp_path, monkeypatch):
+    shares, now = Shares(tmp_path), time.time()
+    assert shares.fallback_usage(1, reason="limit")["reserved"]
+    monkeypatch.setattr("dot_bridge.gateway_share.time", Mock(time=lambda: now + 3 * 86400))
+    shares.fallback_usage(1, reason="limit")
+    monkeypatch.setattr("dot_bridge.gateway_share.time", Mock(time=lambda: now))
+    assert not shares.fallback_usage(1, reason="limit")["reserved"]
+
+
+def test_zero_switches_it_off(enabled, tmp_path):
+    restart(enabled, codex_daily_limit=0)
+    record_limits(tmp_path)
+    assert enabled.ask("one", DOT_MODEL).status_code == 400
+    assert not enabled.turns
+    off = gateway.fallback_status(
+        enabled.h.home, SimpleNamespace(codex_fallback_model=CODEX_MODEL, codex_daily_limit=0)
+    )
+    assert off["enabled"] is False and off["left_today"] == 0
+
+
+def test_programs_sign_in_with_the_setting_and_no_other_route_gets_consent():
+    settings = dict(mode="worker", dot_pool="pair", allow_codex_credits=True, codex_fallback_model=CODEX_MODEL)
+    gateway.require_dot_settings(settings)
+    for change in (dict(mode="subagent"), dict(dot_pool=None), dict(codex_fallback_model=None)):
+        with pytest.raises(BridgeError, match="Codex credits"):
+            gateway.require_dot_settings(settings | change)
+
+
+def test_a_graceful_restart_cannot_take_a_route_without_consent(tmp_path, monkeypatch):
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    running = gateway.gateway_settings(port=1234, mode="worker", environ={})[0].serve_settings()
+    (root / "managed.json").write_text(json.dumps(dict(instance="i", port=1234, mode="worker", settings=running)))
+    monkeypatch.setattr(gateway, "_read_record", lambda path: json.loads(path.read_text()))
+    monkeypatch.setattr(
+        gateway, "_saved_settings", lambda home: dict(port=1234, mode="subagent", allow_codex_credits=True)
+    )
+    with pytest.raises(BridgeError, match="Codex credits"):
+        gateway_restart._managed_args(root, "i", "1234", saved=True)

@@ -2227,20 +2227,29 @@ For a standalone pool, add `--allow-codex-credits --codex-fallback-model MODEL` 
 The pool starts a new request on Codex credits only if every member is limited, paused or switched off at the service.
 A busy place, a missing sign-in, a lost connection or a model that Dot does not offer never changes the payer.
 Codex uses the requested model if it has it. Otherwise it uses MODEL, and the answer names that model.
-A request that Dot took, or may have taken, never runs again on Codex credits. The same holds for an equal
-request without a conversation for one hour.
+Another open Dot account of the pool always comes first.
+Dot often accepts a message and then ends it with the usage limit. If that turn provably did nothing, the same message
+goes on with Codex. A message that Dot did some work for, or may have, never runs on Codex credits as well. This holds
+for a week in a conversation, and for one hour for an equal message without a conversation.
+A message that waits for the end of the Dot limit goes on with Codex as soon as a place opens, unless Dot returns
+within a minute.
 
-The conversation then stays on Codex credits. After 15 minutes without use it returns to Dot if the client sends its
-complete history. Each change starts a new worker from that history. An open tool call stays where it began.
+The conversation then stays on Codex credits. After 15 minutes without use it returns to Dot, if Dot is open and the
+client sends its complete history. It returns at once if Codex cannot serve it. Each change starts a new worker from
+that history. An open tool call stays where it began.
 
-`--codex-daily-limit N` sets the most starts per UTC day, over all gateways of the home. The default is 5.
-It counts starts, not an amount. One start can cost any amount that the open Codex places allow.
-The result of a tool call is no start. After the last start the pool gives the usual Dot refusal with the time of its reset.
+`--codex-daily-limit N` sets the most messages per UTC day, over all gateways of the home. The default is 50, and 0
+switches it off. Each message that Codex answers counts as one, also each separate request of a program, like a title.
+One message can cost any amount. The result of a tool call does not count, nor does a message that Codex refuses.
+After the last one the pool gives the usual Dot refusal with the time of its reset.
 A conversation on Codex credits then returns to Dot at once if it can.
-If the gateway cannot read or write the count, it starts nothing on Codex credits.
+If the gateway cannot read or write the count, it sends nothing on Codex credits.
+`--allow-codex-credits` also lets programs start Codex workers over `/mcp`. They are not part of this number.
 
-`dot_bridge gateway status` shows under `codex_fallback` if it is on, when and why it started, and the starts of today.
-Each answer names its payer in the header `x-dot-bridge-billing`, as does `billing` in the access log.
+`dot_bridge gateway status` shows under `codex_fallback` if it is on, when and why it started, and the messages used
+and left today. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in
+`x-dot-bridge-fallback-reason`: `limit`, `paused`, `switched_off`, or `continuation` for the next messages of a
+conversation. The access log has both as `billing` and `fallback_reason`.
 
 Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
 All members share that cap for Codex conversations. Dot conversations use the member's account cap.

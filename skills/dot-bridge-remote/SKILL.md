@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=30063569e5f39861af40a26223f5c709565c4b2034f109d8d6a44f487b4c902a -->
+<!-- bridge-sha256: PinnedSha256=66b93a30644c95cb7d773372fd4b69f6b57cf1b78a414362b5f19bc2170ef9da -->
 
 # dot-bridge-remote
 
@@ -425,7 +425,7 @@ dot_bridge serve --token-file FILE
 | `--claude-aliases {recommended}` | `optional` | `Use the family preset for Messages, Responses and Chat Completions. Messages has built-in family aliases by default.` |
 | `--log-model-name LOG_MODEL_NAME` | `optional, repeatable` | `Allow this exact diagnostic label in access logs. Other unknown models retain only a SHA-256 prefix.` |
 | `--codex-fallback-model MODEL` | `at most one in group 1` | `When every pool member is limited, paused or switched off at the service, continue new requests on Codex credits. Uses the same model if Codex has it, otherwise MODEL. Requires --allow-codex-credits.` |
-| `--codex-daily-limit N` | `optional` | `Most starts on Codex credits per UTC day for --codex-fallback-model, over all gateways of this home (default 5). Counts starts, not an amount: one start can cost any amount that the open Codex places allow.` |
+| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home (default 50, 0 switches it off). Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
 | `--idle-refresh-days N` | `at most one in group 2` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 2` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |

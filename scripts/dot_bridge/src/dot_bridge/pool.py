@@ -21,7 +21,7 @@ from filelock import Timeout
 
 from .profile_locks import FileLock
 from . import dot_limits, model_health, placement, replay
-from .pool_credits import MemberCredits, nothing_began, switched_off
+from .pool_credits import MARK_S, MemberCredits, StartsUsed, nothing_began, service_limit, switched_off
 from .gateway_share import RETURN, AccountPaused, ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
@@ -269,6 +269,7 @@ class Turn:
     placement_reason: str = ""
     _track_work: bool = False
     wait_exclusions: Callable | None = None
+    nothing_ran: Callable | None = None  # Notes on the disk that this turn ended without doing anything.
 
     @property
     def member(self) -> Member:
@@ -380,9 +381,20 @@ def _restart_once(dispatch):
                     turn = held.enter_context(dispatch(self, req, **options, dropped=how != "unsent"))
                     turn.restarted = how != "unsent"
             except BridgeError as exc:
-                if fallback and (refusal := fallback.answer(exc)):
+                if not fallback:
+                    raise
+                back = isinstance(exc, StartsUsed) and not fallback.refusal and not fallback.home
+                refusal = fallback.answer(exc)
+                if not (back and _portable(req) and options.get("environment", "none") == "none"):
+                    if refusal:
+                        raise refusal from exc
+                    raise
+                # Dot can take it. The history is complete, so the conversation goes on there at once.
+                fallback.home = True
+                try:
+                    turn = held.enter_context(dispatch(self, req, **options))
+                except StartsUsed:
                     raise refusal from exc
-                raise
             yield turn
 
     return route
@@ -817,8 +829,11 @@ class DotPool:
             environment,
             artifact_account,
         )
-        # The same input is the same request here, also with another request id or after a change of the pool.
-        start = digest("start", scope, explicit, payload_digest or fingerprint)
+        # The same input is the same message here, also with another request id, stream or cache key, or after a change
+        # of the pool.
+        message = digest(
+            "message", scope, explicit, previous, req.model, req.instructions, _prefixes(digest(scope), req.items)[-1:]
+        )
         outputs = [digest(i.get("call_id")) for i in req.items if i.get("type") in OUTPUT_TYPES]
         whole = full_history is True and _whole_history(req)
         with (
@@ -871,8 +886,15 @@ class DotPool:
                 return
             route = conv.route
             had_intent = bool(route.intent)
-            if fallback and had_intent and not route.intent.codex and route.intent.fingerprint == fingerprint:
-                fallback.mark(conv.store, start)  # Also for a submission from before the fallback was on.
+            if fallback:
+                fallback.bind(conv.store, message, MARK_S if explicit else replay.TTL)
+                if (
+                    had_intent
+                    and not route.intent.codex
+                    and route.intent.fingerprint == fingerprint
+                    and not fallback.payer()
+                ):
+                    fallback.mark("dot")  # Also for a submission from before the fallback was on.
             anew = whole and not previous and environment == "none"
             if dropped and anew and not route.intent and conv.prefix in tips:
                 # Only the history is left of this request, so any member can take it.
@@ -975,6 +997,19 @@ class DotPool:
                     and _portable(req)
                 )
 
+            def complete_history():
+                """Nothing of the conversation is lost if another payer goes on. An edited history counts too, but not
+                one that leaves out the answers."""
+                answers = any(i.get("type") == "message" and i.get("role") == "assistant" for i in req.items)
+                known = (
+                    not conv.prefix
+                    or matched
+                    and route.replayable
+                    or answers
+                    or any(i.get("type") in CALL_TYPES for i in req.items)
+                )
+                return not had_intent and not dropped and artifact_account is None and anew and known and _portable(req)
+
             def offers(m, candidate):
                 if m.account in off:
                     return False
@@ -1016,16 +1051,20 @@ class DotPool:
             codex_route = None
             # Keep the Dot lock, receipt indexes and history hashes across both payers.
             # A new binding ensures that no worker state crosses the change.
-            if route.codex_at or (route.intent and route.intent.codex):
+            # A message of no conversation that Codex may have run already stays with Codex as well.
+            lone = bool(fallback and not route.codex_at and not route.intent and fallback.payer() == "codex")
+            if route.codex_at or lone or (route.intent and route.intent.codex):
                 rested = not 0 <= time.time() - route.codex_at < RETURN
                 spent = bool(fallback and not route.intent and not continuing and fallback.spent())
-                if portable_switch() and (not fallback or rested or spent):
+                refusal = self._dot_refusal(digest(conv.scope, conv.key))
+                # Dot has to be open, or a new worker there would only take the history back and forth.
+                home = fallback and not lone and refusal is None and (rested or spent or not fallback.is_open())
+                if complete_history() and (not fallback or fallback.home or home and not continuing):
                     route = Route(config.revision)
                     revision_changed = True
                 elif not fallback:
                     raise PoolError("pool_replay_required")
                 else:
-                    refusal = self._dot_refusal(digest(conv.scope, conv.key))
                     if spent:
                         raise fallback.over(refusal)
                     known = (
@@ -1289,14 +1328,15 @@ class DotPool:
                         def unpaid(m):
                             if m.account in off:
                                 return "switched_off"
-                            if m.account in rejected_limits or dot_limits.blocked(
-                                dot_limits.health(m.profile.codex_home)
-                            ):
+                            # A test that runs or is due proves nothing: Dot can be open and only slow to answer.
+                            limit = dot_limits.health(m.profile.codex_home)
+                            tested = limit.get("probe_owner") or limit.get("probe_due")
+                            if m.account in rejected_limits or dot_limits.blocked(limit) and not tested:
                                 return "limit"
                             return "paused" if isinstance(self._closed_member(m), AccountPaused) else None
 
                         reasons = {unpaid(m) for m in config.members}
-                        if None not in reasons and not fallback.began(conv.store, start) and not fallback.spent():
+                        if None not in reasons and fallback.payer() != "dot" and not fallback.spent():
                             known = {dot_offers(m) for m in config.members}
                             if known != {False}:
                                 refusal = earliest_refusal(shut) if limited or shut else next(iter(off.values()), None)
@@ -1475,11 +1515,11 @@ class DotPool:
                         if self._closed or (deadline is not None and time.monotonic() >= deadline):
                             conv.save(route)
                             raise PoolError()
-                        marked = False
-                        if fallback and not intent.codex:
-                            # Before the submission: a lost connection or a dead gateway leaves the turn on Dot.
+                        before = None
+                        if fallback:
+                            # Before the submission: after a lost connection or a dead gateway the message keeps its payer.
                             try:
-                                marked = fallback.mark(conv.store, start)
+                                before = fallback.mark("codex" if intent.codex else "dot")
                             except PoolError:
                                 conv.save(route)
                                 raise
@@ -1488,9 +1528,8 @@ class DotPool:
                                 exchange = self._submit(submit, reattach, attempt)
                             except BridgeError as exc:
                                 if fallback and nothing_began(exc):
-                                    if marked:
-                                        fallback.unmark(conv.store, start)
-                                    fallback.started = False
+                                    fallback.unmark(before)
+                                    fallback.give_back()
                                 raise
                         except HistoryTooLarge:
                             conv.save(route)
@@ -1536,7 +1575,7 @@ class DotPool:
                                 route = replace(route, refused=True)
                             conv.save(route)
                             skipped.add(member.account)
-                            if fallback and not intent.codex:
+                            if fallback and not intent.codex and service_limit(exc) and nothing_began(exc):
                                 rejected_limits.add(member.account)
                                 if not pinned and len(skipped) == len(config.members) and portable_switch():
                                     continue
@@ -1648,6 +1687,7 @@ class DotPool:
                         placement_reason=plan.reason if plan else "",
                         _track_work=len(config.members) > 1,
                         wait_exclusions=wait_exclusions if incompatible else None,
+                        nothing_ran=(lambda: fallback.mark("ended")) if fallback and not intent.codex else None,
                     )
                     return
 

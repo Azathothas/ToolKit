@@ -25,6 +25,9 @@ WINDOW_CHECK_S = 30.0
 SPACING_S = 1.0
 # An account that serves, but refused this request, gets it again after this time.
 AGAIN_S = 60.0
+# A reset further away than this is longer than a user waits. Then a second payer may take the request.
+FAR_S = 60.0
+LOOK_S = 10.0
 MAX_WAITING = 256
 PROBE_TIMEOUT_S = 90.0
 
@@ -59,6 +62,8 @@ class Wait:
         self.retry_at = None
         self.ready_since = None
         self.reason = "limit"
+        self.second_payer = False  # Other credits may take it: no turn of it began, or the turn provably did nothing.
+        self.looked = self.started
         self.all_accounts = False
         self.noted, self.noted_at = None, 0.0  # The reason in the access log, and when it was written.
 
@@ -102,6 +107,7 @@ class LimitWaits:
         self._codex_paused = codex_paused
         self._policies = policies
         self.refresh_members = None
+        self.second_payer_open = None
         self.report = None
         self._changed = threading.Lock()
         self._waiting = []
@@ -283,6 +289,9 @@ class LimitWaits:
         with self._changed:
             codex_waits = [(w, w.codex_homes()) for w in self._waiting if w.codex_homes]
             watching_shares = any(w.share_policies for w in self._waiting)
+            look = time.monotonic()
+            asking = any(w.second_payer and look - w.looked >= LOOK_S for w in self._waiting)
+        other_open = bool(asking and self.second_payer_open and self.second_payer_open())
         policies = self._policies() if watching_shares and self._policies else None
         codex_open = policies is None or policies.get(("codex", "all"), (0, None))[0] > 0
         # Read each member once per scheduler tick, however many requests are held.
@@ -359,6 +368,17 @@ class LimitWaits:
                     or able
                     and now - wait.released >= AGAIN_S
                 )
+                # No Dot account can take it soon, and the other credits have room.
+                other = (
+                    not available
+                    and other_open
+                    and wait.second_payer
+                    and now - wait.looked >= LOOK_S
+                    and (not wait.retry_at or _seconds(wait.retry_at) - dot_limits.time.time() > FAR_S)
+                )
+                if other and release is None and now >= wait.not_before:
+                    wait.looked, release = now, (wait, able)
+                    continue
                 if not available:
                     wait.ready_since = None
                     continue

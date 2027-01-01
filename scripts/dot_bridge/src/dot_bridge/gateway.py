@@ -52,6 +52,7 @@ from .auth import load_refresh_report
 from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, require_codex_credits
 from .gateway_client import _valid_proof, verified_connection
 from .errors import AuthError, BridgeError, ValidationError
+from .pool_credits import DAILY_STARTS
 from .fileio import atomic_replace, atomic_write_text, read_shared, read_shared_bytes
 from .registry import process as bridge_env
 from .runtime_env import locate_refresh_codex, terminate_process_tree, version_advisories, windows_start
@@ -150,7 +151,7 @@ class GatewaySettings:
     dot_pool: str | None = None
     codex_models: tuple[str, ...] = ()
     codex_fallback_model: str | None = None
-    codex_daily_limit: int = 5
+    codex_daily_limit: int = DAILY_STARTS
     address_family: str | None = None
     log_level: str | None = None
     diagnostic_log_file: str | None = None
@@ -335,7 +336,7 @@ def gateway_settings(
     ):
         raise ValidationError("Use one model slug for --codex-fallback-model.")
     if codex_daily_limit is not None and (
-        not codex_fallback_model or type(codex_daily_limit) is not int or codex_daily_limit < 1
+        not codex_fallback_model or type(codex_daily_limit) is not int or codex_daily_limit < 0
     ):
         raise ValidationError("Use a positive --codex-daily-limit with --codex-fallback-model.")
     if (codex_models or codex_fallback_model) and not (dot_pool and allow_codex_credits):
@@ -473,7 +474,7 @@ def gateway_settings(
         dot_pool=dot_pool,
         codex_models=tuple(codex_models),
         codex_fallback_model=codex_fallback_model,
-        codex_daily_limit=codex_daily_limit or 5,
+        codex_daily_limit=DAILY_STARTS if codex_daily_limit is None else codex_daily_limit,
         usage_passthrough=usage_passthrough and billing_of(mode) == "dot",
         expose_max_models=expose_max_models,
         allow_codex_credits=bool(allow_codex_credits),
@@ -905,6 +906,8 @@ def pool_models(home):
 
 def require_dot_settings(settings: dict[str, Any]) -> None:
     """Saved settings describe a route. They cannot authorize a new command."""
+    if _pool_credits(settings):
+        return  # `gateway configure` took this consent for the named models or the daily messages of a pool.
     if (
         settings.get("mode", DEFAULT_MODE) not in ("worker", "room", "dots-only")
         or settings.get("allow_codex_credits", False) is not False
@@ -930,7 +933,7 @@ def _managed_record(home: Path, base: str, dot_only: bool) -> dict[str, Any]:
                 "The gateway uses a Codex plane. Run dot_bridge gateway stop. "
                 f"Then run dot_bridge gateway start --mode worker --port {port}."
             )
-        if record["settings"].get("allow_codex_credits"):
+        if record["settings"].get("allow_codex_credits") and not _pool_credits(record["settings"]):
             raise ValidationError(
                 "The gateway allows Codex credits. Run dot_bridge gateway stop. "
                 f"Run dot_bridge gateway start --mode {record['mode']} --port {port} without --allow-codex-credits."
@@ -1639,19 +1642,24 @@ def _spawn_child(argv: list[str], log: Any, env: dict[str, str]) -> tuple[subpro
 
 
 def fallback_status(home, settings):
-    """Starts are counted, not amounts, so no field may look like an amount."""
+    """Messages are counted, not amounts, so no field may look like an amount."""
     from .gateway_share import Shares
 
     if not settings.codex_fallback_model:
         return {"enabled": False}
-    out = dict(enabled=True, model=settings.codex_fallback_model, starts_per_day=settings.codex_daily_limit)
+    out = dict(
+        enabled=settings.codex_daily_limit > 0,
+        model=settings.codex_fallback_model,
+        messages_per_day=settings.codex_daily_limit,
+    )
     try:
         usage = Shares(home).fallback_usage(settings.codex_daily_limit)
     except BridgeError as exc:
         return dict(out, error=f"{exc} Until then no request goes on with Codex credits.")
     return dict(
         out,
-        starts_today=usage["used"],
+        used_today=usage["used"],
+        left_today=usage["left"],
         stepped_in_at=usage["since"],
         reason=usage["reason"],
         resets_at=usage["reset"],
@@ -2042,8 +2050,8 @@ def manage(
                 raise ValidationError("gateway token requires this home's managed loopback provider.")
             expected = int(match[1])
             options = _saved_settings(home)
-            if not _pool_credits(options):
-                require_dot_settings(options)
+            # Our gateway runs: what it does counts, not what its next start would do.
+            require_dot_settings(_read_record(root / "managed.json")["settings"] if _active(root) else options)
             if options:
                 settings_env = {}
             mode = options.pop("mode", DEFAULT_MODE)
@@ -2503,7 +2511,7 @@ def add_idle_refresh_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
-STARTS_NOTE = "This counts starts, not an amount. One start can cost any amount that the open Codex places allow."
+STARTS_NOTE = "Each message that Codex answers counts as one. This is no amount: one message can cost any amount."
 
 
 def add_pool_fallback(parser, *, managed=False):
@@ -2520,8 +2528,9 @@ def add_pool_fallback(parser, *, managed=False):
         "--codex-daily-limit",
         type=int,
         metavar="N",
-        help="Most starts on Codex credits per UTC day for --codex-fallback-model, over all gateways of this home "
-        "(default 5). Counts starts, not an amount: one start can cost any amount that the open Codex places allow.",
+        help="Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this "
+        f"home (default {DAILY_STARTS}, 0 switches it off). Each message that Codex answers counts as one, also each "
+        "separate request of a program, like a title. One message can cost any amount.",
     )
 
 

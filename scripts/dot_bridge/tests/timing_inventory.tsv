@@ -1550,6 +1550,12 @@ test_pool_accounts.py	445	test_voluntary_move_needs_no_catalog_fetch	dot_bridge.
 test_pool_fallback.py	202	test_a_lost_dot_submission_never_reaches_codex	MAX_OUTAGE_S	2.0
 test_pool_fallback.py	203	test_a_lost_dot_submission_never_reaches_codex	MAX_UNCERTAIN_S	0.5
 test_pool_fallback.py	227	test_a_lost_dot_submission_never_reaches_codex	time.sleep	0.3
+test_pool_fallback.py	483	test_the_proof_needs_every_sign	dict(first_output_ms)	0.005
+test_pool_fallback.py	544	test_a_client_that_left_gets_no_second_payer	time.sleep	0.5
+test_pool_fallback.py	552	test_a_gateway_that_dies_between_the_payers_runs_nothing_twice	MAX_OUTAGE_S	1.0
+test_pool_fallback.py	553	test_a_gateway_that_dies_between_the_payers_runs_nothing_twice	MAX_UNCERTAIN_S	0.5
+test_pool_fallback.py	602	test_a_message_that_waits_for_dot_looks_at_codex_again	LOOK_S	0.2
+test_pool_fallback.py	612	test_a_message_that_waits_for_dot_looks_at_codex_again	time.sleep	1.5
 test_pool_recovery.py	228	Service.attach	events.get(timeout)	0.02
 test_pool_recovery.py	279	Gateway.__init__	__init__(confirm_wait_seconds)	0.0
 test_pool_recovery.py	315	h	MAX_UNCERTAIN_S	1.0

@@ -794,14 +794,17 @@ class Shares:
                 )
             return result
 
-    def fallback_usage(self, limit, *, reason=None):
-        """Today's starts of pool requests on Codex credits. `reason` takes one. All gateways of this home share them."""
-        with self.transaction(preview=reason is None) as db:
+    def fallback_usage(self, limit, *, reason=None, give_back=None):
+        """Today's messages of pool requests that Codex credits answer. `reason` takes one. `give_back`: the day of one
+        that the service provably refused. All gateways of this home share them."""
+        with self.transaction(preview=reason is None and give_back is None) as db:
             now = time.time()
             day = int(now // 86400)
             db.execute(
                 "CREATE TABLE IF NOT EXISTS fallback(day INTEGER PRIMARY KEY, used INTEGER, since REAL, reason TEXT)"
             )
+            if give_back is not None:
+                db.execute("UPDATE fallback SET used=used-1 WHERE day=? AND used>0", (give_back,))
             row = db.execute("SELECT used,since,reason FROM fallback WHERE day=?", (day,)).fetchone()
             used, since, why = row or (0, None, None)
             reserved = bool(reason and used < limit)
@@ -809,11 +812,14 @@ class Shares:
                 used += 1
                 if not since or reason not in ("continuation", why):
                     since, why = now, reason
-                db.execute("DELETE FROM fallback WHERE day<?", (day - 1,))
+                # Not only yesterday: a clock that jumps ahead and back must not begin the count of today again.
+                db.execute("DELETE FROM fallback WHERE day<?", (day - 400,))
                 db.execute("INSERT OR REPLACE INTO fallback VALUES (?,?,?,?)", (day, used, since, why))
             return dict(
+                day=day,
                 limit=limit,
                 used=used,
+                left=max(0, limit - used),
                 since=timestamp(since) if since else None,
                 reason=why,
                 reset=timestamp((day + 1) * 86400),

@@ -2,14 +2,24 @@
 """Per-member billing for a model explicitly assigned both types of credits."""
 
 import logging
+import sqlite3
 import time
 from datetime import datetime
 
 from . import codex_limits, dot_limits
-from .errors import BridgeError, PolicyRefusal, ValidationError, WorkspaceCreditsExhaustedError
+from .errors import (
+    AsbRpcError,
+    BridgeError,
+    PolicyRefusal,
+    UsageLimitExceededError,
+    ValidationError,
+    WorkspaceCreditsExhaustedError,
+)
 
 log = logging.getLogger(__name__)
-DAILY_STARTS = 5
+DAILY_STARTS = 50
+# So long the same message of one conversation keeps the payer that may have run it.
+MARK_S = 7 * 86400
 
 
 class MemberCredits:
@@ -47,12 +57,12 @@ def assignments(entries, models, members):
 
 
 class StartsUsed(BridgeError):
-    """No start on Codex credits is left today, or nobody can count them. Nothing was sent."""
+    """No message on Codex credits is left today, or nobody can count them. Nothing was sent."""
 
     before_dispatch = True
 
     def __init__(self):
-        super().__init__("No start on Codex credits is left today.", code="pool_limited")
+        super().__init__("No message on Codex credits is left today.", code="pool_limited")
 
 
 def switched_off(exc):
@@ -60,15 +70,95 @@ def switched_off(exc):
     return isinstance(exc, WorkspaceCreditsExhaustedError) or getattr(exc, "account_off", False) is True
 
 
+def service_limit(exc):
+    """The service itself named the usage limit. The record of an earlier one, or a test that runs, does not."""
+    while exc is not None:
+        if isinstance(exc, UsageLimitExceededError) and (exc.status_code is not None or exc.rpc_code is not None):
+            return True
+        exc = exc.__cause__
+    return False
+
+
 def nothing_began(exc):
     """This refusal proves that the submission started no turn. In doubt it does not."""
+    chain = []
+    while exc is not None and exc not in chain:
+        chain.append(exc)
+        exc = exc.__cause__
+    exc = chain[0]
+    if any(getattr(e, "names_a_turn", False) is True for e in chain):
+        return False
+    # A conflict or an aborted call can follow a turn that runs. Only a plain refusal says that none does.
+    sent = next((e for e in chain if isinstance(e, AsbRpcError) and str(e.method).endswith("AddUserMessage")), None)
+    if sent and (sent.status_code is not None or sent.rpc_code is not None) and not switched_off(exc):
+        if sent.status_code not in (400, 403, 429) and not (
+            str(sent.rpc_code).upper() in ("8", "RESOURCE_EXHAUSTED") and sent.status_code in (None, 200)
+        ):
+            return False
     if how := getattr(exc, "how", None) or getattr(exc, "turn_closed", None):
         return how == "unsent"
     if exc.code == "cyber_policy" or getattr(exc, "output_seen", False) is not False:
         return False
     if str(getattr(exc, "details", {}).get("admission", "")).endswith("_STARTED"):
         return False
-    return getattr(exc, "submission", None) == "rejected" or getattr(exc, "before_dispatch", False) is True
+    if getattr(exc, "before_dispatch", False) is True:
+        return True
+    return getattr(exc, "submission", None) == "rejected"
+
+
+def missing_proof(exchange, receipt):
+    """What is missing to prove that the service ended this turn with its usage limit and that the turn did nothing.
+
+    None: nothing, so another payer may take the message. What cannot be read counts as missing."""
+    from . import replay
+    from .asb import scoped_items, turn_status_class
+    from .upstream import request_deadline
+
+    handle, binding = exchange.handle, exchange.binding
+    turn, session = getattr(handle, "turn_id", None), getattr(handle, "session", None)
+    cause = getattr(handle, "upstream_error", None)
+    if not turn or not session or getattr(handle, "status", None) != "failed":
+        return "the turn did not end"
+    if (
+        not isinstance(cause, UsageLimitExceededError)
+        or "USAGE_LIMIT_EXCEEDED" not in str(cause.codex_error_info).upper()
+    ):
+        return "no typed limit"
+    if (
+        exchange._output_seen
+        or getattr(handle, "first_output_ms", -1) is not None
+        or getattr(handle, "partial_text", None) != ""
+        or binding.calls
+        or binding.paused
+        or any(v for k, v in (handle.usage or {}).items() if k.endswith("_tokens"))
+    ):
+        return "the turn did something"
+    # Without the receipt nobody knows the turn that was the last one before.
+    saved = receipt.data if receipt else {}
+    if saved.get("turn_id") != turn or saved.get("attempted") or receipt.events:
+        return "the receipt is of another turn"
+    try:
+        with request_deadline(time.monotonic() + PROOF_S):
+            turns = replay.recent_turns(session) or []
+            if not turns or turns[0]["id"] != turn or turn_status_class(turns[0].get("status")) != "failed":
+                return "the list does not show the end of this turn"
+            # The one before it was there already, so this submission made no other turn.
+            if (turns[1]["id"] if len(turns) > 1 else None) != saved.get("baseline"):
+                return "the list shows another turn"
+            items = [entry.get("item", entry) for entry in scoped_items(session.pool.asb, session.thread_id, turn)]
+    except PolicyRefusal:
+        raise
+    except (BridgeError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return f"the list cannot be read ({type(exc).__name__})"
+    if all(
+        isinstance(item.get("userMessage"), dict) and not item.keys() - {"userMessage", "id", "turnId", "threadId"}
+        for item in items
+    ):
+        return None
+    return "the turn has items"
+
+
+PROOF_S = 10.0
 
 
 class Fallback:
@@ -76,16 +166,18 @@ class Fallback:
 
     `route`: gives the Codex router (True) or the Dot router (False) to the rest of the request."""
 
-    def __init__(self, model, route, shares, limit, *, fresh):
+    def __init__(self, model, route, shares, limit, *, is_open=lambda: True):
         self.model = model
         self.route = route
         self.shares = shares
-        self.limit = limit or DAILY_STARTS
-        self.fresh = fresh
+        self.limit = DAILY_STARTS if limit is None else limit
+        self.is_open = is_open
+        self.fresh = True
+        self.home = False  # No message on Codex credits is left, so a complete history goes back to Dot at once.
         self.leave()
 
     def leave(self):
-        self.reason = self.refusal = None
+        self.reason = self.refusal = self.day = None
         self.started = False
         return self.route(False)
 
@@ -93,44 +185,57 @@ class Fallback:
         self.reason, self.refusal = reason, refusal
         return self.route(True)
 
+    def why(self):
+        """Why Codex pays, in the words of the status: limit, paused, switched_off, or `continuation` of a conversation."""
+        return self.reason
+
     def spent(self):
-        """Nobody can prove that a start is left."""
+        """Nobody can prove that a message is left."""
         try:
-            return self.shares.fallback_usage(self.limit)["used"] >= self.limit
-        except BridgeError as exc:
-            log.warning("The daily starts on Codex credits cannot be read, so none is used: %s", exc)
+            return self.shares.fallback_usage(self.limit)["left"] <= 0
+        except UNREADABLE as exc:
+            log.warning("The daily messages on Codex credits cannot be read, so none is sent: %s", exc)
             return True
 
     def reserve(self):
-        """Count a start before its submission. An uncertain one can have begun, so nothing gives it back."""
+        """Count a message before its submission. An uncertain one can have begun, so nothing gives it back."""
         try:
-            reserved = self.shares.fallback_usage(self.limit, reason=self.reason)["reserved"]
-        except BridgeError as exc:
-            log.warning("The daily starts on Codex credits cannot be counted, so none is used: %s", exc)
+            usage = self.shares.fallback_usage(self.limit, reason=self.reason)
+        except UNREADABLE as exc:
+            log.warning("The daily messages on Codex credits cannot be counted, so none is sent: %s", exc)
             raise StartsUsed() from exc
-        if not reserved:
+        if not usage["reserved"]:
             raise StartsUsed()
-        self.started = True
+        self.started, self.day = True, usage["day"]
+
+    def give_back(self):
+        """The service refused this message and ran nothing."""
+        if self.day is not None:
+            try:
+                self.shares.fallback_usage(self.limit, give_back=self.day)
+            except UNREADABLE as exc:
+                log.warning("A refused message on Codex credits stays counted: %s", exc)
+        self.started, self.day = False, None
 
     def over(self, refusal):
-        """The answer when no start is left: the one of Dot, or the time of the next start if Dot is open."""
-        from .affinity import PoolError
-
+        """The answer when no message is left: the one of Dot, or the way back to it if Dot is open."""
         if refusal:
             return refusal
         try:
             reset = self.shares.fallback_usage(self.limit)["reset"]
             wait = datetime.fromisoformat(reset).timestamp() - time.time()
-        except BridgeError:
+        except UNREADABLE:
             reset, wait = None, 60
-        exc = PoolError(
-            "pool_limited",
+        from .affinity import PoolError
+
+        return PoolError(
+            "gateway_share_limit",
             status_code=429,
             retry_after=wait,
+            message=f"This conversation runs on Codex credits, and none of the {self.limit} messages for today is left"
+            f"{f' until {reset}' if reset else ''}. Dot can take work again. Send the complete history with this "
+            "request, or start a new conversation, and it goes on with Dot.",
         )
-        if reset:
-            exc.limit_fields = {"retry_after": reset}
-        return exc
 
     def answer(self, exc):
         """The refusal of Dot, if Codex did not take over after all. None: the error is the answer."""
@@ -144,34 +249,44 @@ class Fallback:
         self.leave()
         return refusal
 
+    def bind(self, store, key, hold):
+        """The message that this request sends: the same input is the same message, whatever else a repeat changes."""
+        self.store, self.key, self.hold = store, key, hold
+
+    def payer(self):
+        """Who may have run this message: None, `dot` or `codex`. `ended`: Dot took it and provably did nothing."""
+        try:
+            with self.store.transaction() as db:
+                self._marks(db)
+                row = db.execute("SELECT payer FROM pool_payers WHERE id=?", (self.key,)).fetchone()
+                return row and row[0]
+        except BridgeError:
+            return "dot"  # Nobody can read it, so nobody else may run it.
+
+    def mark(self, payer):
+        """Written before the submission. Returns what it said before, for `mark` after a proven refusal."""
+        with self.store.transaction() as db:
+            self._marks(db)
+            row = db.execute("SELECT payer FROM pool_payers WHERE id=?", (self.key,)).fetchone()
+            if payer is None:
+                db.execute("DELETE FROM pool_payers WHERE id=?", (self.key,))
+            else:
+                db.execute(
+                    "INSERT OR REPLACE INTO pool_payers VALUES (?,?,?)", (self.key, time.time() + self.hold, payer)
+                )
+            return row and row[0]
+
+    def unmark(self, before):
+        try:
+            self.mark(before)
+        except BridgeError:
+            pass  # A mark that stays keeps the message with its payer.
+
     @staticmethod
     def _marks(db):
-        db.execute("CREATE TABLE IF NOT EXISTS dot_starts(id TEXT PRIMARY KEY, expires REAL)")
-        db.execute("CREATE INDEX IF NOT EXISTS dot_expiry ON dot_starts(expires)")
-        db.execute("DELETE FROM dot_starts WHERE expires<=?", (time.time(),))
+        db.execute("CREATE TABLE IF NOT EXISTS pool_payers(id TEXT PRIMARY KEY, expires REAL, payer TEXT)")
+        db.execute("CREATE INDEX IF NOT EXISTS pool_payers_expiry ON pool_payers(expires)")
+        db.execute("DELETE FROM pool_payers WHERE expires<=?", (time.time(),))
 
-    def mark(self, store, key):
-        """Dot can have begun this request from now on. True if no earlier submission says so already."""
-        from . import replay
 
-        with store.transaction() as db:
-            self._marks(db)
-            new = not db.execute("SELECT 1 FROM dot_starts WHERE id=?", (key,)).fetchone()
-            db.execute("INSERT OR REPLACE INTO dot_starts VALUES (?,?)", (key, time.time() + replay.TTL))
-        return new
-
-    def unmark(self, store, key):
-        try:
-            with store.transaction() as db:
-                db.execute("DELETE FROM dot_starts WHERE id=?", (key,))
-        except BridgeError:
-            pass  # A mark that stays keeps the request on Dot.
-
-    def began(self, store, key):
-        """Dot can have begun this request. Also true if nobody can read the marks."""
-        try:
-            with store.transaction() as db:
-                self._marks(db)
-                return db.execute("SELECT 1 FROM dot_starts WHERE id=?", (key,)).fetchone() is not None
-        except BridgeError:
-            return True
+UNREADABLE = (BridgeError, sqlite3.Error, TypeError, ValueError, KeyError)

@@ -170,7 +170,13 @@ def last_edge_block(home: Path) -> bool:
 def _account_off(response):
     """The text names the account itself as switched off. A plan, a region or a model is no such reason."""
     words = re.sub(r"[_-]+", " ", response.text[:4096].lower())
-    return bool(re.search(r"\baccount (?:is |has been |was )?(?:disabled|deactivated|suspended)\b", words))
+    # At the start of a sentence or value. "Model x for this account is disabled" speaks of a model.
+    return bool(
+        re.search(
+            r"(?:^|[\"'.:] ?)(?:your |this |the )?account (?:is |has been |was )?(?:disabled|deactivated|suspended)\b",
+            words,
+        )
+    )
 
 
 def check_status(auth, response) -> None:
