@@ -196,6 +196,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
 
     ended = None if configurations_only else Listing(manager, account, offline=offline)
 
+    receipts_here = set()
+
     def add_configurations():
         selection = read("profile selection", lambda: read_selection(home), None)
         pending = read("snapshot journal", lambda: _pending_record(_snapshot_pending(home)), {})
@@ -253,6 +255,11 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 uses[ident] = f"Lease {handle} is on record ({lease.get('state') or 'unverified'})."
             elif source != "default:named" and not source.endswith(":base"):
                 unknown = True
+        from .compute_guest_bake import older_image
+
+        history = read("publications", lambda: _pending_record(home / ".dot_bridge" / "cloud-readiness.json"), {})
+        published_here = history.get("publications")
+        images = published_here if isinstance(published_here, dict) else {}
         for cfg in configs:
             if _field(cfg, "is_owner") is not True:
                 continue
@@ -276,6 +283,10 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             state = "ready" if is_ready(cfg) else "present"
             command, effect = (["configuration", "select", "default"], "Clear selection") if selected else (None, None)
             extra = {}
+            if ident in receipts and isinstance(images.get(ident), dict):
+                receipts_here.add(ident)
+                if older := older_image(images[ident]):
+                    extra["guest_image"] = older
             if making:
                 state, found = making
                 linked = True
@@ -308,6 +319,21 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             summary = f"{marks[True]} linked, {marks[False]} more owned at the service."
             if marks[None]:
                 summary += f" {marks[None]} with an unknown link."
+        older = {row["name"]: row["guest_image"] for row in rows if "guest_image" in row}
+        images = {}
+        if older:
+            from .compute_guest_bake import older_images_text
+
+            names = sorted(older, key=lambda name: (len(name), name))
+            argv = [launcher, "--codex-home", str(home), "configuration", "update", "--compute-configuration", names[0]]
+            found = dict(
+                count=len(older),
+                published=len(receipts_here),
+                names=names,
+                start_fetches_mb=max(seen["start_fetches_mb"] for seen in older.values()),
+            )
+            images = {"older_images": {**found, "update_argv": argv}}
+            summary += " " + older_images_text(found, _display_command(argv)["action"])
         return dict(
             status="partial" if errors else "complete",
             summary=summary,
@@ -318,6 +344,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             unknown_link_count=marks[None],
             errors=errors,
             error_classes=error_classes,
+            **images,
             **sign_in,
         )
 

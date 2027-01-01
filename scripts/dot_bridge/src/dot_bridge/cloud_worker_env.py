@@ -2349,7 +2349,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 manifest=record["manifest"],
                 **({"namespace_helper": record["namespace_helper"]} if "namespace_helper" in record else {}),
                 **({"guest_inbox": record["guest_inbox"]} if "guest_inbox" in record else {}),
-                **{key: record[key] for key in ("guest_inbox_core", "proxy_ca") if key in record},
+                **{key: record[key] for key in ("guest_inbox_core", "guest_files", "proxy_ca") if key in record},
             )
             _write_journal(path, history)
     try:
@@ -2629,7 +2629,8 @@ def _proxy_ca_receipt():
     return proxy_ca_receipt()
 
 
-def published_manifest(asb, home, cfg, spec):
+def published_manifest(asb, home, cfg, spec, *, older=False):
+    """`older`: also an image whose guest files are those of an earlier program. `compute up` works with it."""
     from .container_lock import compute_root
 
     history = _pending_record(home / ".dot_bridge" / "cloud-readiness.json")
@@ -2648,7 +2649,7 @@ def published_manifest(asb, home, cfg, spec):
         and str(record["revision"]) == str(_field(cfg, "version_revision"))
         and record.get("recipe") == hashlib.sha256(spec.install_script.encode()).hexdigest()
         and _HEX64.fullmatch(str(record.get("manifest", "")))
-        and _inbox_matches(record)
+        and (older or _inbox_matches(record))
     ):
         return record
     return None
@@ -3310,6 +3311,15 @@ def _cloudenv_command(
         rebake = False
         if config_name is not None and report["ok"]:
             publication = published_manifest(asb, home, cfg, spec)
+            from .compute_guest_bake import inbox_args, older_image
+
+            if (
+                not publication
+                and not inbox_args()
+                and (before := published_manifest(asb, home, cfg, spec, older=True))
+            ):
+                if seen := older_image(before):
+                    publication, report["guest_image"] = before, seen
             report["checks"]["manifest_published"] = bool(publication)
             if publication:
                 report["manifest_sha256"] = publication["manifest"]
@@ -3326,7 +3336,22 @@ def _cloudenv_command(
             if config_name is None:
                 report["resolves_to"] = resolve(asb, home, use_cache=False).public()
             _show_cleanup(report, asb, home, config_id)
-            if revision := _upgrade_revision(cfg, spec):
+            if seen := report.get("guest_image"):
+                from .compute_guest_bake import older_text
+                from .owned_compute import _display_command
+
+                args = [launcher_command(), "--codex-home", str(home.resolve()), "configuration", "update"]
+                args += ["--compute-configuration", config_name]
+                if revision := _upgrade_revision(cfg, spec, rebake=True):
+                    args += ["--if-release", revision]
+                    report.update(upgrade_available=True, upgrade_revision=revision)
+                report.update(
+                    action=f"{older_text(seen)} configuration update makes it current, in {COMPUTE_IMAGE_MINUTES} minutes.",
+                    next_argv=args,
+                    next_call=_display_command(args)["action"],
+                )
+                report["suggested_action"] = report["action"]
+            elif revision := _upgrade_revision(cfg, spec):
                 report.update(upgrade_available=True, upgrade_revision=revision, upgrade_note=UPGRADE_NOTE)
         else:
             report["status"] = "publication_pending" if report["publication_pending"] else "unverified"
@@ -3855,7 +3880,7 @@ def _build_snapshot(
             clock=clock,
         )
         _require_setup(boot)
-        from .compute_guest_bake import inject
+        from .compute_guest_bake import image_files, inject
 
         _stage("adding the guest inputs")
         helper = inject(environments, lease, config_id)
@@ -3901,7 +3926,7 @@ def _build_snapshot(
                 manifest=manifest,
                 **({"namespace_helper": helper} if helper else {}),
                 **({"proxy_ca": proxy_ca} if (proxy_ca := _proxy_ca_receipt()) else {}),
-                **({"guest_inbox_core": core} if (core := _desired_core()) else {}),
+                **({"guest_inbox_core": core, "guest_files": image_files()} if (core := _desired_core()) else {}),
                 generation=req["idempotency_key"],
                 created=time.time(),
                 onboarding_thread=lease["onboarding_thread"],

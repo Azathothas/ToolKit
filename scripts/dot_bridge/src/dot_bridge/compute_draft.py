@@ -112,7 +112,9 @@ def verify_publication(manager, config_id, cfg, published, spec):
         and published.get("recipe") == hashlib.sha256(spec.install_script.encode()).hexdigest()
         and hashlib.sha256((field(cfg, "install_script") or "").encode()).hexdigest() == published["recipe"]
         and verify(cfg, spec)["ok"],
-        "Stale or foreign compute publication. Verify the exact configuration.",
+        "Stale or foreign compute publication: this profile has no current receipt of this image, or its setup is that "
+        "of another version. This makes the image again: dot_bridge configuration update --compute-configuration "
+        f'"{(cfg or {}).get("name")}"',
     )
     _, _, unfinished = publication_journal(manager.home, published["name"], config_id)
     require(not unfinished, "Compute publication is unfinished.")

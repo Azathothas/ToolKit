@@ -13,16 +13,20 @@ from types import SimpleNamespace
 
 import history
 import pytest
+from test_cloud_worker_env import FakeAsb as ConfigAsb
+from test_compute_config import ready_config
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_guest_supervisor import bash, vm  # noqa: F401
 
+from dot_bridge import cloud_worker_env as cwe
 from dot_bridge import compute_guest as guest
 from dot_bridge import compute_guest_bake as bake
-from dot_bridge import compute_repeat
+from dot_bridge import compute_repeat, updater
 from dot_bridge.errors import BridgeError
 from dot_bridge.guest_kit import release_cache
 
 linux = pytest.mark.skipif(sys.platform != "linux", reason="These programs run in the container.")
+NAME = cwe.COMPUTE_CONFIG_NAME
 CA = "c" * 64
 KERNEL = b"the repaired kernel" * 1000
 # What changed since the images of 0.2.4. The disk and one list have another address and the same digest.
@@ -293,3 +297,79 @@ run
     code, said = bash(vm, body, timeout=30)
     assert code == 0, said
     assert (vm / "lives").read_text().split()[::2] == [sha(b"the old kernel")] * 2
+
+
+def receipt(cfg, **files):
+    spec = cwe.build_spec()
+    return dict(
+        config=cfg["id"],
+        name=cfg["name"],
+        version=cfg["version_id"],
+        revision=int(cfg["version_revision"]),
+        manifest="1" * 64,
+        recipe=sha(spec.install_script.encode()),
+        guest_inbox="2" * 64,
+        guest_inbox_core="3" * 64,
+        **files,
+    )
+
+
+@pytest.fixture
+def account(tmp_path, monkeypatch):
+    from dot_bridge import container_lock
+
+    cfg = ready_config(name=NAME, version_revision=4)
+    asb = ConfigAsb([cfg])
+    monkeypatch.setattr(container_lock, "compute_root", lambda home, asb: home / "account")
+    monkeypatch.setattr(cwe, "_show_cleanup", lambda *a: None)
+
+    def publish(**files):
+        path = tmp_path / ".dot_bridge/cloud-readiness.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"account": "account", "publications": {cfg["id"]: receipt(cfg, **files)}}))
+
+    def verify():
+        args = SimpleNamespace(configuration_action="verify", config_name=NAME)
+        with bake.requested(args):
+            return cwe.cloudenv_command(asb, tmp_path, "verify", config_name=NAME)
+
+    return SimpleNamespace(home=tmp_path, asb=asb, cfg=cfg, publish=publish, verify=verify)
+
+
+def test_verify_says_that_an_older_image_works_and_what_a_start_fetches(account, program, monkeypatch):
+    monkeypatch.setattr(bake, "inputs", lambda folder=None: {**program.own, "proxy-ca.sha256": b""})
+    account.publish()
+    report, code = account.verify()
+    assert code == 0 and report["ok"] and report["checks"]["manifest_published"]
+    assert report["guest_image"] == {"state": "older", "start_fetches": FETCHED, "start_fetches_mb": 49}
+    assert "it works" in report["action"] and "49 MB more" in report["action"]
+    assert report["next_argv"][-5:-1] == ["update", "--compute-configuration", NAME, "--if-release"]
+    account.publish(guest_files={"setup.sh": sha(program.own["setup.sh"]), "kit.pin": sha(program.own["kit.pin"])})
+    report, code = account.verify()
+    assert "guest_image" not in report
+
+
+def test_an_update_names_the_older_images_once(account, program, capsys):
+    account.publish()
+    line = updater.older_images_line(account.home, "dot_bridge")
+    assert line.startswith("1 of 1 published images are older than this program. They work") and "49 MB" in line
+    assert "configuration update --compute-configuration" in line and "\n" not in line
+    held = {"setup.sh": sha(program.own["setup.sh"]), "kit.pin": sha(program.own["kit.pin"]), "releases": []}
+    account.publish(guest_files=held)
+    assert updater.older_images_line(account.home, "dot_bridge") is None
+    assert updater.older_images_line(account.home / "none", "dot_bridge") is None
+
+
+def test_the_receipt_of_a_new_image_names_its_files():
+    with bake.requested(SimpleNamespace(configuration_action="update", config_name=NAME)):
+        held = bake.image_files()
+    assert bake.older_image({"guest_inbox_core": "x", "guest_files": held}) is None
+    assert set(held["releases"]) == {d for d, _ in release_cache.wanted(bake.inputs()["kit.pin"].decode()).values()}
+
+
+def test_a_refused_publication_names_the_command(lease):  # noqa: F811
+    from dot_bridge import compute_draft
+
+    with pytest.raises(BridgeError, match="Stale or foreign") as refused:
+        compute_draft.verify_publication(lease.m, lease.cfg["id"], lease.cfg, None, cwe.build_spec())
+    assert f'configuration update --compute-configuration "{lease.cfg["name"]}"' in str(refused.value)

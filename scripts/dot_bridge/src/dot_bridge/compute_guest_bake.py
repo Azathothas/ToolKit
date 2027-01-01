@@ -46,10 +46,89 @@ def packaged_inputs():
 
 # The size in MB of each file that a guest needs, for a forecast. A published digest says nothing about it.
 SIZES = {"linux": 48.3, "passt": 0.4, "root.ext4.zst": 431.5}
+# What the images of 0.2.0 to 0.2.4 hold. Their receipts name no files.
+EARLIER_RELEASES = frozenset(
+    {
+        "e50f96ed036180240d4f1870450d1ba0e632e7737bce00b6585d30c64e2a984b",  # PinnedSha256
+        "4d979dfedbcb18f4ff8d4a001f53cd89015a7a0a78b12043478e480c1bbca133",  # PinnedSha256
+        "60a135187011aabcb90e744a7c2ad77823326ff2f1231da07a0b9e6322baf37b",  # PinnedSha256
+        "6ce01b9f2d8f97bae58c59676e051c64b0824bf2a4bcd7da4f77e2c08e22c417",  # PinnedSha256
+        "2f1f12e19ed755bb32a7d3dfc97937be6031036a28bd6b4447bbc60dba890210",  # PinnedSha256
+    }
+)
 
 
 def megabytes(names):
     return round(sum(SIZES.get(name, 0) for name in names)) or 1
+
+
+def image_files():
+    """For the receipt of a publication: which installer, manifest and releases its image holds."""
+    contents = _active.get()
+    if contents is None or not {"setup.sh", "kit.pin"} <= contents.keys():
+        return None
+    from .guest_kit.release_cache import wanted
+
+    return {
+        **{name: hashlib.sha256(contents[name]).hexdigest() for name in ("setup.sh", "kit.pin")},
+        "releases": sorted(digest for digest, _ in wanted(contents["kit.pin"].decode("ascii")).values()),
+    }
+
+
+def older_image(record):
+    """What a start on this published image does beside the usual, or None if the image has the files of this program."""
+    if not record.get("guest_inbox_core"):
+        return None  # Of a build before the guest. Its own check refuses it.
+    from .guest_kit.release_cache import wanted
+
+    pins, held = read_pins(), record.get("guest_files")
+    if isinstance(held, dict) and [held.get(n) for n in ("setup.sh", "kit.pin")] == [
+        pins["PIN_SETUP_SH"],
+        pins["PIN_KIT_PIN"],
+    ]:
+        return None
+    releases = set(held.get("releases") or ()) if isinstance(held, dict) else EARLIER_RELEASES
+    files = wanted(packaged_inputs()["kit.pin"].decode("ascii"))
+    missing = [name for name, (digest, _) in files.items() if digest not in releases]
+    return {"state": "older", "start_fetches": missing, "start_fetches_mb": megabytes(missing) if missing else 0}
+
+
+def older_text(seen):
+    more = (
+        f"A start on it fetches about {seen['start_fetches_mb']} MB more."
+        if seen["start_fetches"]
+        else ("A start on it gets the current files of the guest from this program.")
+    )
+    return f"The image is older than this program, and it works. {more}"
+
+
+def older_images(home):
+    """{"count", "published", "names", "fetches_mb"} of the compute images that this profile published, or None."""
+    from .cloud_worker_env import _pending_record
+
+    receipts = _pending_record(home / ".dot_bridge" / "cloud-readiness.json").get("publications")
+    rows = [r for r in receipts.values() if isinstance(r, dict)] if isinstance(receipts, dict) else []
+    rows = [r for r in rows if compute_config_name(r.get("name"))]
+    older = {r["name"]: seen for r in rows if (seen := older_image(r))}
+    if not older:
+        return None
+    return {
+        "count": len(older),
+        "published": len(rows),
+        "names": sorted(older, key=lambda name: (len(name), name)),
+        "start_fetches_mb": max(seen["start_fetches_mb"] for seen in older.values()),
+    }
+
+
+def older_images_text(found, command):
+    """One sentence for the list and for the end of an update, and the command for one image."""
+    more = (
+        f", and a start on one fetches about {found['start_fetches_mb']} MB more" if found["start_fetches_mb"] else ""
+    )
+    return (
+        f"{found['count']} of {found['published']} published images are older than this program. They work{more}. "
+        f"This makes one current: {command}"
+    )
 
 
 def inputs(folder=None):

@@ -1044,6 +1044,20 @@ def older_processes(tools):
     return found
 
 
+def older_images_line(home, launcher):
+    """The published images of this profile that hold the guest files of an earlier version, in one line, or None."""
+    from .compute_guest_bake import older_images, older_images_text
+
+    try:
+        found = older_images(home)
+    except (BridgeError, OSError, ValueError, LookupError, TypeError):
+        return None
+    if not found:
+        return None
+    argv = [launcher, "--codex-home", home, "configuration", "update", "--compute-configuration", found["names"][0]]
+    return older_images_text(found, command_line(argv))
+
+
 def leftovers(tools, launcher):
     """Print what an installer leaves to the user. It stops nothing and changes nothing.
 
@@ -1091,6 +1105,9 @@ def leftovers(tools, launcher):
             print(line)
         for pid, origin in clients_.items():
             print(f"dot_bridge process {pid}{origin} still runs the previous version. Close and reopen that program.")
+        for home in homes:
+            if text := older_images_line(home, launcher):
+                print(text)
         rows = repair(list(map(str, homes)), str(launcher), apply=False, force=False, unattended=False)
         if any(doc["status"] == "stale" for row in rows.values() for doc in (row.get("documents") or {}).values()):
             print("Other profiles or Claude Code still have older skills. Run this once:")
