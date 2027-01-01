@@ -2,15 +2,25 @@
 """Programs of 0.2.4 that stay open after an update check each lease every 30 s. They do not know the guest kit of a
 later version, take that for a refusal, delete the proof and the tickets and raise the revision of the admission."""
 
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import threading
 import time
 
+import history
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_guest_reboot import Guest
 from test_lease_repair import machine  # noqa: F401
 from test_steady_start import first, stored  # noqa: F401
 
 from dot_bridge import compute_admission as admission
+from dot_bridge import compute_guest as guest
 from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import compute_record, env_access
 from dot_bridge.errors import BridgeError
 
 
@@ -53,7 +63,11 @@ def refuse(row, reason="wrong_client_key_accepted"):
     exc = BridgeError("The portal accepted another key.", code="environment_unverified", details={"reason": reason})
     member = row["compute"]
     member["admission_revision"] = member.get("admission_revision", 0) + 1
-    member["refusal"] = {"revision": member["admission_revision"], "reason": admission.reason_of(exc), "at": time.time()}
+    member["refusal"] = {
+        "revision": member["admission_revision"],
+        "reason": admission.reason_of(exc),
+        "at": time.time(),
+    }
 
 
 @pytest.mark.parametrize(
@@ -168,3 +182,159 @@ def test_a_refusal_of_this_version_leaves_its_reason_and_an_unknown_kit_does_not
         saved = lease.m.record(HANDLE)["compute"]
         assert saved["admission_revision"] == before + 1 and ("refusal" in saved) is noted
     assert saved["refusal"]["reason"] == reason and saved["refusal"]["revision"] == before + 1
+
+
+# --- a kit that this version does not know -----------------------------------------------------------------------
+
+NEWER_FILES = {"guest_up.py": b"def main(receipt): print('{}')", "one_more_file.py": b"new"}
+
+
+def verify(tmp_path, noted, kits=("a" * 64,), files=("guest_up.py",)):
+    """The real check on the machine, with the files of a later version in the kit folder."""
+    root = tmp_path / HANDLE / "kit"
+    root.mkdir(parents=True, exist_ok=True)
+    for name, body in NEWER_FILES.items():
+        (root / name).write_bytes(body)
+        (root / name).chmod(0o600)
+    code = guest.VERIFY.replace('Path("/workspace")', f"Path({str(tmp_path)!r})")
+    asked = json.dumps({"files": files, "kits": kits, "noted": noted})
+    return subprocess.run([sys.executable, "-IB", "-c", code, HANDLE, asked, "ident"], capture_output=True, text=True)
+
+
+def newer_kit():
+    return guest.kit_digest({name: hashlib.sha256(body).hexdigest() for name, body in NEWER_FILES.items()})
+
+
+@pytest.mark.skipif(os.name != "posix", reason="it runs on the machine")
+def test_the_kit_that_this_pc_wrote_down_is_no_changed_guest(tmp_path):
+    noted = {"kit": newer_kit(), "files": list(NEWER_FILES)}
+    assert verify(tmp_path, noted).returncode == guest.KIT_ANOTHER_EXIT
+    assert verify(tmp_path, {**noted, "kit": "unconfirmed"}).returncode == guest.KIT_UNCONFIRMED_EXIT
+    for other in ({**noted, "kit": "b" * 64}, {**noted, "files": ["guest_up.py"]}, {**noted, "files": ["gone"]}, {}):
+        assert verify(tmp_path, other).returncode == guest.KIT_CHANGED_EXIT, other
+    escaped = {**noted, "files": ["../kit/guest_up.py", "one_more_file.py"]}
+    assert verify(tmp_path, escaped).returncode == guest.KIT_CHANGED_EXIT
+    known = guest.kit_digest({"guest_up.py": hashlib.sha256(NEWER_FILES["guest_up.py"]).hexdigest()})
+    assert verify(tmp_path, {"kit": "unconfirmed", "files": []}, kits=(known,)).returncode == 0
+
+
+@pytest.fixture
+def running_guest(lease, monkeypatch):  # noqa: F811
+    return Guest(lease, monkeypatch)
+
+
+def of_newer(f, kit="e" * 64, status=guest.KIT_ANOTHER_EXIT):
+    """A newer program put its kit into the guest, and its timer has proven it two minutes ago."""
+    row = f.m.record(HANDLE)
+    row["compute"].update(guest_kit=kit, guest_kit_files=["guest_up.py", "one_more_file.py"])
+    for clock in ("wall", "mono"):
+        row["compute"]["proof"][clock] -= 130
+    f.m._store(HANDLE, row)
+    answer, f.asked = f.execute, []
+
+    def execute(env_id, argv, **options):
+        f.asked.append(argv)
+        if argv[3:4] == [guest.VERIFY]:
+            return {"exit_code": status, "stdout": "", "stderr": "unknown kit"}
+        return answer(env_id, argv, **options)
+
+    f.m.service.execute.side_effect = execute
+    return f.member
+
+
+def kept(f, before):
+    after = f.member
+    return all(after.get(key) == before.get(key) for key in ("proof", "tickets", "admission", "admission_revision"))
+
+
+def test_an_open_app_leaves_the_guest_of_a_newer_version_alone(running_guest, monkeypatch):
+    before = of_newer(running_guest)
+    monkeypatch.setattr(running_guest.m, "_operation", lambda worker: pytest.fail("It took the lock of the lease."))
+    for task in env_access.ManagedRecovery(running_guest.m, threading.Event()).tick():
+        task.join(30)
+    assert kept(running_guest, before) and not running_guest.asked
+    shown = lifecycle.projection(running_guest.m.home, HANDLE, running_guest.m.record(HANDLE))
+    assert "Looked after by a newer version of dot_bridge on this PC" in shown["warning"]
+
+
+@pytest.mark.parametrize(
+    ("kit", "status"),
+    [("e" * 64, guest.KIT_ANOTHER_EXIT), ("unconfirmed", guest.KIT_UNCONFIRMED_EXIT)],
+    ids=["newer", "unconfirmed"],
+)
+def test_a_timer_that_does_not_know_the_kit_deletes_nothing(running_guest, monkeypatch, kit, status):
+    before = of_newer(running_guest, kit, status)
+    monkeypatch.setattr(compute_record, "in_timer", True)
+    for _ in range(2):
+        running_guest.visit()
+    assert running_guest.noted and kept(running_guest, before)
+    assert all(argv[6] != "restart" for argv in running_guest.asked if argv[3:4] == [guest.VERIFY])
+    assert running_guest.passes == 0
+
+
+def test_a_guest_that_was_really_changed_is_still_refused(running_guest, monkeypatch):
+    before = of_newer(running_guest, guest.KIT_DIGEST, guest.KIT_CHANGED_EXIT)
+    running_guest.visit()
+    after = running_guest.member
+    assert "proof" not in after and after["admission_revision"] == before.get("admission_revision", 0) + 1
+
+
+def test_a_login_of_an_older_program_goes_on_with_the_proof_of_the_newer_one(running_guest):
+    row = of_newer(running_guest) and running_guest.m.record(HANDLE)
+    exc = BridgeError("unknown", code="environment_unverified", details={"reason": "guest_kit_of_another_version"})
+    evidence = admission.AdmissionEvidence.failed(row["compute"], exc)
+    assert evidence.for_session(running_guest.m, HANDLE, row)
+    row["compute"]["proof"]["wall"] -= admission.PROOF_WINDOW_S
+    with pytest.raises(BridgeError, match="unknown"):
+        evidence.for_session(running_guest.m, HANDLE, row)
+
+
+def test_staging_under_a_guest_of_a_newer_version_keeps_what_was_written_down(running_guest, monkeypatch):
+    before = of_newer(running_guest)
+    monkeypatch.setattr(guest, "look_at_image", lambda *a, **k: ("f" * 64, None))
+    monkeypatch.setattr(guest, "packed_kit", lambda *a: "kit")
+    running_guest.m.service.execute.side_effect = lambda *a, **k: {"exit_code": 76, "stdout": "", "stderr": "unknown"}
+    with pytest.raises(BridgeError, match="Looked after by a newer version") as refused:
+        guest.stage_inputs(running_guest.m, HANDLE, running_guest.m.record(HANDLE), "podnet")
+    assert admission.not_ours(refused.value) and running_guest.member["guest_kit"] == before["guest_kit"]
+
+
+def test_known_kits_belong_to_no_newer_version():
+    member = {"guest_options": {}, "publication": {}}
+    assert not any(guest.of_another_version({**member, "guest_kit": kit}) for kit in guest.known_kits({}))
+    assert not any(guest.of_another_version({**member, "guest_kit": kit}) for kit in (None, "unconfirmed"))
+    assert not guest.of_another_version({"guest_kit": "e" * 64}) and guest.of_another_version(
+        {**member, "guest_kit": "e" * 64}
+    )
+
+
+@pytest.mark.parametrize("tag", ["dot-bridge-v0.2.4", "dot-bridge-v0.2.5"])
+def test_earlier_versions_read_and_keep_the_new_fields(running_guest, tmp_path_factory, tag):
+    row = running_guest.m.record(HANDLE)
+    refuse(row)
+    row["compute"]["guest_kit_files"] = list(guest.FILES)
+    running_guest.m._store(HANDLE, row)
+    before = running_guest.member
+    source = history.unpack(tmp_path_factory.mktemp(tag), tag, "src/dot_bridge") / "src"
+    code = """
+import json, sys
+from pathlib import Path
+from dot_bridge import compute_draft, compute_lifecycle
+from dot_bridge.env_access import Environments
+manager, errors = Environments(Path(sys.argv[1]), None, None), {}
+row = manager.records(errors=errors)[sys.argv[2]]
+shown = compute_lifecycle.projection(manager.home, sys.argv[2], row)
+row["compute"]["unsaved_attempt"] = 1
+manager._store(sys.argv[2], row)
+print(json.dumps([errors, compute_draft.other_build(row), shown["condition"]]))
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(running_guest.m.home), HANDLE],
+        env={**os.environ, "PYTHONPATH": str(source)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0 and json.loads(done.stdout)[:2] == [{}, False], done
+    after = running_guest.member
+    assert after.pop("unsaved_attempt") == 1 and after == before

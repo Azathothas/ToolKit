@@ -872,6 +872,12 @@ def replaced_error(member):
     return compute_session.replacement(found.get("changed", []), found.get("unmarked") is True)
 
 
+def not_ours(exc):
+    """Another version of dot_bridge on this PC looks after this guest, or had begun to. This program can say nothing
+    about the guest, neither for nor against it."""
+    return reason_of(exc) in ("guest_kit_of_another_version", "guest_kit_unconfirmed")
+
+
 class AdmissionChanged(LeaseRowChanged):
     """Another observer recorded a refusal while this one read. The caller may ask again; this read is void."""
 
@@ -928,6 +934,7 @@ class AdmissionEvidence:
             self.failure is not None
             and classify_failure(self.failure) != Outcome.TRANSIENT
             and not isinstance(self.failure, LeaseRowChanged)
+            and not not_ours(self.failure)
         )
 
     def commit_read(self, manager, worker, sampled, *, session=False, any_lifetime=False):
@@ -1032,7 +1039,8 @@ class AdmissionEvidence:
         if row["compute"].get("replaced"):
             raise replaced_error(row["compute"])
         if self.failure is not None and not (
-            unavailable(self.failure) and recent(row["compute"], worker, time.time(), time.monotonic())
+            (unavailable(self.failure) or not_ours(self.failure))
+            and recent(row["compute"], worker, time.time(), time.monotonic())
         ):
             raise self.failure
         return grant

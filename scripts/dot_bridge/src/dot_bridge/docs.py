@@ -374,6 +374,8 @@ def exit_codes_text():
     }
     helpers = {
         compute_guest.KIT_CHANGED_EXIT: "The guest kit changed.",
+        compute_guest.KIT_ANOTHER_EXIT: "A newer version on this PC looks after the guest.",
+        compute_guest.KIT_UNCONFIRMED_EXIT: "Another version began to change the guest kit and has not finished.",
         compute_calls.EXIT_SHA_MISMATCH: "File checksum mismatch.",
         compute_calls.EXIT_TARGET_IS_DIR: "The file destination is a directory.",
         compute_calls.EXIT_NOT_A_FILE: "The source is not a regular file.",

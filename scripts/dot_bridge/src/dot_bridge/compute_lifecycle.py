@@ -1571,9 +1571,9 @@ def maintain(manager, worker, row, *, now=None):
                     else:
                         compute_session.start_portal(manager, worker, row)
                 except FAILURES as exc:
-                    from .compute_admission import unavailable
+                    from .compute_admission import not_ours, unavailable
 
-                    if member.get("guest_repair_pending") and not unavailable(exc):
+                    if member.get("guest_repair_pending") and not unavailable(exc) and not not_ours(exc):
                         local(manager, worker, row)
                         member.pop("guest_repair_pending")
                         manager._store(worker, row)
@@ -1809,6 +1809,7 @@ def projection(
     `names`: `env_names`. A file that is not among them is not looked for. `folder`: the resolved home as text. `off`:
     whether the connections are switched off."""
     from .compute_admission import unfinished
+    from .compute_guest import ANOTHER_VERSION, of_another_version
     from .compute_maintenance import held, publication_notice, waiting_launcher
     from .compute_platform import shown_routes
     from .compute_platform import warnings as route_warnings
@@ -1934,7 +1935,11 @@ def projection(
     if row.get("state") == "running" and (message := publication_notice(row, waiting=waiting or waiting_launcher)):
         out["timer_publication"] = message
         out["warning"] = " ".join(filter(None, (out.get("warning"), message)))
-    elif text := held(home, row, out["name"] or worker) or unfinished(row, out["name"] or worker):
+    elif text := (
+        (row.get("state") == "running" and of_another_version(member) and ANOTHER_VERSION)
+        or held(home, row, out["name"] or worker)
+        or unfinished(row, out["name"] or worker)
+    ):
         out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
     for finding in compute_tls.findings(member, out["name"] or worker):
         out["warning"] = " ".join(filter(None, (out.get("warning"), finding["text"])))

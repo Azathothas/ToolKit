@@ -89,6 +89,21 @@ GUEST_BUSY_EXIT = 75
 KIT_CHANGED_EXIT = 76
 # No guest runs, or it is about to be restarted, and the lease has the files of an earlier kit.
 KIT_OLDER_EXIT = 77
+# This version does not know the kit on the machine, but it is the one that a program of this PC wrote down.
+KIT_ANOTHER_EXIT = 78
+# This version does not know the kit, and the program that began to put it there has not written down what it is.
+KIT_UNCONFIRMED_EXIT = 79
+KIT_REASONS = {
+    KIT_CHANGED_EXIT: "guest_kit_changed",
+    KIT_OLDER_EXIT: "guest_kit_older",
+    KIT_ANOTHER_EXIT: "guest_kit_of_another_version",
+    KIT_UNCONFIRMED_EXIT: "guest_kit_unconfirmed",
+}
+UNCONFIRMED = "unconfirmed"
+ANOTHER_VERSION = (
+    "Looked after by a newer version of dot_bridge on this PC. This older program leaves the machine alone. Update it, "
+    "or start the app again that runs it."
+)
 
 
 def route_settings(home, args):
@@ -190,6 +205,24 @@ def known_kits(member):
     return [KIT_DIGEST, *PREVIOUS_KITS, *(PRIOR_RECIPE_KITS if prior_recipe(member) else ())]
 
 
+def of_another_version(member):
+    """A program of this PC put a kit on this lease that this one does not know. Versions since 0.2.0 write its digest
+    into the record, and each version knows the kits before it, so that program is newer. It looks after the guest."""
+    kit = member.get("guest_kit")
+    return (
+        "guest_options" in member
+        and isinstance(kit, str)
+        and re.fullmatch("[0-9a-f]{64}", kit) is not None
+        and kit not in known_kits(member)
+    )
+
+
+def kit_on_record(member):
+    """What this PC wrote down about the kit, for VERIFY. Without a list of its files it has those of this version."""
+    names = member.get("guest_kit_files")
+    return {"kit": member.get("guest_kit"), "files": names if isinstance(names, list) else list(FILES)}
+
+
 def execute(manager, row, argv, timeout, **kwargs):
     reply = host_command(
         manager, row, argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000, **kwargs
@@ -213,11 +246,7 @@ def execute(manager, row, argv, timeout, **kwargs):
         require(
             False,
             "Guest kit operation failed. " + (detail or "Check the private installer log."),
-            "guest_kit_changed"
-            if status == KIT_CHANGED_EXIT
-            else "guest_kit_older"
-            if status == KIT_OLDER_EXIT
-            else "guest_unavailable",
+            KIT_REASONS.get(status, "guest_unavailable"),
         )
     return reply["stdout"].strip()
 
@@ -371,31 +400,25 @@ def stage_inputs(manager, worker, row, net):
     public = compute_keys.identity(manager.home, worker)
     # A lost reply can follow a successful write. Leave that outcome visible to an offline downgrade.
     member = row["compute"]
-    if member.get("guest_kit") != "unconfirmed":
-        member["guest_kit"] = "unconfirmed"
+    before, newer = member.get("guest_kit"), of_another_version(member)
+    if before != UNCONFIRMED:
+        member["guest_kit"] = UNCONFIRMED
         manager._store(worker, row)
-    staged = execute(
-        manager,
-        row,
-        [
-            "python3",
-            "-IB",
-            "-c",
-            stage,
-            worker,
-            public,
-            packed_kit(manager, row, files),
-            net,
-            json.dumps(known_kits(member)),
-            "--report-kit",
-        ],
-        180,
-    )
+    argv = ["python3", "-IB", "-c", stage, worker, public, packed_kit(manager, row, files), net]
+    try:
+        staged = execute(manager, row, [*argv, json.dumps(known_kits(member)), "--report-kit"], 180)
+    except BridgeError as exc:
+        if not newer or exc.details.get("reason") != "guest_kit_changed":
+            raise
+        member["guest_kit"] = before  # Nothing was written under the guest that runs.
+        manager._store(worker, row)
+        why = {"reason": KIT_REASONS[KIT_ANOTHER_EXIT]}
+        raise BridgeError(ANOTHER_VERSION, code="environment_unverified", details=why) from exc
     fingerprint, _, digest = staged.partition(" ")
     require(re.fullmatch("[a-f0-9]{64}", fingerprint), "Guest CA fingerprint unavailable.")
     require(fingerprint == published_pin, "Staged guest proxy CA pin differs from the approved publication.")
     require(re.fullmatch("[a-f0-9]{64}", digest), "Staged guest kit digest unavailable.")
-    member["guest_kit"] = digest
+    member.update(guest_kit=digest, guest_kit_files=list(FILES))
     manager._store(worker, row)
     return fingerprint
 
@@ -560,14 +583,22 @@ def refuse(why):
     print(why,file=sys.stderr); sys.exit(76)
 try:
     if root != root.resolve(strict=True): refuse("unexpected kit directory")
-    asked=json.loads(sys.argv[2]); found={}
-    for name in asked["files"]:
-        path=root/name
-        info=path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
-            refuse("invalid guest kit file")
-        found[name]=hashlib.sha256(path.read_bytes()).hexdigest()
-    whole=hashlib.sha256(json.dumps(found,sort_keys=True).encode()).hexdigest()
+    asked=json.loads(sys.argv[2]); noted=asked.get("noted") or {}
+    def digest_of(names):
+        found={}
+        for name in names:
+            path=root/name
+            info=path.lstat()
+            if path.parent!=root or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
+                refuse("invalid guest kit file")
+            found[name]=hashlib.sha256(path.read_bytes()).hexdigest()
+        return hashlib.sha256(json.dumps(found,sort_keys=True).encode()).hexdigest()
+    if noted.get("kit") not in (None,"unconfirmed",*asked["kits"]) and digest_of(noted["files"])==noted["kit"]:
+        print("A newer version of dot_bridge on this PC started this guest.",file=sys.stderr); sys.exit(78)
+    whole=digest_of(asked["files"])
+    if whole not in asked["kits"] and noted.get("kit")=="unconfirmed":
+        print("Another version of dot_bridge began to change the kit of this guest and has not finished. Run its "
+            "compute up --resume",file=sys.stderr); sys.exit(79)
     if whole not in asked["kits"]:
         refuse("This version of dot_bridge does not know the kit of the guest: another version started it, or a file "
             "changed. Use that version. After a shutdown of the guest compute up --resume gives it this version's kit")
@@ -696,6 +727,7 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
 
         heal(manager, worker, row)  # Every start of a guest comes through here, also the user's own command.
     kits = {"files": FILES, "kits": known_kits(row["compute"]), "route_report": True}
+    kits["noted"] = kit_on_record(row["compute"])
     if action in {"up", "restart"} and not staged:
         kits["inputs"] = input_digests(payload())
     if "via" not in row["compute"].get("guest_options", {}):
