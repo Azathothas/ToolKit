@@ -338,3 +338,13 @@ def test_checkpoint_start_records_the_selected_fallback(monkeypatch):
     session.guest_with_files(manager, HANDLE, row)
     assert compute_tls.report(member)["way"] == "out" and "tls" not in member
     manager._store.assert_called_once_with(HANDLE, row)
+
+
+def test_the_command_line_wins_over_the_saved_way_for_passt(tmp_path, monkeypatch):
+    monkeypatch.delenv("DOT_BRIDGE_GUEST_PODNET_VIA", raising=False)
+    (tmp_path / "config.toml").write_text('[dot_bridge.compute]\nguest_via="warp"\n')
+    assert guest.route_settings(tmp_path, SimpleNamespace(net="passt", via=None))["via"] == "out"
+    monkeypatch.setenv("DOT_BRIDGE_GUEST_PODNET_VIA", "warp")
+    assert guest.route_settings(tmp_path, SimpleNamespace(net="passt"))["via"] == "out"
+    with pytest.raises(BridgeError, match="WARP needs podnet"):
+        guest.route_settings(tmp_path, SimpleNamespace(net="passt", via="warp"))
