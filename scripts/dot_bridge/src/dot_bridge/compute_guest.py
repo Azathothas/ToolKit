@@ -935,35 +935,14 @@ def command(manager, args):
         if args.guest_action == "status":
             out |= older_programs(worker, row)
         if args.guest_action == "restart" and (member.get("restart") or {}).get("requested"):
-            from .compute_admission import commit, session_admitted, wait_for_timer
-            from .compute_lifecycle import readmit
-            from .compute_maintenance import look_soon, spawn
+            from .compute_admission import GUEST_RESTARTS
 
-            timer = spawn(manager.home)
-            readmit(manager, worker, row)
-        elif args.guest_action == "up":
+            out["detail"] = GUEST_RESTARTS
+        elif args.guest_action in ("up", "restart"):
             from .compute_admission import prefix
 
             out["next_argv"] = prefix(manager) + ["up", "--resume", worker]
-            return out, 0
-        elif args.guest_action != "restart":
-            return out, 0
-    current = None
-    if member.get("recovery_certifying") and (member.get("restart") or {}).get("requested"):
-        look_soon(manager.home, worker)
-        current = wait_for_timer(manager, worker, timer)
-        if current and not session_admitted(current["compute"]):
-            current = commit(manager, worker, row)
-    if not current or not session_admitted(current["compute"]):
-        from .compute_admission import prefix
-
-        out.update(
-            detail="The guest restarted. Its checks are incomplete. Resume admission.",
-            next_argv=[*prefix(manager), "up", "--resume", worker],
-        )
-        return out, 1
-    out["detail"] = "The guest restarted and passed admission."
-    return out, 0
+        return out, 0
 
 
 DIRECT = """
