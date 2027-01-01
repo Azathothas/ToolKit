@@ -44,7 +44,7 @@ FILES = (
 KIT_DIGEST = "6d7d274eeb4b1ee227deba914b1fb8e64dd90d18abf5cf8c9d214e4c8b16eeff"  # PinnedSha256
 STAGE_DIGEST = "7f484187ca42eb156b988a63a54c2b76aaf879d7c25a014fc3dc166aa3e1d5b3"  # PinnedSha256
 # The first release whose programs know this kit. After a change of the kit it is the next one.
-KIT_SINCE = (0, 2, 5)
+KIT_SINCE = (0, 2, 7)
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
     "3bce217c29c7297335ec2acd9f9666de4d72f804740841bf73d1bbf3c4b45ee0",  # PinnedSha256, release 0.2.5 and 0.2.6
@@ -203,7 +203,7 @@ def known_kits(member):
 
 
 def of_another_version(member):
-    """A program of this PC put a kit on this lease that this one does not know. Versions since 0.2.0 write its digest
+    """A program of this PC put a kit on this lease that this one does not know. Versions since 0.2.3 write its digest
     into the record, and each version knows the kits before it, so that program is newer. It looks after the guest."""
     kit, refusal = member.get("guest_kit"), member.get("refusal") or {}
     changed = refusal.get("reason") == "guest_kit_changed"  # The guest was asked, and it has another one.

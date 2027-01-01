@@ -231,7 +231,7 @@ def refused_visit(manager, worker, timer):
     return row
 
 
-@pytest.mark.parametrize("version", ["0.2.5", "0.2.9"])
+@pytest.mark.parametrize("version", ["0.2.7", "0.2.9"])
 def test_a_timer_that_knows_the_kit_is_waited_for_whoever_started_it(old_timer, monkeypatch, version):
     """Of another installation, or of a newer release than an app that is still open."""
     old_timer.timer["version"] = version
@@ -361,11 +361,12 @@ def kept(f, before):
 
 
 def test_an_open_app_leaves_the_guest_of_a_newer_version_alone(running_guest, monkeypatch):
-    before = of_newer(running_guest)
-    monkeypatch.setattr(running_guest.m, "_operation", lambda worker: pytest.fail("It took the lock of the lease."))
+    before, locks = of_newer(running_guest), []
+    operation = running_guest.m._operation
+    monkeypatch.setattr(running_guest.m, "_operation", lambda worker: locks.append(worker) or operation(worker))
     for task in env_access.ManagedRecovery(running_guest.m, threading.Event()).tick():
         task.join(30)
-    assert kept(running_guest, before) and not running_guest.asked
+    assert not locks and kept(running_guest, before) and not running_guest.asked
     monkeypatch.undo()
     shown, _ = lifecycle.command(running_guest.m, "status", HANDLE)
     assert "Looked after by a newer version of dot_bridge on this PC" in shown["warning"]
@@ -384,6 +385,16 @@ def test_a_timer_that_does_not_know_the_kit_deletes_nothing(running_guest, monke
     assert running_guest.noted and kept(running_guest, before)
     assert all(argv[6] != "restart" for argv in running_guest.asked if argv[3:4] == [guest.VERIFY])
     assert running_guest.passes == 0
+
+
+def test_a_repair_that_a_newer_program_waits_for_stays_noted(running_guest, monkeypatch):
+    of_newer(running_guest)
+    row = running_guest.m.record(HANDLE)
+    row["compute"]["guest_repair_pending"] = True
+    running_guest.m._store(HANDLE, row)
+    monkeypatch.setattr(compute_record, "in_timer", True)
+    running_guest.visit()
+    assert running_guest.noted and running_guest.member["guest_repair_pending"] is True
 
 
 def test_a_guest_that_was_really_changed_is_still_refused(running_guest, monkeypatch):

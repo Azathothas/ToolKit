@@ -508,7 +508,7 @@ def in_the_way(home, name):
     from .install_mcp import launcher_command
 
     owner = holder(timer_lock(home).lock_file)
-    if not owner or owner.get("action") != "lease timer" or not before_our_kit(owner):
+    if not owner or owner.get("action") != "lease timer" or may_look_after(owner, home) or not before_our_kit(owner):
         return None
     argv = [launcher_command(), "--codex-home", str(home.resolve()), "compute", "autostart", "stop"]
     return (
