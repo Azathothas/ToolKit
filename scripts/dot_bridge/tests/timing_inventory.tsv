@@ -1518,6 +1518,11 @@ test_platform_portability.py	427	test_windows_tree_requires_the_original_root	em
 test_platform_portability.py	436	test_windows_tree_requires_the_original_root	time.sleep	0.02
 test_platform_portability.py	481	test_slot_release_during_windows_reader	REPLACE_BACKOFF_SECONDS	0.0
 test_platform_portability.py	531	test_exec_kill_counts_a_match_that_ended_with_an_earlier_one	embedded time.sleep	30.0
+test_podnet_names.py	54	Guest.frames	(left := (end - time.monotonic()))	0.0
+test_podnet_names.py	139	guest	time.sleep	0.05
+test_podnet_names.py	151	went_out	time.monotonic() + offset	1.5
+test_podnet_names.py	153	went_out	time.sleep	0.02
+test_podnet_names.py	170	test_a_closed_address_is_refused	time.sleep	1.0
 test_podnet_relay.py	158	relay	dict(poll_interval)	0.05
 test_podssh_login.py	75	daemon	time.sleep	0.02
 test_podssh_login.py	114	shared	time.sleep	0.05
