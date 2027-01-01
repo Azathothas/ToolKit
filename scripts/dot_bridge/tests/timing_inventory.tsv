@@ -1155,7 +1155,6 @@ test_h6_update.py	460	test_same_number_gateway_is_kept_only_for_the_target_build
 test_h6_update.py	986	test_staging_lease_outlives_an_updater_killed_during_install	embedded time.sleep	0.02
 test_h6_update.py	1006	test_staging_lease_outlives_an_updater_killed_during_install	time.sleep	0.02
 test_h6_update.py	1018	test_staging_lease_outlives_an_updater_killed_during_install	time.sleep	0.02
-test_h6_update.py	1425	test_both_old_listeners_have_restart_commands	dict(idle_seconds)	1.0
 test_hotfix_pid.py	43	test_a_reused_pid_never_blocks_the_installer	shell sleep	60.0
 test_hotfix_pid.py	43	test_a_reused_pid_never_blocks_the_installer	shell sleep	1.0
 test_hotfix_pid.py	73	test_a_live_installer_still_blocks_a_second_one	shell sleep	60.0
