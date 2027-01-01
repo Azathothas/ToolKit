@@ -115,10 +115,14 @@ def test_account_default(dispatcher, tmp_path, monkeypatch):
     conflict = spawn("substitute", model=MODEL, request_key="sub")
     assert conflict["structuredContent"]["error_code"] == "request_key_conflict"
     bundle.asb.script = lambda t, turn, _: [notif("error", threadId=t, turnId=turn, willRetry=False, error=ERROR)]
+    refused = tool(d, "spawn", name="explicit", prompt="work", model=MODEL)["structuredContent"]
+    assert refused["error_code"] == "model_unavailable" and ALT in refused["error"]
+    clock.return_value += 60  # A refusal of less than a minute ago answers for the service.
     named = spawn("explicit", model=MODEL)["structuredContent"]
     assert named["model"] == MODEL and "default_substituted_from" not in named.get("settings", {})
     assert call(d, "result", name="explicit")["error_code"] == "model_unavailable"
     bundle.asb.script = respond("ok")
+    clock.return_value += 60
     mixed = call(
         d,
         "spawn",

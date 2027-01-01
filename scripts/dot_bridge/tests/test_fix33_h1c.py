@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import base64
+import time
 from contextvars import Context
 from unittest.mock import Mock
 
@@ -18,7 +19,7 @@ from test_round12_integrity import respond
 from test_w3_a import picture
 from test_worker_plane import notif
 
-from dot_bridge import result_files
+from dot_bridge import model_health, result_files
 from dot_bridge.agent_spec import FORMER_DEFAULT_MODEL
 from dot_bridge.agents import wait_delivery
 
@@ -32,7 +33,7 @@ def start(dispatcher, body, **options):
 
 
 @pytest.mark.parametrize("pinned_first", [True, False])
-def test_key_preserves_omission_after_refusal(dispatcher, tmp_path, pinned_first):
+def test_key_preserves_omission_after_refusal(dispatcher, tmp_path, monkeypatch, pinned_first):
     d, bundle = dispatcher
     write_auth_json(tmp_path / "home")
     bundle.backend.get_wham_models = Mock(return_value={"models": CATALOG})
@@ -53,7 +54,12 @@ def test_key_preserves_omission_after_refusal(dispatcher, tmp_path, pinned_first
     denied = tool(d, "spawn", **args, **changed)
     assert denied["structuredContent"]["error_code"] == "request_key_conflict"
     assert "model" in denied["structuredContent"]["error"]
-    fresh = call(d, "spawn", name="new", prompt="work", **changed)
+    if not pinned_first:  # A refusal of less than a minute ago answers for the service, and it uses up no key.
+        early = tool(d, "spawn", name="new", prompt="work", request_key="fresh", **changed)["structuredContent"]
+        assert early["error_code"] == "model_unavailable" and ALT in early["error"]
+        later = time.time() + 61
+        monkeypatch.setattr(model_health, "time", Mock(time=lambda: later))
+    fresh = call(d, "spawn", name="new", prompt="work", request_key="fresh", **changed)
     if pinned_first:
         assert fresh["settings"]["default_substituted_to"] == ALT
     else:
