@@ -12,6 +12,7 @@ import time
 
 from . import compute_download, compute_fitness, compute_machine, compute_tls
 from .compute_draft import other_build
+from .compute_errors import with_codes
 from .compute_fleet_mark import claim, refuse_open_replacement, shown, spare
 from .compute_lifecycle import damaged_keep, expiry_warning, projection, utc
 from .compute_machine import STALE_S, amount, span
@@ -322,6 +323,7 @@ def show(home, *, only=False, as_json=False, every=None, out=None):
     try:
         while True:
             answer = look(home, only=only)
+            with_codes(answer, bool(answer["errors"]), "top")
             if as_json:
                 text = json.dumps(answer, ensure_ascii=False, indent=None if every else 2)
             else:

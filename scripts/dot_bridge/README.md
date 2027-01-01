@@ -140,6 +140,8 @@ With `--json`, a refused command prints one JSON object on stdout. Decide by its
 
 - A command line that the parser refuses exits with 2. It has `code`, `error`, `argument`, `expected` and `pre_admission: true`. `next.command` shows the help of that command. Nothing was started.
 - A value that a later check refuses exits with 1 and has the same `code` and `next`.
+- Each refusal and partial answer of a `compute` command has `code` beside its `state`, `reason` and `detail`. In a list, each part that failed has its own `code`. The whole has the same one, or `partial_result` when the parts differ. A command of yours that ended badly on a machine has its `exit_code` and no `code`, because nothing was refused.
+- `compute list` with `status: partial` still shows what it could read. Its `code` is the cause of the missing part, for example `auth_error`, and `errors` names the sources.
 - `--json` behind `--` belongs to the command that you run on the other machine.
 - `events --json` writes one event on each line. A refused argument is one line with `code` on stdout. An expired cursor or an unreadable journal leaves stdout empty and puts `code` on stderr.
 - `--help` prints text, also with `--json`.

@@ -965,7 +965,7 @@ def several(args, pairs, argv, forward, manager=None):
             stop.set()
             pool.shutdown(wait=True, cancel_futures=True)
             results = [
-                row if "exit_code" in row else {"destination": name, "exit_code": 130, "reason": STOPPED}
+                row if "exit_code" in row else {"destination": name, "exit_code": 130, "reason": STOPPED, "code": "interrupted"}
                 for name, row in state.items()
             ]
         else:
@@ -1042,9 +1042,12 @@ def command(manager, args):
                 print(f"compute copy: {copy_status(result)}. {text}", file=sys.stderr)
                 if warning := omission_warning([result]):
                     print(warning, file=sys.stderr)
+            if args.as_json and result is None:
+                detail = "The connection broke again and again without progress. Repeat the command to go on."
+                result = {"reason": "connection_lost", "detail": detail}
             return (result if args.as_json else None), code
     except KeyboardInterrupt:
-        return None, 130
+        return ({"reason": "interrupted", "detail": "Stopped at the keyboard."} if args.as_json else None), 130
     except compute_session.NewDisk as exc:
         return {"reason": compute_session.NEW_DISK, "detail": str(exc)}, 1
     except BridgeError as exc:

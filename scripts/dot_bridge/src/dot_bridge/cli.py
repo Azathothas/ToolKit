@@ -320,6 +320,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                     expected = matched[2] if matched else message
                 issue = dict(argument=option, rejected_value=None, expected=expected)
             expected = issue["expected"]
+            # The first parser refuses what no parser knew. The help of the command that got the word says more.
+            leftover = self is parser and issue["argument"] in ("unknown option", "extra positional argument")
+            help_line = f"{parser.named if leftover else self.prog} --help"
             if isinstance(expected, dict) and "choices" in expected:
                 help_text = "choose one of " + ", ".join(expected["choices"])
             elif isinstance(expected, dict):
@@ -360,7 +363,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                     text = "Supply a lease and either --ttl DURATION or --to-most. No work was admitted."
             if json_errors:
                 raise ValidationError(
-                    text, details=dict(issue, pre_admission=True, next={"command": f"{self.prog} --help"})
+                    text, details=dict(issue, pre_admission=True, next={"command": help_line})
                 )
             super().error(text)
 
@@ -4653,13 +4656,14 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "compute" and args.compute_action == "each":
             from .compute_each import each
+            from .compute_errors import with_codes
             from .compute_machine import NO_SELECTION, wants_table
 
             report, code = each(pctx, args)
             if not code and not report["machines"] and wants_table(args):
                 print(NO_SELECTION)
                 return code
-            _emit(report, as_json=True)
+            _emit(with_codes(report, code, "each"), as_json=True)
             return NEW_DISK_EXIT if any(row.get("state") == "new disk" for row in report["machines"]) else code
 
         if args.command == "compute" and args.compute_action == "ssh-config" and args.all_profiles:
@@ -4669,10 +4673,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "compute" and args.compute_action == "extend" and args.all:
+            from .compute_errors import with_codes
             from .compute_extend_all import extend_kept
             from .compute_lifecycle import ends_table
 
             report, code = extend_kept(pctx, args)
+            with_codes(report, code, "extend")
             if not args.as_json:
                 report = ends_table(report) if report["machines"] else "No kept leases on this PC."
             _emit(report, as_json=args.as_json)
@@ -4710,6 +4716,7 @@ def main(argv: list[str] | None = None) -> int:
             AsbClient(auth, asb_url=args.asb_url) as asb,
         ):
             if args.command == "compute" and args.compute_action != "list":
+                from .compute_errors import with_codes
                 from .compute_lifecycle import command
                 from .env_access import Environments
 
@@ -5059,6 +5066,7 @@ def main(argv: list[str] | None = None) -> int:
                     if wants_table(args):
                         print(missing_lease_text(args.handle))
                         return code
+                with_codes(report, code, args.compute_action)
                 if report is not None:
                     if args.compute_action == "job" or (args.compute_action == "up" and args.setup_file):
                         _emit(report, as_json=args.as_json, ascii_only=True)
@@ -5066,6 +5074,7 @@ def main(argv: list[str] | None = None) -> int:
                         _emit(report, as_json=args.as_json)
                 return code
             if args.command == "compute" or (args.command == "configuration" and args.configuration_action == "list"):
+                from .compute_errors import with_codes
                 from .compute_machine import table, wants_table
                 from .owned_compute import inventory
 
@@ -5080,6 +5089,7 @@ def main(argv: list[str] | None = None) -> int:
                     from .post_install import partial_sign_in
 
                     partial_sign_in(pctx.name, pctx.codex_home, report, as_json=args.as_json)
+                with_codes(report, bool(report["errors"]), "list")
                 _emit(
                     table(report) if args.command == "compute" and wants_table(args) else report, as_json=args.as_json
                 )

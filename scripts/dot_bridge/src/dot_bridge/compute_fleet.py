@@ -1118,7 +1118,7 @@ def interrupted(call, as_json):
     except OSError as exc:
         detail = f"The last fleet update was not saved ({exc.strerror}). Check the fleet journal before continuing."
     ensure_for_leases(call.manager)
-    report = {**call.report(), "state": "interrupted"}
+    report = {**call.report(), "state": "interrupted", "code": "interrupted"}
     if detail:
         report["detail"] = detail
         print(detail, file=sys.stderr)

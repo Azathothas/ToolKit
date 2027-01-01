@@ -24,6 +24,7 @@ import re
 import shlex
 
 from . import compute_calls, compute_clone, compute_job, compute_lifecycle, compute_replace_gate
+from .compute_errors import with_codes
 from .errors import GATEWAY_SIGN_IN_TEXT, BridgeError, ValidationError
 from .redaction import without_profile
 
@@ -733,7 +734,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 http=ctx.http_client is not None,
                 operation=name in OPERATIONS,
             )
-        return report
+        return with_codes(report, code, name.removeprefix("compute_"))
 
     def h_up(args, ctx):
         m, resume = target(args, ctx, "resume")

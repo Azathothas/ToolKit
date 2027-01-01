@@ -66,7 +66,7 @@ def test_every_command_refuses_its_line_in_the_same_form(capsys):
         seen = capsys.readouterr()
         answer = json.loads(seen.out)
         assert not seen.err and answer["code"] and answer["error"] and answer["pre_admission"], words
-        command = answer["next"]["command"].split()
+        command = answer["next"]["command"].replace("dot_bridge analytics", f"dot_bridge {words[0]}").split()  # Alias.
         assert command[0] == "dot_bridge" and command[-1] == "--help", words
         assert command[1:-1] == list(words)[: len(command) - 2], words
 
@@ -114,3 +114,114 @@ def test_stdout_of_the_feed_has_events_only(tmp_path, capsys):
     assert events.quick([*home, "--since", cursor]) == 1
     seen = capsys.readouterr()
     assert not seen.out and json.loads(seen.err)["code"] == "validation_error"
+
+
+# --- refusals and partial answers of compute ---
+
+
+@pytest.mark.parametrize(
+    "line, exit_code, code",
+    [
+        ("status missing", 1, "no_active_record"),
+        ("status bad/name", 2, "invalid_handle"),
+        ("status", 2, "validation_error"),
+        ("status missing --bad", 2, "validation_error"),
+        ("status missing --profile nobody", 1, "profile_isolation_error"),
+        ("list --offline", 1, "auth_error"),
+        ("list", 1, "auth_error"),
+        ("extend missing --ttl 1h", 1, "no_active_record"),
+        ("extend missing other --ttl 1h", 1, "no_active_record"),
+        ("keep missing", 1, "no_active_record"),
+        ("quiet missing --until 30m", 1, "no_active_record"),
+        ("down missing", 1, "no_active_record"),
+        ("down missing other", 1, None),
+        ("save missing saved", 1, "no_active_record"),
+        ("checkpoint missing", 1, "no_active_record"),
+        ("reap missing", 1, "no_active_record"),
+        ("repair missing", 1, None),
+        ("grow missing 80", 1, None),
+        ("guest restart missing", 1, None),
+        ("ssh missing -- true", 1, None),
+        ("attach missing", 1, None),
+        ("job list missing", 1, None),
+        ("job start missing -- true", 1, None),
+        ("job wait missing build", 1, None),
+        ("copy missing.dbr:/workspace/a here", 1, None),
+        ("share missing --to bob", 1, None),
+        ("group missing --join team", 1, None),
+        ("check missing", 1, None),
+        ("measure missing", 1, None),
+        ("unsaved missing", 1, None),
+        ("up dev", 1, None),
+        ("up dev other", 1, None),
+        ("up dev --count 2", 1, None),
+    ],
+)
+def test_every_refusal_of_compute_has_a_code(tmp_path, line, exit_code, code):
+    words, dashes, rest = line.partition(" -- ")
+    done = launch(tmp_path, "compute", *words.split(), "--json", *(["--", *rest.split()] if dashes else []))
+    answer = json.loads(done.stdout)
+    assert done.returncode == exit_code, answer
+    assert isinstance(answer["code"], str) and answer["code"].replace("_", "").isalnum(), answer
+    if code:
+        assert answer["code"] == code
+    if isinstance(answer.get("reason"), str) and answer.get("state") == "refused":
+        assert answer["code"] == answer["reason"]
+
+
+def test_a_list_of_answers_names_each_part_and_the_whole():
+    from dot_bridge.compute_errors import PARTIAL, with_codes
+
+    gone = {"name": "a", "state": "refused", "reason": "no_active_record", "exit_code": 1}
+    well = {"name": "b", "state": "ready", "reason": "lease_extended", "exit_code": 0}
+    report = with_codes({"machines": [dict(gone), dict(well)]}, 1)
+    assert [row.get("code") for row in report["machines"]] == ["no_active_record", None]
+    assert report["code"] == "no_active_record"
+    other = {"name": "c", "reason": "the line broke, see stderr", "exit_code": 1}
+    report = with_codes({"receivers": [dict(gone), other]}, 1, "copy")
+    assert other["code"] == "copy_failed" and report["code"] == PARTIAL
+    ended = {"name": "d", "state": "found", "end": {"state": "refused", "reason": "lease_busy", "detail": "-"}}
+    report = with_codes({"schema": "compute-down/1", "state": "pending", "machines": [ended]}, 1, "down")
+    assert ended["end"]["code"] == "lease_busy" and report["code"]
+
+
+def test_a_code_never_takes_the_place_of_another_field():
+    from dot_bridge.compute_errors import with_codes
+
+    assert with_codes({"state": "ready", "reason": "ready"}, 0) == {"state": "ready", "reason": "ready"}
+    # The command of the user failed on the machine. The bridge refused nothing.
+    assert "code" not in with_codes({"job": {"state": "ended", "exit_code": 3}}, 3, "job")
+    assert "code" not in with_codes({"machines": [{"name": "a", "exit_code": 3, "stdout": ""}]}, 0, "each")["machines"][0]
+    setup = {"state": "ready", "reason": "ready", "setup": {"state": "ended", "exit_code": 2}}
+    assert with_codes(setup, 1, "up")["code"] == "setup_failed" and setup["reason"] == "ready"
+    short = {"state": "degraded", "reason": "short_grant", "code": "short_grant"}
+    assert with_codes(dict(short), 1) == short
+    assert with_codes({"state": "partial", "path": "-"}, 2, "save")["code"] == "save_partial"
+    assert with_codes("a table", 1) == "a table"
+
+
+def test_a_copy_that_lost_its_line_says_so_in_json(monkeypatch):
+    """It ended with 75 and an empty stdout."""
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+
+    from dot_bridge import compute_copy
+
+    monkeypatch.setattr(compute_copy, "endpoint", lambda *a: SimpleNamespace(kind="ssh", host="h", path="/a"))
+    monkeypatch.setattr(compute_copy, "routes", lambda *a, **kw: nullcontext((["ssh"], None)))
+    monkeypatch.setattr(compute_copy, "one", lambda *a, **kw: (None, 75))
+    args = SimpleNamespace(source="h:/a", destination="k:/b", copy_to=[], as_json=True, streams=1, via=None)
+    args.replacement_copy = None
+    report, code = compute_copy.command(None, args)
+    assert code == 75 and report["reason"] == "connection_lost"
+    args.as_json = False
+    assert compute_copy.command(None, args) == (None, 75)
+
+
+def test_a_preview_that_went_well_has_no_code():
+    from dot_bridge.compute_errors import with_codes
+
+    row = {"schema": "compute/1", "state": "pending", "reason": "would_recheck"}
+    assert "code" not in with_codes(dict(row), 0, "reap")
+    assert "code" not in with_codes({"state": "observed", "results": [dict(row)]}, 0, "reap")["results"][0]
+    assert with_codes(dict(row), 1, "reap")["code"] == "would_recheck"
