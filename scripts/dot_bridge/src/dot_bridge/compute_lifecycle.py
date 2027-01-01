@@ -1718,7 +1718,7 @@ def commit_recovery(manager, worker, row):
     from .compute_session import Restarted
 
     member = row["compute"]
-    if not member.get("recovery_certifying") and not unfinished(row, worker):
+    if not member.get("recovery_certifying") and not unfinished(row, worker, alone=True):
         return
     if not 0 <= time.time() - member.get("checks_completed_at", 0) < KEEP_PASS_S:
         # The timer ended right after the pass, for example with the PC. The next visit starts another pass.

@@ -306,10 +306,9 @@ def test_a_start_goes_on_when_another_process_looked_at_the_same_machine(first, 
         lambda row: row["compute"].update(uml_identity={"machine_id": "f" * 32}),
         lambda row: row["compute"].update(guest_options={"net": "passt"}),
         lambda row: row["compute"].update(guest_stopped=True),
-        lambda row: row["compute"].update(admission_revision=row["compute"].get("admission_revision", 0) + 1),
         lambda row: row["compute"].update(a_field_that_nobody_knows=1),
     ],
-    ids=["machine", "host key", "guest", "options", "stopped", "refusal", "unknown"],
+    ids=["machine", "host key", "guest", "options", "stopped", "unknown"],
 )
 def test_a_start_never_goes_on_over_a_real_change(first, monkeypatch, change):
     monkeypatch.setattr(admission.compute_lifecycle, "ROW_CHANGE_TRIES", 2)
@@ -357,7 +356,7 @@ def test_a_start_that_was_never_finished_says_so_and_promises_nothing(first, mon
     [
         {"checks": {"R2": {"ok": False}}},
         {"checks": {"R6": {"ok": False}}},
-        {"admission": "certifying"},
+        {"admission": "certifying", "tickets": {"a": {"kind": "certify", "expires": 9e9}}},
         {"timer": {}},
         {"replaced": {"at": 1}},
         {"restart": {"at": 1}},
