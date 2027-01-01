@@ -14,7 +14,7 @@ from pathlib import Path
 def mirror(protect):
     wheels = {
         "dot-bridge-v0.2.2": os.environ["UPGRADE_TEST_PREVIOUS"],
-        "dot-bridge-v0.2.5": os.environ["UPGRADE_TEST_CANDIDATE"],
+        "dot-bridge-v0.2.6": os.environ["UPGRADE_TEST_CANDIDATE"],
     }
 
     # The selected updater also installs the first copy in a detached interpreter.
@@ -23,7 +23,7 @@ def mirror(protect):
 
         if hasattr(updater, "pinned_archive"):
             updater.pinned_archive = lambda tag: (wheels[tag], None)
-            updater.release = lambda tag: tag or "dot-bridge-v0.2.5"
+            updater.release = lambda tag: tag or "dot-bridge-v0.2.6"
 
     urlopen = urllib.request.urlopen
     start = subprocess.Popen.__init__

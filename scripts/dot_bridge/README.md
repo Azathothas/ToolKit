@@ -54,7 +54,7 @@ For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an
 1. On Windows, use the [verified setup script](#install) and open a new terminal. For a direct uv installation, run this command.
 
    ```sh
-   uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"
+   uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.6#subdirectory=scripts/dot_bridge"
    ```
 
    To install this checkout instead, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the repository root.
@@ -204,9 +204,9 @@ The server cannot disable its own collaboration tools. The worker thread runs wi
 ## Install
 
 <!-- bridge-docs:begin requirements -->
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.6#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-On Windows, open PowerShell in the folder containing the verified installer. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.5`.
+On Windows, open PowerShell in the folder containing the verified installer. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.6`.
 
 The Windows installer and updater use ZIP archives from 0.2.4. Each archive matches the release commit. The 0.2.2 updater still needs Git. Without Git, run the verified `install.ps1` above with `-Yes`. The release page gives the script's hash, not a ZIP's. A ZIP's copy has CRLF line ends and another hash.
 
@@ -224,7 +224,7 @@ The updaters before 0.2.5 have no such field. Check that `path_version` names th
 
 Preview waiting launchers and their holders with `dot_bridge update --dry-run`. Use `dot_bridge update` while clients and gateways stay running. To roll back, use `dot_bridge update --to TAG`. Launchers forward immediately and finish replacement automatically when free. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-If the 0.2.2 guard refuses, get the verified installer. Use version 0.2.5 or newer. From its folder, run `.\install.ps1 -Ref dot-bridge-v0.2.5`.
+If the 0.2.2 guard refuses, get the verified installer. Use version 0.2.6 or newer. From its folder, run `.\install.ps1 -Ref dot-bridge-v0.2.6`.
 
 An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. Windows updates and rollbacks continue while a launcher is busy. During preparation, retry the printed command after a minute. During rollback, follow the printed recovery instructions.
 
@@ -234,7 +234,7 @@ A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List 
 
 Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
 
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.6#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Upgrading from 0.1.15? If its updater missed a profile, run `dot_bridge update` for that profile. Register older custom Claude profiles again with `install-mcp`. An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`.
 
@@ -246,7 +246,7 @@ Preview client repairs and automatic gateway restarts with `dot_bridge update --
 
 On Windows, the update moves the enabled, unedited gateway check from 0.2.2 to pythonw.exe. The gateway and lease checks run without opening a console window.
 
-For the bootstrap scripts below, use `--ref dot-bridge-v0.2.5` on Unix or `-Ref dot-bridge-v0.2.5` on Windows.
+For the bootstrap scripts below, use `--ref dot-bridge-v0.2.6` on Unix or `-Ref dot-bridge-v0.2.6` on Windows.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Repeat setup for each CLI home after an upgrade.
 
@@ -2466,7 +2466,7 @@ A permissions change can happen during the edit. Then review the file and retry.
 
 The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
-Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. To select an older release, use `dot_bridge update --to dot-bridge-v0.2.4`.
+Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. To select an older release, use `dot_bridge update --to dot-bridge-v0.2.5`.
 
 Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. Run the update on the PC where the bridge is installed.
 

@@ -19,10 +19,8 @@ def test_release_note_commands_parse():
 
 
 def test_release_sections_and_replacement():
-    assert NOTES.startswith("# dot-bridge 0.2.5\n")
+    assert NOTES.startswith("# dot-bridge 0.2.6\n")
     assert re.findall(r"^## (.+)$", NOTES, re.M) == [
-        "Faster",
-        "New",
         "Repaired",
         "What changes on update",
         "Known limits",
@@ -43,18 +41,11 @@ def test_the_notes_name_what_the_guides_name():
     root = Path(__file__).resolve().parents[3]
     guides = [root / "scripts/dot_bridge/README.md", *sorted((root / "skills").glob("dot-bridge*/SKILL.md"))]
     text = "\n".join(path.read_text(encoding="utf8") for path in guides)
-    for term in (
-        "--via warp",
-        "--no-fallback",
-        "--renew-below",
-        "keep_lead",
-        "compute guest restart",
-        "compute replace",
-    ):
+    for term in ("compute up --resume", "compute replace", "update --dry-run", "install-mcp"):
         assert term in NOTES and term in text, term
 
 
 def test_upgrade_from_git_based_updater():
     notes = NOTES.split("# dot-bridge 0.2.2")[0]
-    assert "0.2.5" in notes and "0.2.2" in notes and "Git" in notes
-    assert "ZIP" in notes and "install.ps1 -Ref dot-bridge-v0.2.5 -Yes" in notes
+    assert "0.2.6" in notes and "0.2.2" in notes and "Git" in notes
+    assert "ZIP" in notes and "install.ps1 -Ref dot-bridge-v0.2.6 -Yes" in notes
