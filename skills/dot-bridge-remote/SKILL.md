@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=2df468bb0b690f58b2de89c2669c8cb752a17c4398ba0355f9243979aaf1f428 -->
+<!-- bridge-sha256: PinnedSha256=c9ae2e784f3de5747d0a789716ad9c5e95a07ddde2a4b4bebc658777b9e93ae6 -->
 
 # dot-bridge-remote
 
@@ -23,9 +23,9 @@ Use `dot_bridge --help` or `cg_profile help`.
 
 dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Package managers such as winget can lag behind. `dot_bridge post-install` checks the available versions.
 
-- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
+- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated or unverifiable pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
 - Without a pin, setup reuses the newest compatible binary it finds.
-- If no binary exists, setup downloads a private copy without asking.
+- If no CLI is found or a discovered CLI has no readable version, setup downloads a private copy without asking.
 - If all unpinned copies are old, setup asks before downloading. Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
@@ -454,7 +454,7 @@ dot_bridge serve --token-file FILE
 | `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model for requests that name none.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort for requests that name none.` |
-| `--mcp-tool-set {workers,full,legacy,compute}` | `optional, default workers` | `Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full (workers plus dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
+| `--mcp-tool-set {workers,full,legacy,compute}` | `optional` | `Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full (workers plus dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
 | `--mcp-result-root MCP_RESULT_ROOT` | `optional` | `Folder on THIS host for path inputs and result writes over /mcp. Without it, send files as {path, content} objects and use extract_files for client-side writes. save_to requires a root.` |
 | `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `Default and advertised window. Use a token count of at least 32000 or default for the standard window.` |
 | `--standard-context-window` | `optional` | `Advertise each model's standard catalog window instead of its max (room plane only).` |

@@ -46,7 +46,7 @@ A lease is a temporary cloud computer. Before copying from a lease, check its na
 Moving to a new PC? Copy the entire save directory. From that copy on Linux, run `sh ./restore.sh EMPTY_DIRECTORY SNAPSHOT` with the snapshot from `restore_argv[2]`. Follow setup below to sign in.
 
 For a first lease, [prepare the compute configuration](#standalone-compute-and-checkpoints).
-The default needs a tailnet credential. Use `--ephemeral-tailnet` if joining that private network is optional.
+Without a configured credential, the guest starts without a tailnet. To join later, run `dot_bridge compute up --resume LEASE --tailscale-credential-file FILE`.
 For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an-afternoon).
 
 ### First success in five steps
@@ -252,9 +252,9 @@ For Windows profiles, preview `cg_profile install -Profile NAME -DryRun`. Apply 
 
 dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Package managers such as winget can lag behind. `dot_bridge post-install` checks the available versions.
 
-- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
+- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated or unverifiable pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
 - Without a pin, setup reuses the newest compatible binary it finds.
-- If no binary exists, setup downloads a private copy without asking.
+- If no CLI is found or a discovered CLI has no readable version, setup downloads a private copy without asking.
 - If all unpinned copies are old, setup asks before downloading. Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
@@ -4747,7 +4747,7 @@ dot_bridge serve --token-file FILE
 | `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model for requests that name none.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort for requests that name none.` |
-| `--mcp-tool-set {workers,full,legacy,compute}` | `optional, default workers` | `Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full (workers plus dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
+| `--mcp-tool-set {workers,full,legacy,compute}` | `optional` | `Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full (workers plus dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
 | `--mcp-result-root MCP_RESULT_ROOT` | `optional` | `Folder on THIS host for path inputs and result writes over /mcp. Without it, send files as {path, content} objects and use extract_files for client-side writes. save_to requires a root.` |
 | `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `Default and advertised window. Use a token count of at least 32000 or default for the standard window.` |
 | `--standard-context-window` | `optional` | `Advertise each model's standard catalog window instead of its max (room plane only).` |
@@ -7518,7 +7518,7 @@ Before allocation, check these points:
 - Its computer inventory is reachable and complete.
 - The private configuration has a verified publication.
 
-For default guest enrollment, the profile needs a local tailnet credential. See the tailnet setup guidance.
+Without a local tailnet credential, a guest starts without enrollment. See the tailnet setup guidance to join later.
 Set `DOT_BRIDGE_TS_CREDENTIAL_FILE` to the credential file. The launcher, the maintenance timer and the cleanup
 process need it.
 
@@ -7545,7 +7545,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
-     On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git’s SSH can misread it.
+     On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git's SSH can misread it.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.
@@ -7967,13 +7967,22 @@ Job lists, worker polls and program repair also skip the quiet machine. A machin
 
 Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. If the end does not move, the reason is `lease_at_most` with exit 0, or `lease_not_extended` with exit 1. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
 
+At worker start, the bridge installs the pinned private client if discovery finds no usable client.
+A client selected with `--client` must return a valid version.
+
+While the PC is off, the timer cannot renew leases.
+`compute keep` reports the current service deadline. Before switching the PC off, run `dot_bridge compute extend LEASE --to-most`.
+
 The timer spreads the renewals of many leases over the hours before their ends. With enough time left it begins one each 10 seconds. The most urgent ones go first.
 
-If the PC cannot save a renewal because its disk is full, commands warn on standard error. In the last ten minutes the
-timer rechecks the service grant and can resume the same environment even while the journal is full. Free space on the
-PC so the timer can record the verified expiry.
+Renewal uses the time from a service response. Without a current date, the bridge asks the service first.
+A journal write failure does not prevent a renewal request. The bridge checks the service grant before repeating a timer request.
+Free space on a full journal volume. For an I/O error, check the volume before relying on the recorded expiry.
 
 `compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
+
+A renewal that arrives late can start an ended machine again at the service. The lease timer therefore looks at each ended machine three times in the first minutes.
+If the machine runs, the timer ends it again, and `events` says `lease.revived`. Until then `compute list` names it in a warning. `compute down HANDLE` ends it at once.
 
 Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text.
 
@@ -8512,6 +8521,12 @@ When verification offers an update, run its `next_call`. It uses the reported `u
 dot_bridge configuration update --compute-configuration "dot-bridge compute" --if-release REVISION
 ```
 
+An image of an earlier version still works. A start on it takes the installer and the kernel of this version.
+The bridge fetches what the image does not hold, usually about 48 MB, and says so. `guest_fetch` in the report has the size and the time.
+If the fetch fails, the guest does not start, and the message names the file and the command.
+Only the lease timer then starts a guest that ran before with its earlier files. The next start tries the fetch again.
+`configuration verify` says what a start on the image fetches, and `configuration list` counts such images.
+
 A running lease keeps its snapshot, guest kit and router. If its slot is occupied, the bake reports busy.
 After the lease ends, verify again and run the offered update. New leases use the published snapshot.
 
@@ -8587,6 +8602,9 @@ why the guest last ended, for example a kernel fault or no sign of life. The bri
 key. The bake copies bubblewrap or extracts it from the distribution's verified package, then probes unprivileged
 namespaces.
 
+A guest keeps the files that started it. `compute guest restart LEASE` and a start by the lease timer take the current ones.
+A reboot inside the guest keeps its kernel. `compute top`, `doctor` and the end of an update name guests with a kernel that can show old memory in a mapped file.
+
 On the PC, use `dot_bridge compute guest ident LEASE` to inspect or manage an existing UML lease. After a
 restart, `compute up --resume LEASE` certifies its new listener and the same guest identity. Both `compute up` and
 `compute guest` take `--net`, `--size` and `--ram-percent`.
@@ -8617,9 +8635,8 @@ The container has the file `/workspace/HANDLE/vm/user.rules` for your own rules,
 No rule opens the private networks: the router keeps every guest away from them.
 
 The credential is tried first. If the guest does not join, because it is skipped or refused, its router starts again
-without the session. A guest that was not asked to join, with `--ephemeral-tailnet` and no
-credentials, opens no WARP session and registers no device. To join later, configure the credentials and run
-`compute up --resume LEASE`: its router starts again with the session, and the guest goes on.
+without the session. Without credentials or a request to join, the guest opens no WARP session and registers no device. To join later, run
+`compute up --resume LEASE --tailscale-credential-file FILE`: its router starts again with the session, and the guest goes on.
 
 Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select `via: warp`: guest TCP, UDP and DNS then travel end
 to end inside WARP, so guest tools and stock tailscaled see public certificates. Behind a TLS-intercepting proxy,
@@ -8633,9 +8650,9 @@ ends again within 60 s, the guest and the router both start again. In a guest wi
 dot-bridge-link, connects the link.
 
 The reply of `compute guest` lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt
-directly or `--plain` for the container. The default persistent enrollment requires a configured OAuth file and a
-confirmed tagged node before READY. Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment
-when credentials are absent.
+directly or `--plain` for the container. A configured credential selects persistent enrollment by default.
+`--persistent-tailnet`, `--route tailnet` and `--direct-tailnet` need a credential before anything starts. With
+`--ephemeral-tailnet` and no credential, the guest starts without the tailnet, as it does with no option at all.
 
 Persistent enrollment uses device posture attribute write access to mark the node and device posture attribute read
 access to recover its ID after an interrupted join. Reap can also cancel an armed handoff on the original guest and
@@ -8891,7 +8908,9 @@ In MCP, `compute_down` with `skip_copy` checks for unsaved work even with `yes`.
 When inspected paths overlap an earlier verified `compute copy`, the report names the source and destination.
 The copy records where those files went at the time. Later edits still need saving, and retirement still needs confirmation.
 
-It skips platform state and the home's `.local` and `.config` directories.
+The check counts recent files in `~/.local` and `~/.config`.
+Packages, state and histories that package managers, shells and editors write there do not count.
+If the lease has no start mark, it names the directories it could not check.
 It can count credential-like names without inspecting their contents. Hidden credentials directly under the home may escape the count.
 For containers, volumes and large files, run `dot_bridge compute unsaved` before ending a single lease.
 
@@ -9543,6 +9562,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Concurrent attachment decoders. The default is one per processor, bounded to 2 to 8. Positive integers above 32 use 32. A zero or invalid value uses the default.` | `False` |
 | `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
 | `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge, events` | `Launcher marker for Windows path conversion` | `False` |
+| `DOT_BRIDGE_NO_NOTICES` | `events` | `Any value: show no desktop notice about an ending lease` | `False` |
 | `DOT_BRIDGE_OAI_CLIENT_VERSION` | `backend, gateway` | `Catalog client version override` | `False` |
 | `DOT_BRIDGE_PC_ROOT` | `cli` | `Read-only PC root` | `False` |
 | `DOT_BRIDGE_PODMAN` | `workspace, mcp_stdio, supervise_protocol` | `Enable sandbox tests with 1` | `False` |
@@ -9729,6 +9749,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/compute-replace-{digest}.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `The named replacement and its operation lock.` |
 | `D/env/compute-replace.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `One explicit replacement batch, its immutable lease handles, current step and verified copy receipts.` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
+| `D/env/ended/{handle}` | `Workers and cloud` | `compute_revive` | `The open looks of the lease timer at a machine that was ended. Removed after the last look.` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.look` | `Workers and cloud` | `compute_maintenance` | `A connection that broke: the timer looks now` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
@@ -9740,6 +9761,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |
 | `D/env/{handle}.renewal-warning` | `Workers and cloud` | `lease_space` | `Empty. The PC had no space to record a renewal, and commands warn until the next one is stored.` |
 | `D/env/{handle}.replacement-grant.lock` | `Workers and cloud` | `compute_replace_old` | `Serialize recovery grant decisions between the timer and handover.` |
+| `D/env/{handle}.{renewal\|ended}.lock` | `Workers and cloud` | `compute_revive` | `A renewal that is being sent, and one look at an ended machine at a time.` |
 | `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fitness-outbox/{prepare.json,*.ready,sender.lock}` | `Local changes` | `fitness_delivery` | `Fitness notices between the lease list and their journal. A damaged one is dropped.` |
