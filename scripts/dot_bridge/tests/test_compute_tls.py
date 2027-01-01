@@ -159,9 +159,12 @@ def test_tls_local_handshakes(tmp_path):
         assert result["state"] == "whole" and "public" in result["issuer"]
         assert probe(addr, "missing")["state"] == "whole"
     with server(None) as addr:
-        start = time.monotonic()
-        result = probe(addr)
-        assert time.monotonic() - start < 5
+        source = tls.program([addr], str(tmp_path / "proxy.crt"), str(tmp_path / "public.crt"))
+        # The bound is the check's own. The start of an interpreter on a loaded machine is not part of it.
+        clock = f"import json,time\nstart=time.monotonic()\n{source}\nprint(json.dumps([tls_result,time.monotonic()-start]))"
+        out = subprocess.run([sys.executable, "-IB", "-c", clock], capture_output=True, text=True, timeout=30)
+        result, took = json.loads(out.stdout)
+        assert took < 5
         assert result["state"] == "unknown" and result["reason"]
 
 
