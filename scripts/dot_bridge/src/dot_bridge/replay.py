@@ -1298,7 +1298,7 @@ class Receipt:
             return None
         action = self.command()
         final = BridgeError(
-            f"The gateway could not verify whether the earlier turn ended within {MAX_OUTAGE_S:g} seconds. Run {action}.",
+            f"The gateway could not verify whether the earlier turn ended within {MAX_OUTAGE_S:g} seconds. Run {action} to check it.",
             code="conversation_conflict",
             details={"operator_action": action},
         )
