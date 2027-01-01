@@ -403,6 +403,72 @@ def test_a_bare_name_without_the_api_means_a_branch_or_a_tag(monkeypatch, ref, r
         assert archive.resolve_archive(ref, read=unavailable) == archive.archive_identity(COMMIT, TREE)
 
 
+def release_page(state):
+    label = '<span data-view-component="true" class="Label Label--warning Label--large">Pre-release</span>'
+    by = {"tagged": "tagged this", "unknown": ""}.get(state, "released this")
+    return f"<html>{label if state == 'withdrawn' else ''}<a>owner</a>\n {by} <p>No Pre-release here</p></html>".encode()
+
+
+@pytest.mark.parametrize(
+    ("pages", "newest"),
+    [
+        ({"1.2.3": "released", "1.2.2": "released"}, "1.2.3"),
+        ({"1.2.3": "withdrawn", "1.2.2": "released"}, "1.2.2"),
+        # A release pushes its tag some minutes before it publishes.
+        ({"1.2.3": "tagged", "1.2.2": "released"}, "1.2.2"),
+        ({"1.2.3": "unknown", "1.2.2": "released"}, None),
+        ({"1.2.3": "released", "0.2.3": "released"}, None),
+        ({"1.2.3": "released", "0.2.3": "unknown"}, None),
+        ({"1.2.3": "tagged", "1.2.2": "withdrawn"}, None),
+    ],
+)
+def test_plain_update_at_the_limit_of_the_api_reads_the_release_pages(monkeypatch, capsys, pages, newest):
+    from dot_bridge import updater
+
+    pages = {"0.2.3": "withdrawn", **pages}
+
+    def fetch(url, timeout):
+        if url.startswith("https://api.github.com/"):
+            raise archive.ReleaseLimit("The release site rate limit was reached.")
+        if url.endswith("/info/refs?service=git-upload-pack"):
+            return io.BytesIO(advertisement(*((COMMIT, f"refs/tags/dot-bridge-v{v}") for v in pages)))
+        return io.BytesIO(release_page(pages[url.removeprefix(updater.REPO + "/releases/tag/dot-bridge-v")]))
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    if newest:
+        assert updater.release(None) == "dot-bridge-v" + newest
+        assert newest in capsys.readouterr().err
+    else:
+        with pytest.raises(ValueError, match="rate limit.*update --to dot-bridge-v1.2.3"):
+            updater.release(None)
+
+
+@pytest.mark.parametrize("answer", ["found", "merge", "missing"])
+def test_a_short_commit_without_the_api_is_read_from_its_public_page(monkeypatch, answer):
+    short = COMMIT[:9]
+
+    def fetch(request, timeout):
+        if not isinstance(request, str):
+            return io.BytesIO(pack(COMMIT, OBJECT))
+        if request.endswith("/info/refs?service=git-upload-pack"):
+            return io.BytesIO(advertisement((COMMIT, "refs/heads/main")))
+        assert request == f"{archive.REPOSITORY}/commit/{short}.patch"
+        if answer == "missing":
+            raise ValueError("The release site returned HTTP 404.")
+        first = COMMIT if answer == "found" else "4" * 40
+        return io.BytesIO(f"From {first} Mon Sep 17 00:00:00 2001\n".encode())
+
+    def offline(url):
+        raise archive.ReleaseUnavailable("API unavailable")
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    if answer == "found":
+        assert archive.resolve_archive(short, read=offline) == archive.archive_identity(COMMIT, TREE)
+    else:
+        with pytest.raises(ValueError, match="Write the full commit"):
+            archive.resolve_archive(short, read=offline)
+
+
 OTHER = "4" * 40
 PEELED = "^" + "{" * 2 + "}" * 2  # After format(): the commit that a tag names.
 

@@ -331,6 +331,16 @@ def checked_identity(tag, commit, tree, source):
     return archive_identity(commit, tree)
 
 
+def public_commit(prefix):
+    """The public page of a commit takes a short number and begins with the full one. It has no hourly limit."""
+    with open_release(f"{REPOSITORY}/commit/{prefix}.patch", timeout=20) as response:
+        found = re.match(rb"From ([0-9a-f]{40}) ", response.read(64))
+    # The page of a merge begins with another commit.
+    if not found or not found[1].decode("ascii").startswith(prefix):
+        raise ValueError("The release site names no such commit.")
+    return found[1].decode("ascii")
+
+
 def resolve_archive(ref, read=None):
     if not re.fullmatch(r"[a-zA-Z0-9._/-]+", ref):
         raise ValueError("Invalid release revision. Check the requested tag.")
@@ -345,12 +355,18 @@ def resolve_archive(ref, read=None):
             if tag:
                 commit = git_tag_commit(ref)
             elif commit_prefix:
-                # Git advertises no short commit, and a branch or tag of that name can hold another one.
-                if len(commit_prefix) != 40:
-                    raise ValueError(
-                        f"{ref} can be a short commit. Write the full commit, refs/heads/{ref} or refs/tags/{ref}."
-                    )
                 commit = commit_prefix
+                if len(commit_prefix) != 40:
+                    unclear = f"{ref} can be a short commit. Write the full commit, refs/heads/{ref} or refs/tags/{ref}."
+                    # A branch or tag of that name can hold another commit.
+                    if git_ref_commits("refs/heads/" + ref, "refs/tags/" + ref):
+                        raise ValueError(unclear)
+                    try:
+                        commit = public_commit(commit_prefix)
+                    except ReleaseUnavailable:
+                        raise
+                    except ValueError:
+                        raise ValueError(unclear) from None
             else:
                 # As the API does, a bare name can be a branch or a tag.
                 names = [ref] if ref.startswith("refs/") else ["refs/heads/" + ref, "refs/tags/" + ref]

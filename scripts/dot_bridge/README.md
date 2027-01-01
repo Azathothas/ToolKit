@@ -1221,7 +1221,7 @@ On leased machines, use `dot_bridge compute each -- uptime` to check every lease
 Choose where to run your commands.
 
 - The Dot has its own workspace. Reach it with `--target dot-workspace`. Workers cannot use it.
-- Bridge limit: one container fork per workspace member across profiles for the bridge host's OS user. Both `worker_spawn environment=managed` and `dot_bridge env start` use this slot. See the [forkprobe results](naming/spec/COMPUTE-ONLY.md#31-fork-capacity-forkprobe-dogf93).
+- Bridge limit: one container fork per workspace member across profiles for the bridge host's OS user. Both `worker_spawn environment=managed` and `dot_bridge env start` use this slot. This cap is ours: in a probe the service started two forks for each of two members at once. See the [forkprobe results](naming/spec/COMPUTE-ONLY.md#31-fork-capacity-forkprobe-dogf93).
 - The bridge tracks a separate draft slot for each owned configuration. Use `dot_bridge env start --draft` to run commands without a model. Stop the draft with `dot_bridge env stop --worker HANDLE`.
 
 `managed_slot.free` reports fork capacity only. A busy fork can leave room for a draft.
@@ -8217,7 +8217,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    Close shares and terminals, stop writers and wait for jobs. Back up work outside `/workspace`.
    Running jobs, active writers, open terminal sessions, containers or volumes can block the purchase.
-   The bridge also stops for incomplete checks, files it cannot move, insufficient archive or disk space, or fewer than four free configurations.
+   The bridge also stops for incomplete checks, files it cannot move, insufficient archive or disk space, or fewer than four free configurations. The number four is our choice and not a limit of the service.
 
    A direct tailnet connection or a group membership change also blocks replacement.
    A silent source, an incompatible lease timer or an unverified setup can also stop the purchase.
@@ -8274,7 +8274,8 @@ $names = ($reply | ConvertFrom-Json).given_out
    ```
 
    Stop if packing, checksumming or listing fails. Fix the error and repeat before copying.
-   It cannot read some files of containers, for example those of a database.
+   The tar of an ordinary user cannot read some files of containers, for example those of a database. A container
+   can: mount the folder into one with `docker run -v` and run tar there.
    The tar file needs as much free room as the workspace. It keeps links and executable bits.
 
    The four entries that tar leaves out belong to the first machine.
@@ -8662,7 +8663,7 @@ registers no device. To join later, run
 
 On the default route, `out`, the platform proxy ends each TLS connection and opens another one to the destination.
 It can read the address, headers and body, including access tokens. We have no evidence that it keeps any of them.
-Plain machines always use this proxy. The passt route also uses it.
+Plain machines use this proxy by default. The passt route also uses it.
 
 On one guest with podnet beta.32, `out` was faster for one large download.
 A single 25 MB download reached 35 to 56 MB/s on `out`.
@@ -8682,7 +8683,7 @@ This guest does not trust the proxy certificate. With `--via out`, `--no-fallbac
 
 Set `guest_fallback = false` in the same table to disable fallback for new guests.
 A guest without fallback that runs is not ended when its way fails. Its status says offline, and its router is tried again.
-A guest on the QEMU kernel cannot take a new router, so it restarts with it.
+This version restarts a guest on the QEMU kernel to give it a new router.
 
 If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
 Until it runs, declared outputs are not copied to this PC.
@@ -8757,7 +8758,7 @@ The service grant alone ends a lease; the requested `--ttl` never does. Status a
 
 ### Before you switch the PC off
 
-A kept machine keeps running while this PC is off. Only this PC renews its service grant. If the grant expires,
+A kept machine keeps running while this PC is off. In this version only the computer that runs the lease timer renews its service grant. If the grant expires,
 the machine ends with its files. Copies already saved to this PC survive.
 
 Before a longer pause, run
@@ -8892,7 +8893,7 @@ over:
   access in your tailnet policy.
 - Bob can change what he has, so something of bob's can stay on it: files, containers, services, a key of bob's own. No
   way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
-- While this PC is off, no way through it is open. Sessions still end at their time, and with them the programs that
+- While this PC is off, no way through it is open. A share with `--tailnet` and a group do not need it. Sessions still end at their time, and with them the programs that
   bob left in the background.
 - Each share has a key of its own. After `--off` or its end the old folder opens nothing any more, also not the next
   share with bob, so give bob the new one. A key that bob gave you with `--key` is bob's, and opens each share for it.

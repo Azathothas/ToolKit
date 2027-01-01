@@ -19,7 +19,7 @@
 
 - On a guest's default route the platform's proxy can read TLS traffic, including access tokens. Now the bridge shows it.
 - `compute top` has a TLS column, `compute status --json` shows the issuer, and `doctor` counts such machines of this profile.
-- `compute up NAME --via warp` sends a new guest through WARP. While the guest stays on WARP, TLS stays whole. It was much slower for one large download.
+- `compute up NAME --via warp` sends a new guest through WARP. While the guest stays on WARP, TLS stays whole. One large download on 31 December ran at 7 to 11 MB/s over it, and at 35 to 63 MB/s without it.
 - If WARP fails, it falls back to the readable route unless you add `--no-fallback`.
 - The settings `guest_via` and `guest_fallback` in `config.toml` do the same for new guests.
 
@@ -118,6 +118,6 @@ The old guest kernel could return old memory in place of a mapped file without a
 - On Windows, `compute ssh` with an open input that stays silent can wait for ever. Give it an empty input.
 - This version has no `compute clone` command. Copy files to a second machine yourself.
 - `compute replace` moves no programs, memory, sessions, containers, packages or home folder.
-- Nothing is renewed while your PC is off. One grant lasts at most 6 hours.
+- This version renews nothing while the computer that runs it is off. Each grant so far lasted 6 hours.
 - A `sudo` process of a share whose keeper was killed is not ended. The share says `ownership unverified`.
-- `dot_bridge update` without `--to` still stops at GitHub's hourly request limit. It names the time of the reset and the command that goes on.
+- `dot_bridge update` without `--to` still stops at GitHub's hourly request limit. It names the time of the reset and the command that goes on. This is a gap of this version, not of GitHub.

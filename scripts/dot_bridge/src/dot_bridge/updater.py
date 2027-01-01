@@ -68,6 +68,29 @@ LAUNCHERS = NAMES | {name.removesuffix(".exe") for name in NAMES}
 WITHDRAWN = {"dot-bridge-v0.2.3"}
 
 
+# The label of the release page. The notes of a release can hold the word, but the site strips such an element there.
+PAGE_LABEL = re.compile(rb'<span[^>]*\bclass="Label\b[^"]*"[^>]*>\s*(?:Pre-release|Draft)\s*</span>')
+
+
+def page_state(tag):
+    """What the public page says of a tag: released, withdrawn, or only tagged. It has no hourly limit."""
+    with release_archive.open_release(f"{REPO}/releases/tag/{tag}", timeout=20) as response:
+        page = response.read(8 * 1024**2)
+    if PAGE_LABEL.search(page):
+        return "withdrawn"
+    released, tagged = b"released this" in page, b"tagged this" in page
+    if released == tagged:
+        raise ValueError("The release page has another form.")
+    return "released" if released else "tagged"
+
+
+def newest_by_page(tags):
+    # The page is made for people. Trust its silence only while it still marks a release that we know as withdrawn.
+    if not all(page_state(tag) == "withdrawn" for tag in WITHDRAWN):
+        raise ValueError("The release page has another form.")
+    return next((tag for tag in sorted(tags, key=number, reverse=True) if page_state(tag) == "released"), None)
+
+
 def release_by_git(pin, refusal):
     """The release API has an hourly limit for an address. The list of refs has none, and needs no Git program."""
     try:
@@ -88,6 +111,13 @@ def release_by_git(pin, refusal):
         raise ValueError(f"Cannot confirm a published stable release {pin}. {why} {refusal}")
     way = ""
     if tags:
+        try:
+            tag = newest_by_page(tags)
+        except (ValueError, HTTPException, OSError):
+            tag = None
+        if tag:
+            print(f"The release API did not answer. The public release pages name {tag} as the newest.", file=sys.stderr)
+            return tag
         tag = max(tags, key=number)
         way = (
             f" Or go on without the API: Git lists {tag} as the newest. If {REPO}/releases/tag/{tag} does not call it a "
