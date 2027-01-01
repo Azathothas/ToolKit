@@ -320,7 +320,6 @@ def test_a_restart_brings_the_network_program_and_a_running_guest_keeps_its_own(
         f.prepare()
         assert (f.root / "in/podnet").read_bytes() == EARLIER_ROUTER and f.asked() == [ROUTER_ASSET]
     (f.curl / ROUTER_ASSET).rename(f.curl / "away")
-    f.row["compute"]["guest_kit"] = "0" * 64
     with guest_runs(f), pytest.raises(BridgeError, match="goes on as it is"):
         guest.start_current(f.m, HANDLE, f.row, "restart")
     assert (f.root / "in/podnet").read_bytes() == EARLIER_ROUTER and not (f.root / "actions").exists()

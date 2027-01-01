@@ -936,7 +936,8 @@ def test_verified_receipt_reads_only_the_active_network(tmp_path, active, expect
     member = {"guest_options": {"via": active}}
 
     def observe():
-        return compute_tls.way_in_use(guest.control(None, HANDLE, {"compute": member}, "up"))
+        manager = NS(_store=lambda *args: None)
+        return compute_tls.way_in_use(guest.control(manager, HANDLE, {"compute": member}, "up"))
 
     assert observe() == expected
     ready.write_text(ready.read_text().replace('"start_ticks": 42', '"start_ticks": 41'))

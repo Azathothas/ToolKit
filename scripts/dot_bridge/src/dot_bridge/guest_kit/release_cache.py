@@ -445,7 +445,7 @@ def wanted(manifest):
     return files | {"podnet": source for source in current_router(manifest)[:1]}
 
 
-def fetch_missing(root, missing, keep, other):
+def fetch_missing(root, missing, keep, other=None):
     """Before the start of a guest whose image is older than the kit: what the cache of the image does not hold."""
     import fcntl
     import time
@@ -458,7 +458,7 @@ def fetch_missing(root, missing, keep, other):
             if path.name not in keep:
                 path.unlink()  # Of an earlier kit, or of a fetch that was cut off.
         for digest, url in missing.items():
-            size += obtain(url, digest, folder, other.get(digest)).stat().st_size
+            size += obtain(url, digest, folder, (other or {}).get(digest)).stat().st_size
     return {"bytes": size, "seconds": round(time.monotonic() - began, 1)}
 
 
