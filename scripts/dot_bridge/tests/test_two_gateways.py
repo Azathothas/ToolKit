@@ -354,7 +354,8 @@ def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex, f
         release.set()
 
 
-def test_result_on_a_draining_connection_after_the_timeout_arrived(two, tmp_path):
+@pytest.mark.parametrize("restart", [True, False])
+def test_result_on_a_draining_connection_after_the_timeout_arrived(two, tmp_path, restart):
     deadlines = tmp_path / "expire-tools"
     deadlines.mkdir()
     gateways = two(deadline=900)
@@ -378,7 +379,7 @@ def test_result_on_a_draining_connection_after_the_timeout_arrived(two, tmp_path
         answer = clients.submit(one.work, 30)
         try:
             until(lambda: httpx.get(gateways.base + "/healthz").json().get("limit_wait", {}).get("waiting") == 1, 30)
-            old, _ = gateways.restart()
+            old = gateways.restart()[0] if restart else gateways.workers()[0]
             (deadlines / turn["row"]["id"]).touch()
             assert accepted.wait(30)
             gateways.reopen("a")

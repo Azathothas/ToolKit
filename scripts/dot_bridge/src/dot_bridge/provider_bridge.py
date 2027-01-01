@@ -4542,6 +4542,9 @@ class WorkerBridge:
                     and not (receipt.data if receipt else paused).get("acknowledged")
                 ):
                     # The draining process still owns this reader. Its timer reserved the call before submission.
+                    if receipt:
+                        # Completion answers the timer, not this unsent result. Keep that distinction across recovery.
+                        receipt.save(**(receipt.data | {"phase": "pause_verification"}))
                     raise expired_pause() from exc
                 fault = self._pause_fault(st, binding, req, live, exc)
                 if fault is exc:
