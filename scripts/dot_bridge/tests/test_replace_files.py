@@ -632,3 +632,17 @@ def test_nodump_flag_is_named_before_copy(tmp_path, directory):
     assert entry["path"] == str(path) and "chattr" in entry["why"]
     with pytest.raises(files.Unmovable, match="chattr"):
         files.digest(path)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux filesystem encryption policy")
+def test_encrypted_inode_cannot_enter_a_plain_archive(tmp_path, monkeypatch):
+    import fcntl
+    from dot_bridge import replace_files as files
+
+    path = tmp_path / "data"
+    path.write_bytes(b"contents")
+    # A mounted fscrypt tree with its key loaded exposes ordinary readable bytes.
+    monkeypatch.setattr(fcntl, "ioctl", lambda *args: (0x800).to_bytes(4, sys.byteorder))
+    with pytest.raises(files.Unmovable, match="0x800"):
+        files.digest(path)
+    assert files.survey(tmp_path)["entries"][0]["kinds"] == ["flags"]

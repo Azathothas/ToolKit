@@ -109,7 +109,8 @@ def check_flags(path, fd):
             return
         raise
     # User flags including journal data, no compression, verity, no-COW, DAX, project inheritance and case folding.
-    flags = int.from_bytes(raw, sys.byteorder) & 0x6293C4FF
+    # fscrypt exposes plaintext to a reader with the key. A tar entry cannot carry that encryption policy.
+    flags = int.from_bytes(raw, sys.byteorder) & (0x6293C4FF | 0x800)
     if flags:
         raise Unmovable(path, f"has chattr flags (0x{flags:x}) the copy cannot preserve. Check them with lsattr -d")
 
