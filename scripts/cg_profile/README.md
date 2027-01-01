@@ -65,9 +65,13 @@ On Windows, `install.ps1` prepares the new version alongside the old one. It lea
 
 Routine cleanup waits at least 24 hours. Explicit uninstall removes idle versions immediately. Close the listed programs. Then run the installer again to retry cleanup.
 
-When install.ps1 reports `publication_deferred`, a launcher is in use. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
+When install.ps1 reports `publication_deferred`, a launcher is in use. An update waiting for launcher replacement exits with 13. `dot_bridge update --json` reports `finished: true` after a successful update. Previews report `false`.
 
-An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. Windows updates and rollbacks continue while a launcher is busy. During preparation, retry the printed command after a minute. Close any programs that it names.
+Preview waiting launchers and their holders with `dot_bridge update --dry-run`. Use `dot_bridge update` while clients and gateways stay running. To roll back, use `dot_bridge update --to TAG`. Launchers forward immediately and finish replacement automatically when free. `dot_bridge version --json` reports any mixed launchers during rollback.
+
+If the 0.2.2 guard refuses updates, get the verified installer. Use version 0.2.5 or newer. From its folder, run `.\install.ps1 -Ref dot-bridge-v0.2.5`.
+
+An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. Windows updates and rollbacks continue while a launcher is busy. During preparation, retry the printed command after a minute. During rollback, follow the printed recovery instructions.
 
 For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 

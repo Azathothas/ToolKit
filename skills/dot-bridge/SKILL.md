@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=a80e3d1761d59019a6f06be7c55a8f2242d49fc57d5fcccd258cca24bd571aaa -->
+<!-- bridge-sha256: PinnedSha256=3552fcf2cf209cc18bf2a161e172b4096338592b503eff7ab6250f7af8657f2c -->
 
 # dot-bridge
 
@@ -13,7 +13,7 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script. From its folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.5`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
 
-Upgrading from 0.2.2 requires Git or the verified release ZIP. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
+Upgrading from 0.2.2 requires Git or the verified `install.ps1`. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
 
 For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.5/scripts/dot_bridge/README.md#install).
 
@@ -545,9 +545,9 @@ Poll `dot_delegate_wait_any`. Use `dot_delegate_list` to recover IDs. `dot_deleg
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
 
-Credits enable Codex routes. A root bounds workspace reads. Files denote a server result root on HTTP.
+In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 
 Without a result root, HTTP uses inline files. Destructive operations can require separate permission even when listed.
 
@@ -1020,6 +1020,6 @@ The combined server checks the selected homes at startup. Their wire overrides m
 3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels.
 
    A client with this entry sees results from all four homes. Use distinct sign-ins for distinct upstream identities. Two homes can use the same sign-in. They share the remote account and its member limit. Use an explicit profile for work of a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
-4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`.
+4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`. These leave the installed skill and `AGENTS.md` text. `dot_bridge post-install --uninstall` removes those.
 
    Then restore or re-enable the saved entries. Include any original entry named `dot_bridge`. Reconnect the client. Restore individual entries to preserve intervening unrelated settings.

@@ -61,13 +61,16 @@ For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an
 
    If a direct uv installation leaves `dot_bridge` outside your PATH, run `uv tool update-shell` and open a new window.
 
+   Without a network, this install fails and uv names a Git command. Connect and run the same command again.
+
 2. Add the tools to Codex (setup installs a private CLI if needed).
 
    ```sh
    dot_bridge post-install
    ```
 
-3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command.
+3. Sign in. If local setup succeeds and nobody is signed in, step 2 ends with exit code 10.
+   It then prints the exact command.
    Run it on this computer, then repeat `dot_bridge post-install`.
 4. Check it. Look for a successful catalog check. A default model marked `unverified` does not confirm sign-in.
 
@@ -203,7 +206,7 @@ Install the release with `uv tool install --python 3.13 "git+https://github.com/
 
 On Windows, open PowerShell in the folder containing the verified installer. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.5`.
 
-The Windows installer and updater use ZIP archives from 0.2.4. Each archive matches the release commit. The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.5 ZIP. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.
+The Windows installer and updater use ZIP archives from 0.2.4. Each archive matches the release commit. The 0.2.2 updater still needs Git. Without Git, run the verified `install.ps1` above with `-Yes`. The release page gives the script's hash, not a ZIP's. A ZIP's copy has CRLF line ends and another hash.
 
 A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
@@ -213,9 +216,13 @@ On Windows, `install.ps1` prepares the new version alongside the old one. It lea
 
 Routine cleanup waits at least 24 hours. Explicit uninstall removes idle versions immediately. Close the listed programs. Then run the installer again to retry cleanup.
 
-When install.ps1 reports `publication_deferred`, a launcher is in use. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
+When install.ps1 reports `publication_deferred`, a launcher is in use. An update waiting for launcher replacement exits with 13. `dot_bridge update --json` reports `finished: true` after a successful update. Previews report `false`.
 
-An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. Windows updates and rollbacks continue while a launcher is busy. During preparation, retry the printed command after a minute. Close any programs that it names.
+Preview waiting launchers and their holders with `dot_bridge update --dry-run`. Use `dot_bridge update` while clients and gateways stay running. To roll back, use `dot_bridge update --to TAG`. Launchers forward immediately and finish replacement automatically when free. `dot_bridge version --json` reports any mixed launchers during rollback.
+
+If the 0.2.2 guard refuses updates, get the verified installer. Use version 0.2.5 or newer. From its folder, run `.\install.ps1 -Ref dot-bridge-v0.2.5`.
+
+An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. Windows updates and rollbacks continue while a launcher is busy. During preparation, retry the printed command after a minute. During rollback, follow the printed recovery instructions.
 
 For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
@@ -229,7 +236,9 @@ Upgrading from 0.1.15? If its updater missed a profile, run `dot_bridge update` 
 
 Updating to this release replaces the older first installation and leaves its open programs running. If a Windows program holds a launcher, publication resumes after the program releases it. On POSIX, `dot_bridge version` shows the public version while `uv tool list` can still show the retained installation. The POSIX installer checks the published commands and uses the original uv receipt for uninstall.
 
-If an installation was interrupted, update and doctor list unowned staging directories with a removal command. An earlier updater can report no change for client entries it repairs. From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version. Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions. Run `dot_bridge gateway autostart enable` to re-enable a task disabled in Task Scheduler.
+If an installation was interrupted, update and doctor list unowned staging directories with a removal command. An earlier updater can report no change for client entries it repairs. From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version.
+
+Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions. While a launcher replacement is pending, running gateways keep their current versions. Run `dot_bridge gateway autostart enable` to re-enable a task disabled in Task Scheduler.
 
 On Windows, the update moves the enabled, unedited gateway check from 0.2.2 to pythonw.exe. The gateway and lease checks run without opening a console window.
 
@@ -1959,7 +1968,7 @@ A timeout or a disconnected terminal does not prove that remote work stopped.
 | `10` | Local setup succeeded. Run the sign-in command it printed. |
 | `11` | A decision is pending. Review the plan interactively. |
 | `12` | The installer found a process using the installation. Close the listed programs and retry. |
-| `13` | The release is installed and doctor or a client profile has something left. Read the last lines and follow them. |
+| `13` | The release is installed. Launcher replacement, doctor checks or client repairs remain. Follow the last lines. |
 | `14` | The POSIX installer timed out waiting for another writer. Wait for the named operation to finish and retry. |
 | `15` | The optional Codex CLI download failed. When the release site is reachable, run `dot_bridge post-install`. |
 | `70` | The job was lost. Check its last recorded output. |
@@ -2442,7 +2451,7 @@ dot_bridge update --dry-run
 | `--yes` | `optional` | `Accept the guest kit warning when selecting an older release.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
-Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you. 
+Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Read `older_gateways` in JSON for listeners still running another release. Each entry includes a graceful restart command. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you.
 
 A permissions change can happen during the edit. Then review the file and retry. A TOML section can need reformatting. Then check the warning for the backup path.
 
@@ -2708,7 +2717,7 @@ dot_bridge dot computers
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
 | `--include-cloud` | `optional` | `include cloud` |
-| `--action {connect,connect-and-replace,disconnect}` | `optional` | `action` |
+| `--action {connect,connect-and-replace,disconnect}` | `optional` | `Attach the computer of --environment-id, attach it in place of the attached ones, or detach it.` |
 | `--environment-id ENVIRONMENT_ID` | `optional` | `environment id` |
 
 ### dot cloud-computer
@@ -2748,7 +2757,7 @@ dot_bridge dot automations
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--action {set_status,remove}` | `optional` | `action` |
+| `--action {set_status,remove}` | `optional` | `Change the status of one automation, or delete it. --payload-json names the automation.` |
 | `--payload-json PAYLOAD_JSON` | `optional` | `payload json` |
 
 ### dot activity
@@ -3153,7 +3162,7 @@ You can copy into an existing directory. The bridge keeps files found only at th
 
 ### compute ssh-config
 
-`Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is enough: later leases need no new stanza.`
+`Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is enough for this form: later leases need no new stanza. A file from --all-profiles must be written again after leases change.`
 
 ```sh
 dot_bridge compute ssh-config
@@ -3795,7 +3804,7 @@ dot_bridge doctor
 | `--contract` | `optional` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
 | `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
 
-Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
+Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. It also lists gateways on other versions with their port, process number and graceful restart command. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
 
 ### contract
 
@@ -4276,7 +4285,7 @@ dot_bridge configuration create
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
 | `--compute-configuration NAME` | `optional` | `Create and publish compute's own configuration ('dot-bridge compute'); never the shared one.` |
-| `--count N` | `optional` | `Make N more compute configurations side by side, one for each machine, 6 to 10 minutes each. An addition that was interrupted is finished first and counts as one. They stay until you delete them.` |
+| `--count N` | `optional` | `Make N more compute configurations side by side, one for each machine, 6 to 10 minutes each. An addition that was interrupted is finished first and counts as one. They stay until you delete them. It does not go with --compute-configuration or --no-wait.` |
 | `--at-once N` | `optional` | `With --count: how many images are made at a time (default: 8).` |
 
 ### configuration update
@@ -4673,7 +4682,7 @@ The combined server checks the selected homes at startup. Their wire overrides m
 3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels.
 
    A client with this entry sees results from all four homes. Use distinct sign-ins for distinct upstream identities. Two homes can use the same sign-in. They share the remote account and its member limit. Use an explicit profile for work of a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
-4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`.
+4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`. These leave the installed skill and `AGENTS.md` text. `dot_bridge post-install --uninstall` removes those.
 
    Then restore or re-enable the saved entries. Include any original entry named `dot_bridge`. Reconnect the client. Restore individual entries to preserve intervening unrelated settings.
 
@@ -4914,9 +4923,9 @@ Replace HANDLE with the worker value from env_start and LEASE with a lease from 
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
 
-Credits enable Codex routes. A root bounds workspace reads. Files denote a server result root on HTTP.
+In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 
 Without a result root, HTTP uses inline files. Destructive operations can require separate permission even when listed.
 
@@ -7534,6 +7543,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
+     On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git’s SSH can misread it.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.
@@ -8208,6 +8218,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    This ends the candidates and leaves the source in place. The source must answer and still have its files.
 
    Run `dot_bridge compute replace NAME --end-old --yes` after checking the new machine.
+   Edits, commits and deletions on the new machine do not block retirement.
    This refuses to end the old lease if work remains only there. Stop writers first. A save in the last seconds can escape detection.
    Use `dot_bridge compute keep NAME-old` if you need more time.
 
@@ -8215,26 +8226,58 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    **Move your work to another machine**
 
-   The [clone guide](compute-clone.md) describes the gated command and its live checks.
+   The [clone guide](compute-clone.md) describes a command that this version does not have.
+   The timer names an unfit lease and never moves anything by itself.
 
-   The timer names an unfit lease and never moves anything by itself. This moves the work of `dev` to `dev-2`:
+   Use `compute replace` first where it fits. It compares every file and keeps the old machine as `NAME-old`.
+   It buys four machines, so preview the cost with `dot_bridge compute replace dev --dry-run`.
+   For one folder, `dot_bridge compute copy dev:/workspace/project dev-2:/workspace/project` compares SHA-256 at both ends.
+   It names what it leaves behind.
+
+   To move all of `/workspace` to a machine that you start yourself, use the steps below.
+   The same lines work in PowerShell and in a POSIX shell. Use the installed `dot_bridge` command.
+   The checkout's `dot_bridge.cmd` reads `&` and `|` itself.
+
+   First stop everything that writes in `/workspace` on `dev`: jobs, containers and terminals.
+   Then start `dev-2`, pack the files and record their checksum and list:
 
    ```powershell
    dot_bridge compute up dev-2
    dot_bridge compute ssh dev -- tar -C /workspace --exclude=./.dot-bridge-lease --exclude=./.dot-bridge-setup --exclude=./.dot-bridge-setup.json --exclude=./compute-guest-in -cf /tmp/dot-bridge-move-dev.tar .
-   dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.tar dev-2.dbr:/tmp/dot-bridge-move-dev.tar
-   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xpf /tmp/dot-bridge-move-dev.tar
-   dot_bridge compute ssh dev-2 -- ls -la /workspace
-   dot_bridge compute down dev
+   dot_bridge compute ssh dev -- sh -c 'cd /tmp && sha256sum dot-bridge-move-dev.tar > dot-bridge-move-dev.sha256'
+   dot_bridge compute ssh dev -- sh -c 'cd /workspace && find . \( -path ./.dot-bridge-lease -o -path ./.dot-bridge-setup -o -path ./.dot-bridge-setup.json -o -path ./compute-guest-in \) -prune -o ! -type d -printf %y\\t%s\\t%P\\t%l\\n > /tmp/dot-bridge-move-dev.old.list; LC_ALL=C sort -o /tmp/dot-bridge-move-dev.old.list /tmp/dot-bridge-move-dev.old.list'
    ```
 
-   Stop what writes there first. The four entries that tar leaves out belong to the first machine.
-   The tar file needs as much free room as the workspace. It keeps links and executable bits.
-
-   Go on after the pack step only when tar has reported no error, or when you do not need what it named.
+   Go on only when `tar` reported no error, or when you do not need the files that it named.
    It cannot read some files of containers, for example those of a database.
-   Your home folder, installed packages and containers stay behind.
-   Look at the copy before the last command.
+   The tar file needs as much free room as the workspace. It keeps links and executable bits.
+   The four entries that tar leaves out belong to the first machine.
+   Copy the tar file, its checksum and the list, then check the tar file:
+
+   ```powershell
+   dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.tar dev-2.dbr:/tmp/dot-bridge-move-dev.tar
+   dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.sha256 dev-2.dbr:/tmp/dot-bridge-move-dev.sha256
+   dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.old.list dev-2.dbr:/tmp/dot-bridge-move-dev.old.list
+   dot_bridge compute ssh dev-2 -- sh -c 'cd /tmp && sha256sum -c dot-bridge-move-dev.sha256 && echo SAME || echo NOT SAME'
+   ```
+
+   Go on only when it prints `SAME`. Unpack, then compare the list of files and sizes of both machines:
+
+   ```powershell
+   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xpf /tmp/dot-bridge-move-dev.tar
+   dot_bridge compute ssh dev-2 -- ls -la /workspace
+   dot_bridge compute ssh dev-2 -- sh -c 'cd /workspace && find . \( -path ./.dot-bridge-lease -o -path ./.dot-bridge-setup -o -path ./.dot-bridge-setup.json -o -path ./compute-guest-in \) -prune -o ! -type d -printf %y\\t%s\\t%P\\t%l\\n > /tmp/dot-bridge-move-dev.new.list; LC_ALL=C sort -o /tmp/dot-bridge-move-dev.new.list /tmp/dot-bridge-move-dev.new.list; diff /tmp/dot-bridge-move-dev.old.list /tmp/dot-bridge-move-dev.new.list && echo SAME || echo NOT SAME'
+   ```
+
+   It prints `SAME` or `NOT SAME`. Above `NOT SAME`, a line that starts with `<` is only in the old list.
+   A line that starts with `>` is only on `dev-2`.
+
+   End `dev` only when both checks printed `SAME`, or when you do not need what differs.
+   Your home folder, installed packages and containers stay on `dev`, so save what you need from them first.
+
+   ```powershell
+   dot_bridge compute down dev
+   ```
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
@@ -8352,8 +8395,16 @@ Enable Developer Mode on the destination and repeat the copy to include them.
 If Windows refuses to restore a link's timestamps, the link keeps its new times.
 
 Windows volumes without sparse-file support store the full contents. The receipt counts these files in `expanded_sparse_files`.
-Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
-older files.
+Copy verifies each file separately. A file with matching content keeps its inode, and copy changes only its owner, time and mode.
+That needs permission for the change, no ACL or file capabilities and no hard link outside the copy.
+Other files are replaced from a verified stage. An interrupted tree can contain completed files alongside older files.
+
+A cut during a metadata-only update can leave only some of the new owner, time and mode values. File contents do not change. Repeat the copy.
+
+Before creating directories, the receiver checks staging bytes and available inodes on each destination volume.
+It refuses only what does not fit into the free space. Metadata-only updates need no staging room.
+Sparse data and hard-link groups count once. When necessary, one replacement finishes before the next stage opens.
+If capacity or the allocation of an interrupted stage is unknown, the transfer proceeds with its usual checks.
 
 Copy keeps files found only at the destination. When you copy a tree into an existing directory, the receipt reports any extra files.
 If the bridge cannot count them, the copy can still succeed. Check `extra_files_error` in the receipt.
@@ -8621,6 +8672,9 @@ needed, and reports the observed expiry and any shortfall.
 
 To renew a lease without further commands, use `compute up --keep 48h` or `compute keep LEASE --for 48h`,
 `--until TIME` or `--off`. The lease timer renews the service grant about 3 hours before its end, without a terminal.
+
+Nothing is renewed while the PC is off, so a kept lease can have 3 hours or less left then.
+Before you switch the PC off, run `dot_bridge compute extend LEASE --to-most`.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
 
@@ -9620,6 +9674,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/agents/{name-sha256}.json` | `Workers and cloud` | `agents` | `Worker, delivery receipts and claims until close` |
 | `D/agents/{session}.owner` | `Workers and cloud` | `agents` | `Session lease` |
 | `D/analytics.jsonl` | `Sessions and reporting` | `analytics` | `Per-turn telemetry` |
+| `D/analytics.jsonl.fsync and analytics.jsonl.fsync-{cause}` | `Sessions and reporting` | `analytics, status, doctor` | `Storage error from the last ledger sync. A successful sync clears the warning.` |
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
 | `D/analytics.pending-*.jsonl` | `Sessions and reporting` | `analytics` | `Pending analytics records` |
 | `D/analytics.{serial}.jsonl` | `Sessions and reporting` | `analytics` | `Rotated telemetry with a 12-digit serial` |
@@ -9723,6 +9778,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/podssh/active.json` | `Workers and cloud` | `podssh_pool` | `Process identities and lease bindings for cleanup` |
 | `D/podssh/install.lock` | `Workers and cloud` | `podssh_package` | `Serialize installation and mux registry changes` |
 | `D/podssh/missing.warned` | `Workers and cloud` | `podssh_login` | `Suppress repeated missing-client notices` |
+| `D/podssh/purging.json` | `Workers and cloud` | `podssh_pool` | `Process moving the profile to its recovery folder` |
 | `D/podssh/{generation}/` | `Workers and cloud` | `podssh_pool` | `Private mux state and temporary command results` |
 | `D/podssh/{version-digest}/` | `Workers and cloud` | `podssh_package` | `Verified client and installation marker` |
 | `D/pool-waits/{pid}-{port}.json` | `Managed gateway, remote plan and logs` | `limit_wait` | `Live process identity, number of waiting requests and earliest pool retry` |
@@ -10224,7 +10280,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `-32600` | `Invalid request` |
 | `-32000` | `Server busy, application failure or policy refusal` |
 
-CLI success returns 0. A refused operation normally returns 1. Argument errors return 2. Child processes can return their own status.
+CLI success returns 0. A refused operation normally returns 1. An error that the command line parser finds returns 2. A command can refuse a value later, such as a bad `--since` or two options that do not go together. It then returns 1. Child processes can return their own status.
 
 After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. Run `dot_bridge env gc` for pending cleanup.
 

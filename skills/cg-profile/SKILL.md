@@ -2,7 +2,7 @@
 name: cg-profile
 description: "Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts."
 ---
-<!-- bridge-sha256: PinnedSha256=2409fc11e0936eaca164d650f443b9091665ef802866d281b8dca600e97c1d38 -->
+<!-- bridge-sha256: PinnedSha256=10c71d055272ce4424b8db0eb834662708f42429fff404a926ce8e83723b1f82 -->
 
 # cg-profile
 
@@ -13,7 +13,7 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script. From its folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.5`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
 
-Upgrading from 0.2.2 requires Git or the verified release ZIP. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
+Upgrading from 0.2.2 requires Git or the verified `install.ps1`. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
 
 For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.5/scripts/dot_bridge/README.md#install).
 

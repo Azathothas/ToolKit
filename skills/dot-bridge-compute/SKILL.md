@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=d596c5271505d42da7ec6d1c815147233460f933691fa73f04293133cff33c34 -->
+<!-- bridge-sha256: PinnedSha256=04731fb8fc1e58f7a7d44bbf165174a56dd690ac7896fb830211b87b5ae1c9bd -->
 
 # dot-bridge-compute
 
@@ -13,7 +13,7 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script. From its folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.5`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
 
-Upgrading from 0.2.2 requires Git or the verified release ZIP. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
+Upgrading from 0.2.2 requires Git or the verified `install.ps1`. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
 
 For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.5/scripts/dot_bridge/README.md#install).
 
@@ -199,6 +199,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
+     On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git’s SSH can misread it.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.
@@ -814,7 +815,7 @@ You can copy into an existing directory. The bridge keeps files found only at th
 
 ### compute ssh-config
 
-`Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is enough: later leases need no new stanza.`
+`Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is enough for this form: later leases need no new stanza. A file from --all-profiles must be written again after leases change.`
 
 ```sh
 dot_bridge compute ssh-config
@@ -1689,7 +1690,7 @@ dot_bridge configuration create
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
 | `--compute-configuration NAME` | `optional` | `Create and publish compute's own configuration ('dot-bridge compute'); never the shared one.` |
-| `--count N` | `optional` | `Make N more compute configurations side by side, one for each machine, 6 to 10 minutes each. An addition that was interrupted is finished first and counts as one. They stay until you delete them.` |
+| `--count N` | `optional` | `Make N more compute configurations side by side, one for each machine, 6 to 10 minutes each. An addition that was interrupted is finished first and counts as one. They stay until you delete them. It does not go with --compute-configuration or --no-wait.` |
 | `--at-once N` | `optional` | `With --count: how many images are made at a time (default: 8).` |
 
 ### configuration update
@@ -1765,9 +1766,9 @@ Replace HANDLE with the worker value from env_start and LEASE with a lease from 
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
 
-Credits enable Codex routes. A root bounds workspace reads. Files denote a server result root on HTTP.
+In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 
 Without a result root, HTTP uses inline files. Destructive operations can require separate permission even when listed.
 
@@ -2007,7 +2008,7 @@ Check availability for `data_base64, path, profile, target, text, worker`.
 | --- | --- |
 | `tailbridge` | `PinnedRef=b91b50123aabc66d5d3cee8f389f3b93fb571560` |
 | `tailbridge-fallback` | `PinnedRef=c8deb01374efc59e34ea66dbe5e7d4c2468f494e` |
-| `podportal` | `0.98.0` |
+| `podportal` | `0.101.0` |
 | `go` | `1.27.5` |
 | `rustup` | `1.29.3` |
 | `rust` | `1.100.1` |

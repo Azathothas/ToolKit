@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=e1d1a1216ce47d73be6f523ae84a18ff77e7057c6873c5cc6a51b0952f7e135b -->
+<!-- bridge-sha256: PinnedSha256=4cc6420f21cc7e7f86e5567994ebec878e4dfa66bf75a0c37308e77933c11bc5 -->
 
 # dot-bridge-operator
 
@@ -13,7 +13,7 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script. From its folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.5`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
 
-Upgrading from 0.2.2 requires Git or the verified release ZIP. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
+Upgrading from 0.2.2 requires Git or the verified `install.ps1`. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
 
 For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.5/scripts/dot_bridge/README.md#install).
 
@@ -1139,7 +1139,7 @@ dot_bridge dot computers
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
 | `--include-cloud` | `optional` | `include cloud` |
-| `--action {connect,connect-and-replace,disconnect}` | `optional` | `action` |
+| `--action {connect,connect-and-replace,disconnect}` | `optional` | `Attach the computer of --environment-id, attach it in place of the attached ones, or detach it.` |
 | `--environment-id ENVIRONMENT_ID` | `optional` | `environment id` |
 
 ### dot cloud-computer
@@ -1179,7 +1179,7 @@ dot_bridge dot automations
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--action {set_status,remove}` | `optional` | `action` |
+| `--action {set_status,remove}` | `optional` | `Change the status of one automation, or delete it. --payload-json names the automation.` |
 | `--payload-json PAYLOAD_JSON` | `optional` | `payload json` |
 
 ### dot activity
@@ -1650,7 +1650,7 @@ dot_bridge doctor
 | `--contract` | `optional` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
 | `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
 
-Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
+Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. It also lists gateways on other versions with their port, process number and graceful restart command. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
 
 ### contract
 
@@ -1945,9 +1945,9 @@ dot_bridge exec-recorder
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
 
-Credits enable Codex routes. A root bounds workspace reads. Files denote a server result root on HTTP.
+In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 
 Without a result root, HTTP uses inline files. Destructive operations can require separate permission even when listed.
 
@@ -2900,6 +2900,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/agents/{name-sha256}.json` | `Workers and cloud` | `agents` | `Worker, delivery receipts and claims until close` |
 | `D/agents/{session}.owner` | `Workers and cloud` | `agents` | `Session lease` |
 | `D/analytics.jsonl` | `Sessions and reporting` | `analytics` | `Per-turn telemetry` |
+| `D/analytics.jsonl.fsync and analytics.jsonl.fsync-{cause}` | `Sessions and reporting` | `analytics, status, doctor` | `Storage error from the last ledger sync. A successful sync clears the warning.` |
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
 | `D/analytics.pending-*.jsonl` | `Sessions and reporting` | `analytics` | `Pending analytics records` |
 | `D/analytics.{serial}.jsonl` | `Sessions and reporting` | `analytics` | `Rotated telemetry with a 12-digit serial` |
@@ -3003,6 +3004,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/podssh/active.json` | `Workers and cloud` | `podssh_pool` | `Process identities and lease bindings for cleanup` |
 | `D/podssh/install.lock` | `Workers and cloud` | `podssh_package` | `Serialize installation and mux registry changes` |
 | `D/podssh/missing.warned` | `Workers and cloud` | `podssh_login` | `Suppress repeated missing-client notices` |
+| `D/podssh/purging.json` | `Workers and cloud` | `podssh_pool` | `Process moving the profile to its recovery folder` |
 | `D/podssh/{generation}/` | `Workers and cloud` | `podssh_pool` | `Private mux state and temporary command results` |
 | `D/podssh/{version-digest}/` | `Workers and cloud` | `podssh_package` | `Verified client and installation marker` |
 | `D/pool-waits/{pid}-{port}.json` | `Managed gateway, remote plan and logs` | `limit_wait` | `Live process identity, number of waiting requests and earliest pool retry` |
@@ -3504,7 +3506,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `-32600` | `Invalid request` |
 | `-32000` | `Server busy, application failure or policy refusal` |
 
-CLI success returns 0. A refused operation normally returns 1. Argument errors return 2. Child processes can return their own status.
+CLI success returns 0. A refused operation normally returns 1. An error that the command line parser finds returns 2. A command can refuse a value later, such as a bad `--since` or two options that do not go together. It then returns 1. Child processes can return their own status.
 
 After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. Run `dot_bridge env gc` for pending cleanup.
 
