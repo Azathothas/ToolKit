@@ -330,3 +330,29 @@ def test_a_plain_machine_with_several_added_authorities_asks_through_its_proxy(t
     result = json.loads(done.stdout)
     assert result["state"] == "readable" and "environment-proxy-ca" in result["issuer"], result
     assert asked and asked[0].startswith("CONNECT upstream.invalid:443 ")
+
+
+def test_a_public_certificate_on_the_default_way_is_no_fault():
+    """The proxy does not open each connection, and an own probe address can be one of those."""
+    member = {
+        "guest_options": {"net": "podnet", "via": "out"},
+        "guest_route": {"way": "out", "since": 10},
+        "tls": {"state": "whole", "at": 12},
+    }
+    assert not tls.findings(member, "dev")
+
+
+@pytest.mark.parametrize("wish, way, good", [("out", "passt", True), ("warp", "passt", False), ("warp", "out", False)])
+def test_check_fails_only_for_a_way_that_someone_asked_for(monkeypatch, wish, way, good):
+    from types import SimpleNamespace
+    from dot_bridge import compute_fleet_look as fleet
+
+    handle = "env-" + "a" * 32
+    member = {"guest_options": {"net": "podnet", "via": wish}, "guest_route": {"way": way, "since": 10}}
+    monkeypatch.setattr(fleet, "named", lambda *a: ["dev"])
+    row = {"name": "dev", "handle": handle, "ok": True, "faults": []}
+    monkeypatch.setattr(fleet, "check_many", lambda *a: [row])
+    manager = SimpleNamespace(records=lambda errors: {handle: {"state": "running", "compute": member}})
+    report, code = fleet.check_command(manager, SimpleNamespace(leases=["dev"], tools=None, as_json=True))
+    assert report["machines"][0]["ok"] is good and code == int(not good)
+    assert report["machines"][0]["tls"]["fallback"] and tls.findings(member, "dev")  # It is said in both cases.

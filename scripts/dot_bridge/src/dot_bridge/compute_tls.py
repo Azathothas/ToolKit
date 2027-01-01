@@ -83,23 +83,22 @@ def findings(member, name):
                 "Remove it there, then run update-ca-certificates.",
             }
         )
-    way = member.get("guest_route", {}).get("way")
-    state = member.get("tls", {}).get("state")
-    if way == "warp" and state == "readable":
+    # A certificate of a public authority on the way `out` is no fault: the proxy did not open that connection.
+    if member.get("guest_route", {}).get("way") == "warp" and member.get("tls", {}).get("state") == "readable":
         found.append(
             {
                 "reason": "tls_mismatch",
                 "text": f"The router says warp, the certificate is the proxy's. Run dot_bridge compute guest restart {name}.",
             }
         )
-    elif way in ("out", "passt") and state == "whole":
-        found.append(
-            {
-                "reason": "tls_mismatch",
-                "text": f"The router says {way}, but the certificate verified with public roots. Check dot_bridge compute status {name}.",
-            }
-        )
     return found
+
+
+def faults(member, name):
+    """What makes `compute check` say that a machine is not good. A guest that asked for no other way than the default
+    works as well on passt, and the proxy can read both: `compute top` and `compute status` say it."""
+    usual = wish(member) == "out" and member.get("guest_route", {}).get("way") == "passt"
+    return [one for one in findings(member, name) if not (usual and one["reason"] == "guest_route")]
 
 
 def warning(member, name):

@@ -752,7 +752,7 @@ def check_command(manager, args):
         from . import compute_tls
 
         row["tls"] = compute_tls.report(member)
-        for finding in compute_tls.findings(member, row["name"]):
+        for finding in compute_tls.faults(member, row["name"]):
             row["ok"] = False
             row["faults"].append(finding["text"])
         if download := compute_download.latest(member, now, boot_of(member, now)):

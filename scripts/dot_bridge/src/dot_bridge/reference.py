@@ -3599,7 +3599,8 @@ The TLS column in `dot_bridge compute top` shows the result of a handshake from 
 It runs at admission, every six hours and after a guest start or route change.
 Use `dot_bridge compute status dev --json` to see the issuer, check time, actual route and requested route under `tls`.
 The same details appear in `compute top --json` and `compute check dev --json`.
-Top and check flag a fallback or a certificate that disagrees with the router.
+Top flags a fallback, and a proxy certificate on the WARP route. Check then says that the machine is not good.
+A fallback from out to passt is only shown: the proxy can read both.
 `dot_bridge events` reports a fallback and the return to the chosen route. `dot_bridge doctor` counts readable machines.
 
 When the router ends, its supervisor starts it again alone. The guest connects its network link to it by itself, and
