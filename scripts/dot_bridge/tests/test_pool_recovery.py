@@ -1851,7 +1851,8 @@ def test_unkeyed_delivery_outage_expires(tmp_path):
     assert binding.paused["calls"] == {"a": "1"}
 
 
-def test_first_repeat_delivers_unattempted_parallel_result(h, monkeypatch):
+@pytest.mark.parametrize("ended", [False, True])
+def test_first_repeat_delivers_unattempted_parallel_result(h, monkeypatch, ended):
     without_pool(h, "dot")
     monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 20)
     service = h.service
@@ -1874,6 +1875,18 @@ def test_first_repeat_delivers_unattempted_parallel_result(h, monkeypatch):
     assert len(client.ran) == 2
     service.lose["RESPOND_SERVER_REQUEST"] = 1
     assert client.post() is None and [rid for rid, _ in service.taken] == ["a"]
+    if ended:
+        # The service finished on a timer while the second result was still local.
+        (turn,) = service.running()
+        service.finish(turn, "answer before second result")
+        [entry] = replay.status(h.home, None)["pending"]
+        replay.resolve(h.home, entry["ref"], h.asb)
+        service.step = lambda t: service.finish(t, "answer with both results")
+        answer = client.post()
+        assert answer and answer["output_text"] == "answer with both results", client.stuck()
+        assert len(h.asb.added) == 2 and client.ran[1] in h.asb.added[-1]["text"]
+        assert client.post()["id"] == answer["id"]
+        return
     reply = client.post()
     assert [rid for rid, _ in service.taken] == ["a", "b"]
     assert reply and reply["output_text"] == "both arrived"

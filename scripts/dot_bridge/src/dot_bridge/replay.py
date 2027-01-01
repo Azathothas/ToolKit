@@ -1470,17 +1470,14 @@ class Receipt:
             phase = "expired"
         else:
             return False
-        # Direct clients still need this checkpoint to submit their unsent tool result on the original POST.
-        if (
-            phase == "terminal"
-            and saved.get("phase") == "pause_verification"
-            and not (self.pooled or saved.get("pooled"))
-        ):
-            return False
-        # The thread then lacks the last tool results of this request.
-        undelivered = "pause_verification" in (saved.get("phase"), saved.get("prior_phase")) or bool(
-            saved.get("submitted") and not (result and result.status == "completed")
+        submitted = saved.get("submitted")
+        unsent = "pause_verification" in (saved.get("phase"), saved.get("prior_phase")) or (
+            isinstance(submitted, list) and bool(set(submitted).difference(saved.get("attempted", submitted)))
         )
+        # Direct clients still need this checkpoint to submit their unsent tool result on the original POST.
+        if phase == "terminal" and not expired and unsent and not (self.pooled or saved.get("pooled")):
+            return False
+        undelivered = unsent or bool(submitted and not (result and result.status == "completed"))
         # A pool intent can outlive status cleanup. Keep enough hashes to reconcile
         # just that binding and input boundary, never a reusable submission.
         prefix = saved.get("prefix") or []
@@ -1522,6 +1519,8 @@ class Receipt:
             # The replay window closed offline. Keep only the lookup identity until
             # a later pool request can positively settle the outstanding intent.
             fence.update(prior_phase=saved.get("phase"), submitted=bool(saved.get("submitted")))
+            if unsent and isinstance(submitted, list) and "attempted" in saved:
+                fence.update(submitted=submitted, attempted=saved["attempted"])
             for key in ("turn_id", "client_message_id", "baseline"):
                 if key in saved:
                     fence[key] = saved[key]
