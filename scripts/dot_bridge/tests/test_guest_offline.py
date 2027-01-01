@@ -37,6 +37,7 @@ class Machine:
 
     def __init__(self, root, monkeypatch):
         self.root, self.way, self.reach, self.program, self.boots = root, True, True, None, 0
+        self.serving = None
         kit = Path(guest_up.__file__).parent
 
         class Kit:
@@ -102,13 +103,16 @@ class Machine:
             raise subprocess.CalledProcessError(1, ["ssh"], stderr=b"no route")
 
     def spawn(self, root):
+        if self.serving:
+            self.serving.join(10)  # The supervisor before ends its own program, not the next one.
         (root / guest_up.CONTROL).unlink(missing_ok=True)
 
         def run():
             guest_up.supervisor()
             self.end()
 
-        threading.Thread(target=run, daemon=True).start()
+        self.serving = threading.Thread(target=run, daemon=True)
+        self.serving.start()
         until = time.monotonic() + 10
         while not (root / guest_up.CONTROL).exists():
             assert time.monotonic() < until
@@ -117,7 +121,15 @@ class Machine:
     def call(self, root, action):
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(30)
-            client.connect(str(root / guest_up.CONTROL))
+            until = time.monotonic() + 10
+            while True:
+                try:
+                    client.connect(str(root / guest_up.CONTROL))
+                    break
+                except ConnectionRefusedError:  # The socket has its file before it listens.
+                    if not (self.serving and self.serving.is_alive()) or time.monotonic() >= until:
+                        raise
+                    time.sleep(0.01)
             client.sendall(action.encode() + b"\n")
             with client.makefile("rb") as response:
                 result = json.loads(response.readline(4096))
