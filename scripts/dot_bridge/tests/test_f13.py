@@ -76,6 +76,13 @@ def test_steer_native_receipt_activity_delivery_and_wakeup(tmp_path, monkeypatch
             return {"turn": {"id": turn}, "admissionOutcome": "ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STEERED"}
 
         asb.add_user_message = steer
+        # Another worker can hit the account limit after this turn has already started.
+        from conftest import write_auth_json
+        from dot_bridge import dot_limits
+
+        home = d.team.root.parent.parent
+        write_auth_json(home)
+        dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), source="worker")
         args = dict(name="live", message="hint", steer=True, request_key="once")
         assert tool(d, "send", **args)["structuredContent"]["mode"] == "steered"
         assert tool(d, "send", **args)["structuredContent"]["replayed"]

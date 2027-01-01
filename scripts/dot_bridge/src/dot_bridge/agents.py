@@ -10629,6 +10629,7 @@ class AgentTeam:
                     common_only=len(private) < len(tasks),
                 )
             bundle = self.clients()
+            check_steer_limit = False
             if backend == "dots":
                 # The program of a Codex worker has its own ways to sign in, such as an API key.
                 require_sign_in(getattr(bundle, "backend", None), self.root.parent.parent, local=not self.http)
@@ -10638,7 +10639,10 @@ class AgentTeam:
                     place = (current.get("environment") or {}).get("mode")
                 coordinator = (current or {}).get("route") == ROUTE_COORDINATOR
                 if place != "managed" and not coordinator and not dot_limits.forced():
-                    dot_limits.admit(self.root.parent.parent)
+                    # Native steering shares an admitted turn. Check only if it needs a new turn.
+                    check_steer_limit = action == "send" and args.get("steer") and not queued_steer
+                    if not check_steer_limit:
+                        dot_limits.admit(self.root.parent.parent)
             if action == "spawn":
                 root = self._workspace(args)
                 environment = validate_environment({**args, "backend": backend})
@@ -11449,6 +11453,8 @@ class AgentTeam:
                             }
 
                         return dispatch
+                    if check_steer_limit:
+                        dot_limits.admit(self.root.parent.parent)
                     if (
                         helper
                         and args.get("interrupt")
@@ -11596,6 +11602,8 @@ class AgentTeam:
                 out.update(self._guidance(row))
                 return out
             if action == "send":
+                if check_steer_limit:
+                    dot_limits.admit(self.root.parent.parent)
                 if row["status"] == "cleanup_pending":
                     raise BridgeError("Archive unconfirmed.", code="cleanup_pending", details=self._guidance(row))
                 self._workspace(row)
