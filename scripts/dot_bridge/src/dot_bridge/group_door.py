@@ -200,10 +200,7 @@ def serve(peer, number):
 
 def running():
     """The process that holds the door, or None."""
-    note = door.read(TOP / "runs").strip()
     program = TOP / "group_door.py"
-    if pid := door.door_pid(note, program, "run"):
-        return pid
     # The daemon takes its exclusive flock before publishing runs. A lost note must not
     # hide the live door from shutdown or start a competing service.
     try:

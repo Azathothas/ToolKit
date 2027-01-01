@@ -499,15 +499,21 @@ def test_group_process_record_needs_the_live_group_command(tmp_path, monkeypatch
     from dot_bridge import group_door
 
     monkeypatch.setattr(group_door, "TOP", tmp_path)
-    (tmp_path / "group_door.py").write_text("import sys; print('ready', flush=True); sys.stdin.read()")
+    (tmp_path / "group_door.py").write_text(
+        "import fcntl, sys\nlock = open('run.lock', 'a')\nfcntl.flock(lock, fcntl.LOCK_EX)\n"
+        "print('ready', flush=True)\nsys.stdin.read()"
+    )
     with subprocess.Popen(
-        [sys.executable, "-IB", str(tmp_path / "group_door.py"), "run"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        [sys.executable, "-IB", str(tmp_path / "group_door.py"), "run"],
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
     ) as group:
         try:
             assert group.stdout.readline() == b"ready\n"
-            for pid, expected in ((group.pid, group.pid), (os.getpid(), None)):
+            for pid in (group.pid, os.getpid()):
                 (tmp_path / "runs").write_text(f"{pid}-{group_door.door.birth(pid)}")
-                assert group_door.running() == expected
+                assert group_door.running() == group.pid
         finally:
             group.communicate()
 
@@ -604,3 +610,21 @@ def test_leave_drains_login_children_before_the_daemon_can_exit(tmp_path, monkey
     monkeypatch.setattr(group_door.door, "end", lambda find: (visits.append(find()), set()))
     assert group_door.leave() == {"left": True}
     assert visits[0] == ({16} if service else {15, 16})
+
+
+def test_recorded_group_command_must_own_the_daemon_lock(tmp_path, monkeypatch):
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door, "TOP", tmp_path)
+    program = tmp_path / "group_door.py"
+    program.write_text("import sys\nprint('started', flush=True)\nsys.stdin.read()\n")
+    (tmp_path / "run.lock").touch()
+    with subprocess.Popen(
+        [sys.executable, "-IB", str(program), "run"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as starter:
+        try:
+            assert starter.stdout.readline() == b"started\n"
+            (tmp_path / "runs").write_text(f"{starter.pid}-{group_door.door.birth(starter.pid)}")
+            assert group_door.running() is None
+        finally:
+            starter.communicate()
