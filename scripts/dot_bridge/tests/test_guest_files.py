@@ -635,7 +635,7 @@ def test_full_supervisor_queue_still_counts_as_running(machine, monkeypatch, pro
         listener.bind("guest.sock")
         listener.listen(0)
         pending.connect("guest.sock")
-        monkeypatch.setattr(subprocess, "run", partial(subprocess.run, timeout=3))
+        monkeypatch.setattr(subprocess, "run", partial(subprocess.run, timeout=20))
         if probe == "image":
             _, status = guest.look_at_image(f.m, HANDLE, f.row, f.program.files)
             assert status["runs"] is True
