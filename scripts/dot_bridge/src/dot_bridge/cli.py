@@ -2276,6 +2276,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "until gateway share set --codex --max N. Use --dot-model-member to assign Dot credits on specific members.",
     )
     p_serve.add_argument(
+        "--codex-accounts",
+        metavar="DIGESTS",
+        help="Pool accounts whose Codex credits were allowed, or none. The managed gateway passes this. Without it, "
+        "--allow-codex-credits holds for the members at the start, and not for one that joins later.",
+    )
+    p_serve.add_argument(
         "--dot-model-member",
         action="append",
         metavar="MODEL=PROFILE",
@@ -4453,6 +4459,7 @@ def main(argv: list[str] | None = None) -> int:
                 codex_models=tuple(args.codex_model),
                 codex_fallback_model=args.codex_fallback_model,
                 codex_daily_limit=args.codex_daily_limit,
+                codex_accounts=tuple(args.codex_accounts.split(",")) if args.codex_accounts else None,
                 dot_model_members=tuple(args.dot_model_member),
                 pool_profiles=tuple(s.strip() for s in args.pool_profiles.split(",")) if args.pool_profiles else (),
                 hedge_first_output=args.hedge_first_output or 0,

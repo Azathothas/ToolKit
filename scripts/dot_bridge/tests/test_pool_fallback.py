@@ -5,6 +5,7 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -720,7 +721,8 @@ def test_a_message_that_codex_refuses_is_not_counted(enabled, tmp_path):
         )
 
     r.h.asb.add_user_message = full
-    assert r.ask("one", DOT_MODEL).status_code >= 400
+    error = r.ask("one", DOT_MODEL).json()["error"]
+    assert error["code"] == dot_limits.WORKER and "original result" not in error["message"]
     assert r.shares.fallback_usage(2)["used"] == 0
     r.h.asb.add_user_message = send
 
@@ -813,3 +815,56 @@ def test_a_graceful_restart_cannot_take_a_route_without_consent(tmp_path, monkey
     )
     with pytest.raises(BridgeError, match="Codex credits"):
         gateway_restart._managed_args(root, "i", "1234", saved=True)
+
+
+# --- the consent
+
+
+def test_a_consent_holds_for_the_accounts_it_was_given_for():
+    members = [SimpleNamespace(account=c * 64) for c in "abc"]
+    settings = gateway.gateway_settings(
+        port=1234,
+        mode="worker",
+        dot_pool="pair",
+        allow_codex_credits=True,
+        codex_fallback_model=CODEX_MODEL,
+        environ={},
+    )[0]
+    pair, more, other = ([members[n] for n in row] for row in ((0, 1), (0, 1, 2), (1, 2)))
+    assert settings.codex_accounts == ()
+    given = gateway._with_consent(settings, SimpleNamespace(members=pair), named=True)
+    assert len(given.codex_accounts) == 2
+    assert gateway._with_consent(given, SimpleNamespace(members=pair), named=False) == given
+    assert gateway._with_consent(given, SimpleNamespace(members=pair[:1]), named=False) == given
+    for pool_ in (more, other):
+        with pytest.raises(BridgeError, match="nobody allowed"):
+            gateway._with_consent(given, SimpleNamespace(members=pool_), named=False)
+    assert len(gateway._with_consent(given, SimpleNamespace(members=more), named=True).codex_accounts) == 3
+    argv = gateway.serve_argv(given, Path("root"))
+    assert argv[argv.index("--codex-accounts") + 1].count(",") == 1
+
+
+@pytest.mark.parametrize("allowed", ["", "b", "ab"])
+def test_codex_credits_of_an_account_without_consent_are_never_spent(enabled, tmp_path, allowed):
+    r = enabled
+    pool_ = r.h.server.state.dot_pool.config
+    digests = tuple(pool_credits.codex_account(m) for m in pool_.members if m.profile.name in allowed)
+    restart(r, codex_accounts=digests or ("none",), codex_daily_limit=9)
+    record_limits(tmp_path)
+    replies = [r.ask(f"c{n}", DOT_MODEL).status_code for n in range(4)]
+    assert {name for name, _ in r.turns} <= set(allowed)
+    assert replies == [200 if allowed else 400] * 4
+
+
+def test_another_pool_and_a_new_member_ask_again(wired, tmp_path):  # noqa: F811
+    home, port = wired
+    consent = ("--dot-pool", "pair", "--allow-codex-credits", "--codex-fallback-model", CODEX_MODEL)
+    configure(home, "--port", str(port), *consent)
+    saved = gateway._saved_settings(home)
+    assert len(saved["codex_accounts"]) == 2
+    settings = gateway.gateway_settings(**saved, environ={})[0]
+    assert gateway.without_consent(home, settings) == []
+    later = gateway.gateway_settings(**(saved | {"codex_accounts": saved["codex_accounts"][:1]}), environ={})[0]
+    assert len(gateway.without_consent(home, later)) == 1
+    configure(home, "--codex-daily-limit", "7")  # Nothing about the accounts: the consent stays.
+    assert gateway._saved_settings(home)["codex_accounts"] == saved["codex_accounts"]

@@ -34,7 +34,7 @@ import tomllib
 import urllib.parse
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext, suppress
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -52,7 +52,7 @@ from .auth import load_refresh_report
 from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, require_codex_credits
 from .gateway_client import _valid_proof, verified_connection
 from .errors import AuthError, BridgeError, ValidationError
-from .pool_credits import DAILY_STARTS
+from .pool_credits import DAILY_STARTS, codex_account
 from .fileio import atomic_replace, atomic_write_text, read_shared, read_shared_bytes
 from .registry import process as bridge_env
 from .runtime_env import locate_refresh_codex, terminate_process_tree, version_advisories, windows_start
@@ -152,6 +152,7 @@ class GatewaySettings:
     codex_models: tuple[str, ...] = ()
     codex_fallback_model: str | None = None
     codex_daily_limit: int = DAILY_STARTS
+    codex_accounts: tuple[str, ...] = ()  # Digests of the accounts whose Codex credits somebody allowed.
     address_family: str | None = None
     log_level: str | None = None
     diagnostic_log_file: str | None = None
@@ -165,6 +166,10 @@ class GatewaySettings:
         if not self.codex_fallback_model:
             out.pop("codex_fallback_model")
             out.pop("codex_daily_limit")
+        if self.codex_accounts:
+            out["codex_accounts"] = list(self.codex_accounts)
+        else:
+            out.pop("codex_accounts")
         if self.codex_models:
             out["codex_models"] = list(self.codex_models)
         else:
@@ -200,6 +205,7 @@ _SETTING_DEFAULTS = {
         "codex_models",
         "codex_fallback_model",
         "codex_daily_limit",
+        "codex_accounts",
         "address_family",
         "log_level",
         "diagnostic_log_file",
@@ -275,6 +281,7 @@ def gateway_settings(
     codex_models=(),
     codex_fallback_model=None,
     codex_daily_limit=None,
+    codex_accounts=(),
     usage_passthrough: bool = False,
     expose_max_models: bool = True,
     codex_cli_version: str | None = None,
@@ -475,6 +482,7 @@ def gateway_settings(
         codex_models=tuple(codex_models),
         codex_fallback_model=codex_fallback_model,
         codex_daily_limit=DAILY_STARTS if codex_daily_limit is None else codex_daily_limit,
+        codex_accounts=tuple(codex_accounts) if allow_codex_credits and dot_pool else (),
         usage_passthrough=usage_passthrough and billing_of(mode) == "dot",
         expose_max_models=expose_max_models,
         allow_codex_credits=bool(allow_codex_credits),
@@ -519,6 +527,8 @@ def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
         ]
     for model in settings.codex_models:
         argv += ["--codex-model", model]
+    if settings.dot_pool and settings.allow_codex_credits:
+        argv += ["--codex-accounts", ",".join(settings.codex_accounts) or "none"]
     if settings.worker_turn_timeout_s != DEFAULT_TURN_TIMEOUT_S:
         argv += ["--worker-turn-timeout", str(settings.worker_turn_timeout_s)]
     if settings.confirm_wait_seconds != DEFAULT_CONFIRM_WAIT:
@@ -896,6 +906,21 @@ def _pool_credits(settings):
         and settings.get("allow_codex_credits") is True
         and settings.get("mode") == "worker"
     )
+
+
+def _with_consent(settings, pool, *, named):
+    """A consent to spend Codex credits holds for the accounts that were members when it was given."""
+    if not (settings.allow_codex_credits and (settings.codex_models or settings.codex_fallback_model)):
+        return settings
+    accounts = tuple(codex_account(m) for m in pool.members)
+    if named:
+        return replace(settings, codex_accounts=accounts)
+    if not set(accounts) <= set(settings.codex_accounts):
+        raise ValidationError(
+            f"Pool {settings.dot_pool} has accounts for which nobody allowed Codex credits. Repeat the command with "
+            "--allow-codex-credits to allow them for all its members, or with --no-codex-fallback and --no-codex-models."
+        )
+    return settings
 
 
 def pool_models(home):
@@ -1641,6 +1666,21 @@ def _spawn_child(argv: list[str], log: Any, env: dict[str, str]) -> tuple[subpro
     return subprocess.Popen(argv, creationflags=flags, **common), False
 
 
+def without_consent(home, settings):
+    """Names of the pool members that came after the consent. Codex credits of theirs are never spent."""
+    if not (settings.dot_pool and settings.allow_codex_credits):
+        return []
+    try:
+        pool = _managed_pool(home, settings.dot_pool, require_sign_in=False)
+    except (BridgeError, OSError):
+        return []
+    return [
+        label
+        for label, m in zip(pool.labels, pool.members, strict=True)
+        if codex_account(m) not in settings.codex_accounts
+    ]
+
+
 def fallback_status(home, settings):
     """Messages are counted, not amounts, so no field may look like an amount."""
     from .gateway_share import Shares
@@ -1676,6 +1716,11 @@ def _advisories(settings: GatewaySettings, extra: dict[str, Any], home: Path) ->
         shares = Shares(home)
         if not shares.exists() or not shares.policies().get(CODEX, (0, None))[0]:
             out.append("No Codex places are open. Run gateway share set --codex --max 1.")
+        if names := without_consent(home, settings):
+            out.append(
+                f"Nobody allowed Codex credits for {', '.join(names)}, so they are not spent. To allow them, repeat "
+                "gateway configure with --allow-codex-credits."
+            )
     if settings.fallback != "none":
         out.append(f"Fallback plane {settings.fallback} is on: refused turns are re-routed (each response says so).")
     overrides = settings.overrides()
@@ -2106,7 +2151,7 @@ def manage(
             if "dot_pool" in saved:
                 options.setdefault("dot_pool", saved["dot_pool"])
             if _pool_credits(saved):
-                for key in ("codex_models", "codex_fallback_model", "codex_daily_limit"):
+                for key in ("codex_models", "codex_fallback_model", "codex_daily_limit", "codex_accounts"):
                     if key in saved:
                         options.setdefault(key, saved[key])
                 options.setdefault("allow_codex_credits", True)
@@ -2125,7 +2170,7 @@ def manage(
         settings, notes = gateway_settings(mode, port, environ=settings_env, **options)
         if action == "configure":
             if settings.dot_pool:
-                _managed_pool(home, settings.dot_pool)
+                settings = _with_consent(settings, _managed_pool(home, settings.dot_pool), named=opted_in)
             owner = _read_record(root / "managed.json") if _active(root) else None
             if expected_owner is not None and (not owner or expected_owner != _owner_revision(owner)):
                 raise ValidationError("Gateway ownership changed. Check status before migrating the port.")

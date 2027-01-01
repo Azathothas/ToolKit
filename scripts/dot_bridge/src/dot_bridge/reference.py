@@ -2246,6 +2246,12 @@ A conversation on Codex credits then returns to Dot at once if it can.
 If the gateway cannot read or write the count, it sends nothing on Codex credits.
 `--allow-codex-credits` also lets programs start Codex workers over `/mcp`. They are not part of this number.
 
+The consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
+in with another account, serves Dot only. `gateway status` names it. Another pool needs the consent again.
+To allow all present members, repeat `gateway configure` with `--allow-codex-credits`.
+Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
+The pool then uses Dot only.
+
 `dot_bridge gateway status` shows under `codex_fallback` if it is on, when and why it started, and the messages used
 and left today. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in
 `x-dot-bridge-fallback-reason`: `limit`, `paused`, `switched_off`, or `continuation` for the next messages of a

@@ -3261,6 +3261,7 @@
       "--pool-profiles",
       "--share-history",
       "--codex-model",
+      "--codex-accounts",
       "--dot-model-member",
       "--hedge-first-output",
       "--echo-fixture",

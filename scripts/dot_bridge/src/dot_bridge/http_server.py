@@ -615,6 +615,7 @@ class HttpGatewayConfig:
     pool_profiles: tuple[str, ...] = ()
     codex_fallback_model: str | None = None
     codex_daily_limit: int | None = None
+    codex_accounts: tuple[str, ...] | None = None  # None: the members at the start.
     codex_models: tuple[str, ...] = ()  # In a pool: these spend Codex credits, up to `gateway share --codex`.
     hedge_first_output: float = 0
     # Seconds that a streaming request waits here for the end of a Dot usage limit. 0 answers at once.
@@ -4943,6 +4944,7 @@ def create_http_server(
                 router = self._router = state.codex_pool if codex else state.dot_pool
                 plane = "subagent" if codex else "worker"
                 log.update(plane=plane, billing=billing_of(plane))
+                self._rpc = None  # What one payer answered says nothing about the other one.
                 windows.clear()
                 largest.clear()
                 return router
@@ -6904,6 +6906,15 @@ def create_http_server(
             test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),
             closed=lambda member: shares.closed("account", member.profile.name),
         )
+        allowed = config.codex_accounts
+        if allowed is None:
+            allowed = tuple(pool_credits.codex_account(m) for m in pool_config.members)
+
+        def codex_closed(member):
+            if pool_credits.codex_account(member) not in allowed:
+                return gateway_share.NoCodexConsent(member.profile.name, time.time())
+            return shares.paused(member.profile.name, "codex")
+
         if config.codex_models or config.codex_fallback_model:
             state.codex_pool = pool.DotPool(
                 replace(
@@ -6917,7 +6928,7 @@ def create_http_server(
                 capacity=config.pool_slots,
                 verify_login=verify_login,
                 limits=codex_limits,
-                closed=lambda member: shares.paused(member.profile.name, "codex"),
+                closed=codex_closed,
             )
 
         if config.dot_model_members:
@@ -6946,7 +6957,7 @@ def create_http_server(
                     closed=lambda member, policy=policy: (
                         shares.closed("account", member.profile.name)
                         if member.profile.codex_home in policy.dot_homes
-                        else shares.paused(member.profile.name, "codex")
+                        else codex_closed(member)
                     ),
                 )
                 router.share_capacity(state.dot_pool, state.codex_pool)
@@ -6987,8 +6998,7 @@ def create_http_server(
         except pool_credits.UNREADABLE:
             return False
         return any(
-            not shares.paused(m.profile.name, "codex")
-            and not codex_limits.blocked(codex_limits.health(m.profile.codex_home))
+            not codex_closed(m) and not codex_limits.blocked(codex_limits.health(m.profile.codex_home))
             for m in state.codex_pool.config.members
         )
 

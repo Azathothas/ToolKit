@@ -103,6 +103,17 @@ class AccountPaused(ShareLimit):
         self.args = (f"Account {name} is paused. Ask the gateway operator to resume it.",)
 
 
+class NoCodexConsent(AccountPaused):
+    """The consent to spend Codex credits names accounts, and this one came later."""
+
+    def __init__(self, name, now):
+        super().__init__(name, None, now)
+        self.args = (
+            f"Nobody allowed Codex credits for account {name}. Repeat `dot_bridge gateway configure` with "
+            "--allow-codex-credits to allow them for all present members.",
+        )
+
+
 # One writer per gateway. The operator freezes its mapped page under the SQLite
 # writer before installing a pause. Byte 0 stops new publications, byte 1 names
 # the slot being read, byte 2 marks a writer. A crash leaves the last slot intact.

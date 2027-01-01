@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=66b93a30644c95cb7d773372fd4b69f6b57cf1b78a414362b5f19bc2170ef9da -->
+<!-- bridge-sha256: PinnedSha256=2e005c35816b0d8d77f7175576de2055fcc4dce93dd54e0912641f418fd148c2 -->
 
 # dot-bridge-remote
 
@@ -436,6 +436,7 @@ dot_bridge serve --token-file FILE
 | `--pool-profiles A,B` | `at most one in group 3` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
 | `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Use --dot-model-member to assign Dot credits on specific members.` |
+| `--codex-accounts DIGESTS` | `optional` | `Pool accounts whose Codex credits were allowed, or none. The managed gateway passes this. Without it, --allow-codex-credits holds for the members at the start, and not for one that joins later.` |
 | `--dot-model-member MODEL=PROFILE` | `optional, repeatable` | `For a --codex-model, allow this member to serve the same model on Dot credits. Other members use Codex credits.` |
 | `--hedge-first-output N` | `optional` | `Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |

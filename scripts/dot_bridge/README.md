@@ -4741,6 +4741,7 @@ dot_bridge serve --token-file FILE
 | `--pool-profiles A,B` | `at most one in group 3` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
 | `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Use --dot-model-member to assign Dot credits on specific members.` |
+| `--codex-accounts DIGESTS` | `optional` | `Pool accounts whose Codex credits were allowed, or none. The managed gateway passes this. Without it, --allow-codex-credits holds for the members at the start, and not for one that joins later.` |
 | `--dot-model-member MODEL=PROFILE` | `optional, repeatable` | `For a --codex-model, allow this member to serve the same model on Dot credits. Other members use Codex credits.` |
 | `--hedge-first-output N` | `optional` | `Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
@@ -7128,6 +7129,12 @@ After the last one the pool gives the usual Dot refusal with the time of its res
 A conversation on Codex credits then returns to Dot at once if it can.
 If the gateway cannot read or write the count, it sends nothing on Codex credits.
 `--allow-codex-credits` also lets programs start Codex workers over `/mcp`. They are not part of this number.
+
+The consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
+in with another account, serves Dot only. `gateway status` names it. Another pool needs the consent again.
+To allow all present members, repeat `gateway configure` with `--allow-codex-credits`.
+Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
+The pool then uses Dot only.
 
 `dot_bridge gateway status` shows under `codex_fallback` if it is on, when and why it started, and the messages used
 and left today. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in

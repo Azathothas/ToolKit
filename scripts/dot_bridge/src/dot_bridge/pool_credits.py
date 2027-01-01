@@ -65,6 +65,11 @@ class StartsUsed(BridgeError):
         super().__init__("No message on Codex credits is left today.", code="pool_limited")
 
 
+def codex_account(member):
+    """A member in a consent: the account itself, not its profile, which can sign in with another one."""
+    return member.account[:16]
+
+
 def switched_off(exc):
     """The service named the account itself as deactivated or without credits. A model or a sign-in is no such reason."""
     return isinstance(exc, WorkspaceCreditsExhaustedError) or getattr(exc, "account_off", False) is True
