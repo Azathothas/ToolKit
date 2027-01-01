@@ -482,3 +482,22 @@ def test_a_renewal_leaves_no_look_behind(service):
     s = service
     out, code = compute_lifecycle.compute_extend(s.m, HANDLE)
     assert code == 0 and not compute_revive.entries(s.m.home), out
+
+
+def test_failed_watch_write_leaves_retirement_retryable(service, monkeypatch):
+    import errno
+    from dot_bridge import compute_revive
+
+    s = service
+    with monkeypatch.context() as patch:
+
+        def full(*args):
+            raise OSError(errno.ENOSPC, "full")
+
+        patch.setattr(compute_revive, "arm", full)
+        report, code = s.down(skip_copy=True)
+    assert code and s.m.record(HANDLE)["release_pending"], report
+    assert s.down(skip_copy=True)[1] == 0
+    assert s.m.record(HANDLE) is None
+    s.arrive()
+    assert s.visit(6) and s.phase == "deleted"

@@ -3343,8 +3343,8 @@ class Environments:
                 },
             )
             if known:
-                with suppress(OSError):  # A full volume must not keep the lease open.
-                    compute_revive.arm(self.home, worker)
+                # The slot is released. Keep the retryable row until the timer can find its checks.
+                compute_revive.arm(self.home, worker)
         self._store(worker, None)
         try:
             slot.settled(worker)
