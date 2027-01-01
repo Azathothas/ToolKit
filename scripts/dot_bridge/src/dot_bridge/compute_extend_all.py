@@ -5,9 +5,11 @@ from . import compute_lifecycle as life
 from .asb import AsbClient
 from .auth import AuthManager
 from .backend import DotsBackendClient
+from .compute_admission import prefix
 from .compute_draft import grant_ended, other_build, service_time
 from .compute_session import alias_of
 from .env_access import Environments
+from .msys_paths import bridge_command
 
 
 def skipped(profile, name, handle, why):
@@ -66,7 +68,9 @@ def extend_kept(context, args):
                         or member.get("replacement_old")
                         or member.get("replacement_retire")
                     ):
-                        why = f"its end or replacement has begun. For this one alone: compute extend {name} --to-most."
+                        # With the profile: the same name can be another lease here.
+                        alone = bridge_command([*prefix(local), "extend", name, "--to-most"])
+                        why = f"its end or replacement has begun. For this one alone: {alone}."
                         results.append(skipped(profile, name, handle, why))
                     else:
                         names[handle] = name

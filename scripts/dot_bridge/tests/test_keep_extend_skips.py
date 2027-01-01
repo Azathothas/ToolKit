@@ -74,3 +74,10 @@ def test_another_failure_stays_one(tmp_path, monkeypatch, capsys, grant, error_c
     refused = {"reason": "renewal_refused", "error_class": error_class}
     code, calls, out = run(tmp_path, monkeypatch, capsys, refused, grant=grant)
     assert code == 1 and calls == [HANDLE] and not json.loads(out)["machines"][0].get("skipped")
+
+
+def test_the_command_for_one_lease_names_its_profile(tmp_path, monkeypatch, capsys):
+    _, _, out = run(tmp_path, monkeypatch, capsys, EXTENDED, release_pending=True)
+    detail = json.loads(out)["machines"][0]["detail"]
+    assert "--codex-home" in detail and str((tmp_path / "first").resolve()) in detail
+    assert detail.endswith("compute extend dev --to-most.")
