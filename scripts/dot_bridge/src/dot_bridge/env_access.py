@@ -1601,7 +1601,7 @@ def free_ended(manager, config=None, *, only=None):
             continue
         try:
             with request_deadline(time.monotonic() + ENDED_LEASE_BUDGET_S):
-                manager._check_lease(handle, prior, wait=5)
+                manager._check_lease(handle, prior, force=True, wait=5)
         except Exception:  # noqa: BLE001 - the refusal names this lease and its state
             pass
 

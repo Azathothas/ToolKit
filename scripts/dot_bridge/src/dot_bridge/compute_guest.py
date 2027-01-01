@@ -208,9 +208,11 @@ def known_kits(member):
 def of_another_version(member):
     """A program of this PC put a kit on this lease that this one does not know. Versions since 0.2.0 write its digest
     into the record, and each version knows the kits before it, so that program is newer. It looks after the guest."""
-    kit = member.get("guest_kit")
+    kit, refusal = member.get("guest_kit"), member.get("refusal") or {}
+    changed = refusal.get("reason") == KIT_REASONS[KIT_CHANGED_EXIT]  # The guest was asked, and it has another one.
     return (
         "guest_options" in member
+        and not (changed and refusal.get("revision") == member.get("admission_revision", 0))
         and isinstance(kit, str)
         and re.fullmatch("[0-9a-f]{64}", kit) is not None
         and kit not in known_kits(member)
