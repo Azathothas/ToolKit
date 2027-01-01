@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=a122a8e35f745aa45e0631c69cf818b62435fc49c3439b00155b8dc09e60cfe1 -->
+<!-- bridge-sha256: PinnedSha256=a7cbd325a01471d21d0ab3f15fd6d8b7a3d8bc7c068867d5102137990ac39da0 -->
 
 # dot-bridge-operator
 
@@ -3026,6 +3026,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Per-target TLS relay and private server key` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
 | `D/replay/*` | `Setup and client` | `replay` | `Private turn receipts and locks. detached/ indexes disconnected turns. *.index.lock protects index changes.` |
+| `D/reservation-looks.json` | `Workers and cloud` | `reservations` | `When compute list or doctor last asked the service about a reservation whose owner is gone.` |
 | `D/restart-{generation}` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Request to replace this serving generation` |
 | `D/restart-{port}.json` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Port, supervisor identity and current serving generation` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
