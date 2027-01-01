@@ -1173,6 +1173,9 @@ PARALLEL = (
     "group",
     "event_state",
     "first_look_missed_at",
+    "guest_kernel",
+    "guest_fetch",
+    "guest_fetch_failed",
 )
 
 

@@ -535,3 +535,12 @@ def test_a_strict_guest_with_older_files_stays_strict_when_its_way_is_down(machi
     member = f.row["compute"]
     assert member["guest_route"]["way"] == "warp" and "guest_retry" not in member
     assert f.actions()[-1] == ("up", sha(KERNEL)) and member["guest_kernel"] == sha(KERNEL)
+
+
+def test_the_first_note_of_the_kernel_refuses_no_command():
+    """After an update the timer notes the kernel of each guest once, also while a command decides about the lease."""
+    from dot_bridge.compute_admission import _authority
+
+    row = {"state": "running", "compute": {"admission": "admitted"}}
+    for note in ({"guest_kernel": "f" * 64}, {"guest_fetch": {"at": 1}}, {"guest_fetch_failed": {"at": 1}}):
+        assert _authority({**row, "compute": {**row["compute"], **note}}) == _authority(row)
