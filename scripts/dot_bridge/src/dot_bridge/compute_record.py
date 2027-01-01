@@ -47,6 +47,17 @@ FENCED = frozenset(
     }
 )
 _NONE = object()
+_PLAIN = frozenset({str, int, float, bool, type(None)})
+
+
+def copied(value):
+    """`deepcopy` of what json.loads returns, several times as fast: every read of the leases copies each record."""
+    kind = type(value)
+    if kind is dict:
+        return {key: item if type(item) in _PLAIN else copied(item) for key, item in value.items()}
+    if kind is list:
+        return [item if type(item) in _PLAIN else copied(item) for item in value]
+    return value if kind in _PLAIN else deepcopy(value)
 
 
 class LeaseRow(dict):
@@ -57,7 +68,7 @@ class LeaseRow(dict):
         self.rebase()
 
     def rebase(self):
-        self.base = deepcopy(dict(self))
+        self.base = copied(dict(self))
 
 
 def align_running_allocation(row):
@@ -278,7 +289,7 @@ def reconcile(row, stored):
             mine.pop(key, None)
         else:
             mine[key] = deepcopy(value)
-    row.base = deepcopy(dict(stored))
+    row.base = copied(dict(stored))
     return True
 
 

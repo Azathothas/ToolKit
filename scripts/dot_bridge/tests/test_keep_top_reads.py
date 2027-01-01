@@ -207,3 +207,34 @@ def test_the_pins_are_read_once_for_all_images(tmp_path, monkeypatch):
     program = bake.Program()
     assert all(bake.older_image({"guest_inbox_core": "x"}, program)["state"] == "older" for _ in range(20))
     assert asked == {"read_pins": 1, "packaged_inputs": 1}
+
+
+def test_a_read_of_the_leases_copies_no_record_the_slow_way(twenty, monkeypatch):
+    from dot_bridge import compute_record
+    from dot_bridge.env_access import Environments
+
+    def slow(value):
+        raise AssertionError(f"deepcopy of {type(value).__name__}")
+
+    monkeypatch.setattr(compute_record, "deepcopy", slow)
+    rows = Environments(twenty.home, None, None).records()
+    assert list(rows) == twenty.names
+    for row in rows.values():
+        assert row.base == row and row.base["compute"] is not row["compute"]
+        row["compute"]["keep"]["set_at"] = 2
+        assert row.base["compute"]["keep"] == {"set_at": 1}
+
+
+def test_a_copied_record_keeps_every_kind_of_value():
+    from dot_bridge.compute_record import copied
+
+    class Other(dict):
+        pass
+
+    value = {"a": [1, 2.5, None, True, "x", {"b": []}], "c": Other(d=[1]), "e": (1, [2])}
+    found = copied(value)
+    assert found == value and type(found["c"]) is Other
+    found["a"][5]["b"].append(1)
+    found["c"]["d"].append(2)
+    found["e"][1].append(3)
+    assert value == {"a": [1, 2.5, None, True, "x", {"b": []}], "c": {"d": [1]}, "e": (1, [2])}
