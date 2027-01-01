@@ -745,6 +745,8 @@ def record_network(member, data):
         if way != "offline":  # The network is passt or podnet. The way it takes is `guest_route`.
             member["guest_net"] = "passt" if way == "passt" else "podnet"
         member["guest_engine"] = data.get("engine", member.get("guest_engine", "inproc"))
+        if "proxy_trusted" in data:  # Only a check of a strict guest looks.
+            member["guest_trusts_proxy"] = data["proxy_trusted"] is True
         offline = data.get("offline")
         if way != "offline":
             member.pop("guest_retry", None)

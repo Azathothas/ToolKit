@@ -608,7 +608,8 @@ def check_guest(network, config, observed=None):
             raise ValueError("invalid guest login key")
         allowed.append(hashlib.sha256(base64.b64decode(fields[1], validate=True)).hexdigest())
     argv = ["/usr/bin/python3", "-I", "-c", program, config["ca_sha256"], "passt" if network == "passt" else "podnet"]
-    if network == "warp" and not config.get("fallback", True):
+    strict_warp, trusted = network == "warp" and not config.get("fallback", True), {}
+    if strict_warp:
         argv[-1] = "warp"
     try:
         done = ssh(
@@ -619,9 +620,15 @@ def check_guest(network, config, observed=None):
             timeout=120,
         )
         said = getattr(done, "stderr", None)
-        for line in said.decode(errors="replace").splitlines() if isinstance(said, bytes) else ():
-            if line.startswith("guest-up: warning:"):
-                print(scrubbed(line), file=sys.stderr)
+        warned = [
+            line
+            for line in (said.decode(errors="replace").splitlines() if isinstance(said, bytes) else ())
+            if line.startswith("guest-up: warning:")
+        ]
+        for line in warned:
+            print(scrubbed(line), file=sys.stderr)
+        if strict_warp:  # Its one warning. The PC shows it: stderr of the supervisor reaches nobody.
+            trusted = {"proxy_trusted": bool(warned)}
     except subprocess.CalledProcessError as exc:
         if exc.returncode != 127:
             raise
@@ -632,7 +639,7 @@ def check_guest(network, config, observed=None):
     step(f"guest HTTPS egress ({network})")
     egress(network)
     if network in ROUTES:
-        return {**observed, "network": "podnet", "route": ROUTES[network], "engine": engine}
+        return {**observed, **trusted, "network": "podnet", "route": ROUTES[network], "engine": engine}
     return {**observed, "network": network, "engine": engine}
 
 

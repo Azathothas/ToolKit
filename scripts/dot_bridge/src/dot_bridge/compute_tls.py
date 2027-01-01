@@ -75,6 +75,14 @@ def findings(member, name):
     found = []
     if text := warning(member, name):
         found.append({"reason": "guest_route", "text": text})
+    if member.get("guest_trusts_proxy"):
+        found.append(
+            {
+                "reason": "proxy_trusted",
+                "text": "This strict guest trusts the certificate of the platform's proxy, which was installed in it. "
+                "Remove it there, then run update-ca-certificates.",
+            }
+        )
     way = member.get("guest_route", {}).get("way")
     state = member.get("tls", {}).get("state")
     if way == "warp" and state == "readable":

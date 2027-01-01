@@ -1020,3 +1020,36 @@ def test_the_drill_of_a_strict_guest_accepts_the_users_own_trust_in_the_proxy(tm
     done = subprocess.run(["sh", "-c", program, "sh", digest], capture_output=True, text=True)
     assert done.returncode == 0 and "warning" in done.stderr, done.stderr
     assert subprocess.run(["sh", "-c", program, "sh", "0" * 64], capture_output=True).returncode != 0
+
+
+@posix
+def test_the_users_own_trust_in_the_proxy_reaches_status_and_check(monkeypatch, tmp_path):
+    from dot_bridge import compute_guest, compute_tls
+
+    for name in ("in", "vm"):
+        (tmp_path / name).mkdir()
+    key = "ssh-ed25519 " + base64.b64encode(b"k" * 51).decode()
+    for name in ("in/authorized_keys", "vm/key.pub"):
+        (tmp_path / name).write_text(key)
+    (tmp_path / "in/proxy-ca.pem").write_bytes(b"ca")
+    said = [b""]
+    monkeypatch.setattr(guest_up, "INBOX", tmp_path / "in")
+    monkeypatch.setattr(guest_up, "VM", tmp_path / "vm")
+    monkeypatch.setattr(guest_up, "HERE", Path(trust.__file__).parent)
+    monkeypatch.setattr(guest_up, "ssh", lambda *a, **kw: NS(stderr=said[0]))
+    monkeypatch.setattr(guest_up, "egress", lambda network: None)
+    monkeypatch.setattr(guest_up, "guest_engine", lambda: "inproc")
+    monkeypatch.setattr(guest_up.Path, "exists", lambda self: True)
+    (tmp_path / "vm/run").mkdir()
+    (tmp_path / "vm/run/passt.pid").write_text(str(os.getpid()))
+    config = {"fallback": False, "ca_sha256": "a" * 64}
+    member = {"guest_options": {"net": "podnet", "via": "warp", "fallback": False}}
+    for warned in (True, False):
+        said[0] = (
+            b"guest-up: warning: this strict guest trusts the certificate of the platform's proxy\n" if warned else b""
+        )
+        reply = guest_up.check_guest("warp", config, {"name": "g"})
+        assert reply["proxy_trusted"] is warned
+        compute_guest.record_network(member, reply)
+        found = [item["reason"] for item in compute_tls.findings(member, "dev")]
+        assert ("proxy_trusted" in found) is warned
