@@ -544,3 +544,20 @@ def test_the_first_note_of_the_kernel_refuses_no_command():
     row = {"state": "running", "compute": {"admission": "admitted"}}
     for note in ({"guest_kernel": "f" * 64}, {"guest_fetch": {"at": 1}}, {"guest_fetch_failed": {"at": 1}}):
         assert _authority({**row, "compute": {**row["compute"], **note}}) == _authority(row)
+
+
+def test_the_first_report_of_the_way_refuses_no_command():
+    """The timer stores it for each guest after an update, and again when a way fails or comes back."""
+    from dot_bridge.compute_admission import _authority
+
+    member = {"admission": "admitted", "guest_options": {"net": "podnet"}, "guest_net": "podnet"}
+    before = {"state": "running", "compute": member}
+    after = {**member, "guest_options": dict(member["guest_options"])}
+    status = {"networks": [{"name": "warp", "fallback": "out"}]}
+    told = {"network": "podnet", "route": "warp", "wish": "warp", "route_status": status, "engine": "inproc"}
+    guest.record_network(after, {**told, "birth": "1", "podnet_sha256": "b" * 64, "proxy_trusted": False})
+    assert {"guest_route", "guest_optional_route", "guest_trusts_proxy"} <= after.keys()
+    assert after["guest_options"]["via"] == "warp"
+    assert _authority({**before, "compute": after}) == _authority(before)
+    after["guest_options"]["net"] = "passt"
+    assert _authority({**before, "compute": after}) != _authority(before)

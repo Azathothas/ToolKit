@@ -1176,6 +1176,12 @@ PARALLEL = (
     "guest_kernel",
     "guest_fetch",
     "guest_fetch_failed",
+    "guest_route",
+    "guest_optional_route",
+    "guest_trusts_proxy",
+    "guest_retry",
+    "guest_net",
+    "guest_engine",
     "network_history",
     "network_cursor",
     "network_hours",
@@ -1204,6 +1210,9 @@ OF_ANOTHER_LOOK = (
 def _authority(row, beside=()):
     # A change outside the timer/checkpoint and independently issued proof/tickets requires a fresh decision.
     member = {k: v for k, v in row["compute"].items() if k not in PARALLEL and k not in beside}
+    if isinstance(options := member.get("guest_options"), dict):
+        # No command changes the way of a lease. The timer notes it once for a lease of an earlier release.
+        member["guest_options"] = {k: v for k, v in options.items() if k != "via"}
     return {**row, "compute": member}
 
 
