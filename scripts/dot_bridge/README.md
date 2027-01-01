@@ -7148,7 +7148,7 @@ Release 0.2.5 and earlier do not know these settings. After going back to one, r
 The pool then uses Dot only.
 
 While Dot is still open, `gateway status` shows `expected_at` under `codex_fallback`. This is an estimate of when the
-last Dot account is full at the pace of the last hour. It takes the largest window that each account ever served, for
+last Dot account is full at the pace of the last hour. It takes the usual full window of each account, for
 the service names no size. Without such a time the field is missing. Nothing decides by it.
 
 `dot_bridge gateway status` shows under `codex_fallback` if it is on, when it started, how many messages Codex answered

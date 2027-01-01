@@ -1697,8 +1697,8 @@ test_qa_blind_fixes.py	1101	test_interrupt_does_not_claim_an_archive_and_own_ado
 test_quota_answers.py	92	gateway.start	Harness(limit_wait_seconds)	0.0
 test_quota_answers.py	179	test_a_full_window_has_one_form_whatever_the_service_calls_it	timedelta(seconds)	1.0
 test_quota_windows.py	23	test_windows_and_cached_display	secondary_window	0.0
-test_quota_windows.py	437	test_policy_refusals_in_quota_and_doctor	replace(microsecond)	0.0
-test_quota_windows.py	437	test_policy_refusals_in_quota_and_doctor	timedelta(seconds)	1.0
+test_quota_windows.py	449	test_policy_refusals_in_quota_and_doctor	replace(microsecond)	0.0
+test_quota_windows.py	449	test_policy_refusals_in_quota_and_doctor	timedelta(seconds)	1.0
 test_r17_p2.py	34	retried	time.sleep	delay
 test_r17_p2.py	83	test_twenty_tools_lost_ack_and_restart.verify	dot_bridge.provider_bridge.PAUSE_WAIT_S	0.0
 test_r17_p3.py	33	test_a01_scoped_custody	remote(timeout)	2.0

@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=43bbbc6c449f9f75dcc85e6691aa7b232a209aa64d6dd0538512ef88154e90b5 -->
+<!-- bridge-sha256: PinnedSha256=4ba21b030e70c145bf5834e762c0081800abc8ce24dcee8e81f155e63a72e8a8 -->
 
 # dot-bridge-operator
 
@@ -303,9 +303,10 @@ Check `signed_out_members` in `/healthz` on loopback for the member positions. `
 
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
 The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
-Used tokens include cached input. The service names no size. The estimate takes the largest window that it served this
-profile before a retained refusal, or a 500 million token fallback. The time at which the window is full uses the
-measured use of the last hour. If a window grows beyond the largest one, there is no such time. After a refusal
+Used tokens include cached input. The service names no size. The estimate takes the median of the windows that it served this
+profile up to a retained refusal, or a 500 million token fallback. Real windows differ by about a fifth. The time at
+which the window is full counts the measured use of the last hour as a whole hour, so it comes too late for work that
+began a few minutes ago. If a window grows beyond the usual one, there is no such time. After a refusal
 `limit_met` is true and the level is 100 %.
 
 Missing turns and counters affect all estimates. Three operator observations support this rule.
