@@ -255,10 +255,10 @@ def timer_health(home):
                 profile_rows = rows if place == home else leases(place)
                 if (place == home or profile_rows) and (text := profile_lead(place)[1]):
                     warnings.append(f"{profile}: {text}")
-                for row in profile_rows.values():
+                for worker, row in profile_rows.items():
                     grant = row["compute"].get("grant")
                     if isinstance(grant, (float, int)) and row["compute"].get("keep"):
-                        windows.append(pause_window(place, row, grant, now))
+                        windows.append(pause_window(place, worker, row, grant, now))
             except FAILURES as exc:
                 found.setdefault("before_pause_errors", {})[profile] = getattr(exc, "code", type(exc).__name__)
         found.update(pause_summary(windows))

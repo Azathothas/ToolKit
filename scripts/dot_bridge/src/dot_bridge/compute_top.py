@@ -158,7 +158,7 @@ def machine(home, profile, handle, row, now, workers=None):
         "expires_at": lease["expires_at"],
         "remaining_seconds": lease["remaining_seconds"],
         "kept_until": lease["kept_until"],
-        **{k: lease[k] for k in ("ends_if_pc_off_at", "least_left_seconds") if k in lease},
+        **{k: lease[k] for k in ("ends_if_pc_off_at", "least_left_seconds", "least_left_reason") if k in lease},
         "assigned_to": row["compute"].get("assigned_to"),
         "given_out": not row["compute"].get("fleet"),
         "shares": lease["shares"] or [],

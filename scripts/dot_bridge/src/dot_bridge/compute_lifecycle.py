@@ -325,11 +325,57 @@ def promised(row):
     return kept_until(row) if "admission" not in row["compute"] or was_admitted(row) else None
 
 
-def pause_window(home, row, grant, now):
+def span_text(seconds):
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return " ".join(f"{n} {unit}" for n, unit in ((hours, "h"), (minutes, "min"), (seconds, "s")) if n)
+
+
+def renewal_failing(member, grant):
+    """The last try to renew failed or brought no later end, and nothing has succeeded since."""
+    attempt = member.get("renewal") or {}
+    if attempt.get("failure_type"):
+        return True
+    if attempt.get("dispatched") and attempt.get("verified_grant") == attempt.get("observed_grant") == grant:
+        return True
+    noted = member.get("timer") or {}
+    failed = noted.get("failed") or {}
+    return (failed.get("step") == "renewal" or failed.get("reason") == "reauth_required") and failed.get("at", 0) > max(
+        noted.get("last_tick") or 0, attempt.get("attempt_at") or 0
+    )
+
+
+def no_promise(home, worker, row, grant, now, lead, living=None):
+    """Why a kept lease can have less than `lead` left while the PC stays on, or None."""
+    from . import compute_maintenance
+    from .compute_session import alias_of
+
+    member = row["compute"]
+    if (until := promised(row)) <= grant:
+        return f"the keep ends {clock_text(until)}, before this grant does, so it asks for no further renewal"
+    stopping = (home / ".dot_bridge" / "env" / (worker + ".stop")).exists()
+    if stopping or row.get("release_pending") or member.get("replacement_retire"):
+        return "its end has begun"
+    name = alias_of(member) or worker
+    if not (living() if living else compute_maintenance.alive(home)):
+        return f"no lease timer runs, so nothing renews it (dot_bridge compute up --resume {name} starts it)"
+    if compute_maintenance.held(home, row, name):
+        return "another program holds the lease timer, so nothing renews it"
+    if renewal_failing(member, grant):
+        return "the last renewal failed"
+    if grant - service_time(now) < lead:
+        return f"less than {span_text(lead)} are left now"
+    return None
+
+
+def pause_window(home, worker, row, grant, now, living=None):
+    """For a kept lease: when it ends if the PC goes off now, and the least time left or why there is none."""
     until = promised(row)
     if row.get("state") != "running" or until is None or min(until, grant) <= service_time(now):
         return {}
-    return {"ends_if_pc_off_at": utc(grant), "least_left_seconds": keep_lead(row["compute"]["keep"], home)}
+    lead = keep_lead(row["compute"]["keep"], home)
+    why = no_promise(home, worker, row, grant, now, lead, living)
+    return {"ends_if_pc_off_at": utc(grant), **({"least_left_reason": why} if why else {"least_left_seconds": lead})}
 
 
 def pause_summary(rows, name=None):
@@ -337,18 +383,25 @@ def pause_summary(rows, name=None):
     if not kept:
         return {}
     end = min((row["ends_if_pc_off_at"] for row in kept), key=datetime.fromisoformat)
-    least = min(row["least_left_seconds"] for row in kept)
-    hours, rest = divmod(least, 3600)
-    minutes, seconds = divmod(rest, 60)
-    duration = " ".join(f"{n} {unit}" for n, unit in ((hours, "h"), (minutes, "min"), (seconds, "s")) if n)
+    short = [row for row in kept if "least_left_seconds" not in row]
     moment = datetime.fromisoformat(end).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     who = "the machine" if name else "the earliest kept machine"
-    text = (
-        f"If this PC goes off now, {who} ends at {moment}. While keep is renewing on this PC, "
-        f"at least {duration} remain, within one timer visit. "
+    out = {"ends_if_pc_off_at": end}
+    if not short:
+        out["least_left_seconds"] = least = min(row["least_left_seconds"] for row in kept)
+        held = f"While it is on and keep renews, at least {span_text(least)} are always left, within one timer visit."
+    elif name:
+        held = f"No least time is promised: {short[0].get('least_left_reason')}."
+    else:
+        held = (
+            f"No least time is promised for {len(short)} of {len(kept)} kept machines: "
+            "dot_bridge compute status NAME says why."
+        )
+    out["before_pause"] = (
+        f"If this PC goes off now, {who} ends at {moment}. {held} "
         f"Before a longer pause: dot_bridge compute extend {name or '--all'} --to-most."
     )
-    return {"ends_if_pc_off_at": end, "least_left_seconds": least, "before_pause": text}
+    return out
 
 
 def lifetime_text(row, grant, now):
@@ -1102,7 +1155,7 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None, 
             member["keep"] = request
             manager._store(worker, row)
         timer = ensure(manager.home)
-        out = projection(manager.home, worker, row)
+        out = projection(manager.home, worker, row, living=lambda: True)  # `ensure` has just seen to it.
         out.update(reason="keep_off" if off else "lease_kept", timer_process=timer)
         out.update(pause_summary([out], out.get("name") or worker))
         if off:
@@ -1653,7 +1706,7 @@ def reap_running(manager, worker, *, dry_run):
         return True
 
 
-def projection(home, worker, row, *, launcher=None, timer_state=None, holder_profile=None):
+def projection(home, worker, row, *, launcher=None, timer_state=None, holder_profile=None, living=None):
     from .compute_admission import unfinished
     from .compute_maintenance import held, publication_notice
     from .compute_platform import shown_routes
@@ -1703,10 +1756,7 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out.update(row_lifetime(row, member["grant"], now))
         out["lifetime"] = lifetime_text(row, deadline, now)
         if (until := promised(row)) is not None and until > service_time(now):
-            if row.get("state") == "running" and out["remaining_seconds"] > 0:
-                out.update(
-                    ends_if_pc_off_at=out["service_expires_at"], least_left_seconds=keep_lead(member["keep"], home)
-                )
+            out.update(pause_window(home, worker, row, member["grant"], now, living))
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
         if warning := expiry_warning(row, deadline, now, worker):
             out["warning"] = warning
@@ -1938,7 +1988,12 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
         if text and text not in (report.get("warning") or ""):
             report["warning"] = " ".join(filter(None, (report.get("warning"), text)))
         if report.get("ends_if_pc_off_at"):
-            report["ends_if_pc_off_at"] = report["service_expires_at"]
+            # The live read can have found another end than the stored record has.
+            handle = report["handle"]
+            grant = timestamp(report["service_expires_at"])
+            for key in ("ends_if_pc_off_at", "least_left_seconds", "least_left_reason"):
+                report.pop(key, None)
+            report.update(pause_window(manager.home, handle, manager.record(handle), grant, time.time()))
             report.update(pause_summary([report], report.get("name") or worker))
         for key in STATUS_TIMES:
             value = report.get(key)
