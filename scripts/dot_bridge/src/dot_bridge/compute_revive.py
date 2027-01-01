@@ -203,7 +203,9 @@ def _write(home, worker, found):
 
 def arm(home, worker):
     now = time.time()
-    _write(home, worker, {**(entry(home, worker) or {}), "since": now, "due": now + FIRST_LOOK_S, "left": LOOKS})
+    found = entry(home, worker) or {}
+    found.pop("check_boot", None)  # A late renewal starts a new observation window.
+    _write(home, worker, {**found, "since": now, "due": now + FIRST_LOOK_S, "left": LOOKS})
 
 
 def due(found, now):
@@ -281,10 +283,16 @@ def look(manager, worker):
         if known is None or row is not None:
             (folder(home) / worker).unlink(missing_ok=True)
             return None
+        from .replay import _boot_id
+
+        boot, tick = _boot_id(), time.monotonic()
+        if found.get("check_boot") != boot or not isinstance(found.get("check_tick"), (int, float)):
+            found.update(check_boot=boot, check_tick=tick)
         found.setdefault("since", now)
         try:
             phase = phase_of(manager, known)
             if lives(phase):
+                found["check_tick"] = tick  # A positive observation rules out inferred expiry.
                 if not found.get("runs"):
                     # Stored before the discard, so that the lists say it even if that fails.
                     found.update(runs=now, since=now, due=now + FAILED_LOOK_S, left=LOOKS)
@@ -296,7 +304,7 @@ def look(manager, worker):
                 _write(home, worker, found)
                 return RUNS_AGAIN
         except Exception as exc:  # noqa: BLE001 - whatever it is, the next look must not come at once
-            if now - found["since"] > GRANT_S:
+            if tick - found["check_tick"] > GRANT_S:
                 (folder(home) / worker).unlink(missing_ok=True)  # Without a renewal it has ended by itself.
             else:
                 from .compute_errors import stderr_detail
@@ -306,7 +314,7 @@ def look(manager, worker):
             raise
         if phase not in PHASE_STOPPED:
             found["due"] = now + NEXT_LOOK_S  # It is being ended, or the answer says nothing.
-            if now - found["since"] > GRANT_S:
+            if tick - found["check_tick"] > GRANT_S:
                 found["left"] = 0
         else:
             found.pop("runs", None)

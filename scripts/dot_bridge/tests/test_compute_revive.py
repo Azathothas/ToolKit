@@ -513,3 +513,21 @@ def test_down_preserves_an_unconfirmed_revival_after_an_incomplete_reply(service
     out, code = s.down()
     assert code == 1 and out["state"] == "pending"
     assert out["next_argv"][-2:] == ["down", HANDLE]
+
+
+@pytest.mark.parametrize("reply", ["unavailable", "running"])
+def test_clock_jump_does_not_cancel_an_unconfirmed_discard(service, reply):
+    from dot_bridge import compute_revive
+
+    s = service
+    s.down(skip_copy=True)
+    s.arrive()
+    s.fault = AsbRpcError("busy", status_code=503)
+    s.visit(5)
+    if reply == "unavailable":
+        s.m.service.status.side_effect = TimeoutError()
+    s.visit(compute_revive.GRANT_S + 1)  # Only the PC wall clock changed.
+    assert compute_revive.entry(s.m.home, HANDLE)["runs"]
+    s.m.service.status.side_effect = lambda *a, **kw: {"phase": s.phase}
+    s.fault = None
+    assert s.visit(61) and s.phase == "deleted"
