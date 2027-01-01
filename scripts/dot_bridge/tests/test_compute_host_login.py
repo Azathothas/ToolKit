@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Container admission with timed authority reads and a simulated SSH transport."""
+"""Container admission with counted authority reads and a simulated SSH transport."""
 
 import json
 import time
@@ -22,7 +22,7 @@ def host(lease, monkeypatch):  # noqa: F811
     compute_keys.pin(manager.home, HANDLE, HANDLE + "-host", key)
     member.update(host_ssh=dict(host_key=key, port=2022, boot_id="container-boot"), guest_options={})
     manager._store(HANDLE, row)
-    delays, events, tokens = {}, [], []
+    events, tokens = [], []
     values = dict(
         proof=None,
         manifest=None,
@@ -35,7 +35,6 @@ def host(lease, monkeypatch):  # noqa: F811
     def call(name):
         def run(*args, **kwargs):
             events.append((name, time.monotonic()))
-            time.sleep(delays.get(name, 0))
             result = values[name]
             if isinstance(result, Exception):
                 raise result
@@ -64,7 +63,6 @@ def host(lease, monkeypatch):  # noqa: F811
             mp.setenv(session.TICKET_ENV, tokens[-1])
             admission.authorize(manager, worker, purpose="host-proxy")
         events.append((name, time.monotonic()))
-        time.sleep(delays.get(name, 0))
         return SimpleNamespace(returncode=0, stdout=b"agent")
 
     monkeypatch.setattr(session, "ssh", ssh)
@@ -76,15 +74,14 @@ def host(lease, monkeypatch):  # noqa: F811
         args=args,
         originals=originals,
         events=events,
-        delays=delays,
         values=values,
         tokens=tokens,
         login=lambda: admission.connect(manager, args),
     )
 
 
-def test_container_login_calls_and_time(host, lease, monkeypatch):  # noqa: F811
-    # Use the real ownership, manifest, listener, portal and grant readers. Delay each service method at its boundary.
+def test_container_login_calls(host, lease, monkeypatch):  # noqa: F811
+    # The real readers of the ownership, manifest, listener, portal and grant. test_host_reads_overlap shows that they overlap.
     for module, name, original in host.originals:
         monkeypatch.setattr(module, name, original)
     member = lease.m.record(HANDLE)["compute"]
@@ -110,11 +107,9 @@ def test_container_login_calls_and_time(host, lease, monkeypatch):  # noqa: F811
         "ListPortals",
         "ReadEnvironmentSpec",
     ]
-    host.delays.update(dict.fromkeys([*service_calls, "probe", "command"], 0.05))
 
     def record(name):
         host.events.append((name, time.monotonic()))
-        time.sleep(host.delays[name])
 
     def response(name, value):
         def read(*args, **kwargs):
@@ -160,13 +155,10 @@ def test_container_login_calls_and_time(host, lease, monkeypatch):  # noqa: F811
 
     lease.m.asb.unary.side_effect = unary
     runs = []
-    for mode in ("cold", "standing"):
+    for _ in ("cold", "standing"):
         host.events.clear()
-        start = time.monotonic()
         result = host.login()
-        elapsed = time.monotonic() - start
         calls = [name for name, _ in host.events]
-        print(f"{mode} {elapsed:.3f}s: {calls}")
         assert result == (None, 0), result
         runs.append(calls)
     cold, warm = runs

@@ -1422,7 +1422,7 @@ def test_both_old_listeners_have_restart_commands(update, monkeypatch, capsys):
     args, _, home, launcher = update
     records = home / ".dot_bridge"
     records.mkdir()
-    monkeypatch.setattr(gateway, "_probe", lambda *_: dict(code_version="0.2.3+live", idle_seconds=1, in_flight=0))
+    monkeypatch.setattr(gateway, "_probe", lambda *_: dict(code_version="0.2.3+live", idle_seconds=60, in_flight=0))
     monkeypatch.setattr(gateway, "_reusable_token", lambda *_: None)
     with socket.socket() as server, FileLock(records / "gateway.owner"):
         server.bind(("127.0.0.1", 0))

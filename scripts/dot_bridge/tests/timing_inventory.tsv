@@ -310,6 +310,7 @@ test_compute_guest_reboot.py	457	test_manual_restart_and_first_login_join_the_sa
 test_compute_guest_reboot.py	512	test_two_logins_can_wait_for_one_admission	admission.time.sleep	replacement
 test_compute_guest_review.py	416	test_guest_failure_keeps_cause_and_scrubs_credentials	compute_guest.execute(timeout)	1.0
 test_compute_guide.py	21	test_upload_guide_explains_what_happens_after_waiting	upload_slots.upload_slot(wait_s)	0.0
+test_compute_host_login.py	186	test_standing_container_refuses_change	time.time() + offset	1.0
 test_compute_job.py	29	until	time.sleep	0.05
 test_compute_job.py	120	test_a_running_name_is_refused_and_an_ended_one_keeps_its_output	shell sleep	30.0
 test_compute_job.py	137	test_what_a_job_leaves_in_its_group_ends_with_it_and_nothing_stays_dead	shell sleep	300.0
@@ -2061,6 +2062,9 @@ test_timer_handover.py	135	until	time.sleep	0.1
 test_timer_handover.py	438	test_a_timer_keeps_the_machines_that_the_selected_program_cannot_read	SUCCESSOR_S	0.5
 test_timer_handover.py	439	test_a_timer_keeps_the_machines_that_the_selected_program_cannot_read	FileLock(timeout)	0.0
 test_timer_handover.py	457	test_up_waits_a_bounded_time_for_the_timer_of_another_build	admission.time.sleep	replacement
+test_timer_handover.py	543	test_check_replaces_only_its_silent_timer	embedded time.sleep	60.0
+test_timer_liveness.py	82	test_resolver_obeys_deadline	time.monotonic() + offset	0.05
+test_timer_publication.py	196	test_held_original_024_can_serve_a_new_purchase	request_deadline(deadline)	0.0
 test_timing_cases.py	8	test_imported_fixture_and_helper_are_attributed	embedded time.sleep	0.1
 test_timing_inventory.py	9	test_inventory_recognises_short_waits	embedded time.sleep	4.0
 test_timing_inventory.py	56	test_inventory_follows_helpers_and_deadline_expressions	embedded time.sleep	0.1

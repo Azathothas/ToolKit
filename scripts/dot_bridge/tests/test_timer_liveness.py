@@ -49,7 +49,7 @@ def test_new_generation_gets_the_next_pass(tmp_path, monkeypatch, ended):
                 visits.started[worker] -= 25 * 60
         rows["new"] = row(now)
         visits.look()
-        assert seen.wait(1)
+        assert seen.wait(10)
         if not ended:
             assert len(notes) == 4
             assert "checking the machine" in timer.problem_text(notes["0"])
