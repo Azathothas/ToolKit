@@ -18,7 +18,12 @@ def test_config_is_read_once_for_each_profile(tmp_path, monkeypatch, fails):
         path.parent.mkdir(parents=True)
         member = dict(schema=2, admission="admitted", grant=time.time() + 20_000, ttl_seconds=3600, keep={"set_at": 1})
         member["class"] = "dot_draft"
-        rows = {f"env-{n:032x}": dict(mode="draft", state="running", compute=member) for n in range(5)}
+        rows = {}
+        for n in range(5):
+            worker = f"env-{n:032x}"
+            rows[worker] = dict(
+                mode="draft", state="running", environment_id=worker, create_at=time.time(), compute=member
+            )
         path.write_text(json.dumps(rows))
         (home / "config.toml").write_text('[dot_bridge.compute]\nkeep_lead = "4h"\n')
     read, reads = fileio.read_shared, []
