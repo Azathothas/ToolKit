@@ -265,6 +265,7 @@ if older:
         if p.is_file(): have.append(hashlib.sha256(p.read_bytes()).hexdigest())
     if (root/"vm/root.ext4").is_file(): have.append("root.ext4.zst")
     with socket.socket(socket.AF_UNIX) as s:
+        s.setblocking(False)
         try:
             # The descriptor keeps the path short.
             s.connect("/proc/self/fd/%d/guest.sock" % os.open(root,os.O_DIRECTORY)); runs=True
@@ -549,6 +550,7 @@ def older():
 def runs():
     import socket
     with socket.socket(socket.AF_UNIX) as s:
+        s.setblocking(False)
         try: s.connect("/proc/self/fd/%d/guest.sock" % os.open(root.parent,os.O_DIRECTORY))
         except BlockingIOError: return True
         except (FileNotFoundError,ConnectionRefusedError): return False

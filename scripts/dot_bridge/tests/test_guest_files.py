@@ -612,3 +612,24 @@ def test_the_first_report_of_the_way_refuses_no_command():
     assert _authority({**before, "compute": after}) == _authority(before)
     after["guest_options"]["net"] = "passt"
     assert _authority({**before, "compute": after}) != _authority(before)
+
+
+@linux
+@pytest.mark.parametrize("probe", ["image", "kit"])
+def test_full_supervisor_queue_still_counts_as_running(machine, monkeypatch, probe):
+    from functools import partial
+
+    f = machine
+    old_release_runs(f)
+    monkeypatch.chdir(f.root)
+    with socket.socket(socket.AF_UNIX) as listener, socket.socket(socket.AF_UNIX) as pending:
+        listener.bind("guest.sock")
+        listener.listen(0)
+        pending.connect("guest.sock")
+        monkeypatch.setattr(subprocess, "run", partial(subprocess.run, timeout=3))
+        if probe == "image":
+            _, status = guest.look_at_image(f.m, HANDLE, f.row, f.program.files)
+            assert status["runs"] is True
+        else:
+            guest.control(f.m, HANDLE, f.row, "up")
+            assert f.actions() == [("up", OLD_KERNEL)]
