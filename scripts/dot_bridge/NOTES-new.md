@@ -46,6 +46,7 @@ This is a small release of repairs for 0.2.5. Coming from 0.2.4 or earlier? Read
 - A running guest of 0.2.5 needs no restart for this version.
 - On Windows, the 0.2.2 updater needs Git. Without Git, download `install.ps1` from this page and check its SHA-256.
 - Then run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.6 -Yes`.
+- On Windows, the update changes the scheduled gateway check from 0.2.2 so that it opens no window.
 - To go back, run `dot_bridge update --to dot-bridge-v0.2.5`. Before going back to 0.2.4, add `--dry-run --json` and read `guest_kits`.
 - Verify the installer's SHA-256 against a trusted copy before you run it.
 - The installer inside a ZIP has other line ends, so its SHA-256 differs.
