@@ -20,7 +20,7 @@ def run(tmp_path, monkeypatch, capsys, answer, *, stop=False, grant=3600, words=
     member.update({"class": "dot_draft", "keep": {"set_at": 1}})
     row = dict(mode="draft", state="running", compute=member)
     for key, value in fields.items():
-        (row if key == "release_pending" else member)[key] = value
+        (row if key in ("release_pending", "state") else member)[key] = value
     path.write_text(json.dumps({HANDLE: row}))
     if stop:
         (path.parent / (HANDLE + ".stop")).write_text("")
@@ -81,3 +81,13 @@ def test_the_command_for_one_lease_names_its_profile(tmp_path, monkeypatch, caps
     detail = json.loads(out)["machines"][0]["detail"]
     assert "--codex-home" in detail and str((tmp_path / "first").resolve()) in detail
     assert detail.endswith("compute extend dev --to-most.")
+
+
+@pytest.mark.parametrize(
+    "fields, said",
+    [({"state": "starting"}, "state starting"), ({"schema": 99}, "another build"), ({"class": "x"}, "another build")],
+)
+def test_a_kept_lease_that_is_left_out_has_a_line(tmp_path, monkeypatch, capsys, fields, said):
+    code, calls, out = run(tmp_path, monkeypatch, capsys, EXTENDED, **fields)
+    (row,) = json.loads(out)["machines"]
+    assert code == 0 and not calls and row["skipped"] and said in row["detail"]

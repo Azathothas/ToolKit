@@ -52,14 +52,14 @@ def extend_kept(context, args):
                         )
                     )
                     continue
-                if (
-                    row.get("state") == "running"
-                    and member.get("class") == "dot_draft"
-                    and not other_build(row)
-                    and (active or gone)
-                ):
+                if active or gone:
                     name = alias_of(member) or handle
-                    if gone:
+                    if other_build(row) or member.get("class") != "dot_draft":
+                        results.append(skipped(profile, name, handle, "another build of dot_bridge looks after it."))
+                    elif row.get("state") != "running":
+                        why = f"it does not run now (state {row.get('state') or 'unknown'})."
+                        results.append(skipped(profile, name, handle, why))
+                    elif gone:
                         why = "the machine was replaced, so nothing can renew it."
                         results.append(skipped(profile, name, handle, why))
                     elif (
