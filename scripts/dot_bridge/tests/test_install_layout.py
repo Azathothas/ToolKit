@@ -508,3 +508,11 @@ def test_install_guide_covers_the_inherited_module_path():
     guide = (ROOT / "README.md").read_text(encoding="utf-8").split("## Install\n", 1)[1].split("\n## ", 1)[0]
     line = next((line for line in guide.splitlines() if "PSModulePath" in line), "")
     assert all(word in line for word in ("Windows PowerShell 5.1", "prepends", "process"))
+
+
+def test_python_floor_matches_path_walk_and_windows_birth_time():
+    import tomllib
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf8"))
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf8"))
+    assert project["project"]["requires-python"] == lock["requires-python"] == ">=3.12"

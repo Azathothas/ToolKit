@@ -3,7 +3,7 @@ name = "dot-bridge"
 dynamic = ["version"]
 description = "Multi-profile bridge connecting local and cloud Codex sessions and external harnesses with ChatGPT Dots and isolated aeon_child subagents."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "0BSD"
 dependencies = [
     "av>=17",
