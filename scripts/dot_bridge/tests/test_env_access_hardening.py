@@ -456,3 +456,24 @@ def test_recovery_requires_evidence_of_a_missing_file(tmp_path, monkeypatch, kin
     with pytest.raises(BridgeError, match="verify"):
         ea.upload_file(SimpleNamespace(execute=execute), "env", str(path), b"input", write)
     assert attempts == 1
+
+
+def test_upload_with_write_still_running_is_never_reissued(tmp_path, monkeypatch):
+    from dot_bridge import upload_slots
+    from dot_bridge.errors import AsbRpcError
+
+    monkeypatch.setattr(upload_slots, "PAUSES", (0,))
+    access, asb = make(tmp_path)
+    path = "/workspace/staged"
+    writes = []
+
+    def pending(*args, **kwargs):
+        writes.append(path)
+        failure = AsbRpcError("request has no reply yet", status_code=504)
+        failure.still_running = True
+        raise failure
+
+    with pytest.raises(AsbRpcError):
+        ea.upload_file(access.service, "env-1", path, b"input", pending)
+    assert writes == [path]
+    assert not asb.execs

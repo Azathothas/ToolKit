@@ -112,6 +112,7 @@ def upload_archive(service, target, files, remaining, upload):
     except BridgeError as exc:
         if (
             upload.step[0] != "archive upload"
+            or getattr(exc, "still_running", False)
             or exc.details.get("write_access_lost")
             or exc.code in ("cancelled", "environment_unverified")
         ):

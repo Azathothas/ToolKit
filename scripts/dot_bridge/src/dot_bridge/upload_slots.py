@@ -80,6 +80,8 @@ def broken(exc):
     machine that is away: waiting some seconds does not bring that one back."""
     from .compute_errors import Outcome, classify_failure
 
+    if getattr(exc, "still_running", False):
+        return False
     if getattr(exc, "code", None) in ("cloud_env_offline", "cloud_env_busy", "cloud_env_expired"):
         return False
     if (getattr(exc, "details", None) or {}).get("write_access_lost"):
