@@ -240,7 +240,10 @@ def look(manager, worker):
     with side_lock(manager, worker, "ended"):
         home, now = manager.home, time.time()
         known, found = machine(home, worker), entry(home, worker) or {}
-        if known is None or manager.record(worker) is not None:
+        row = manager.record(worker)
+        if known and row and row.get("release_pending"):
+            return None  # The release armed these checks before removing the active row.
+        if known is None or row is not None:
             (folder(home) / worker).unlink(missing_ok=True)
             return None
         found.setdefault("since", now)

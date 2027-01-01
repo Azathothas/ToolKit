@@ -411,3 +411,20 @@ def test_the_receipt_of_a_strict_guest_has_its_way_and_its_machine(service):
     assert s.visit(5) and s.phase == "deleted"
     found = compute_revive.receipt(s.m.home, HANDLE)
     assert found["replacement_template"]["guest_options"] == way and compute_revive.machine(s.m.home, HANDLE)
+
+
+def test_timer_visit_between_release_receipt_and_registry_removal(service, monkeypatch):
+    from dot_bridge import compute_revive
+
+    s = service
+    arm = compute_revive.arm
+
+    def interleave(home, worker):
+        arm(home, worker)
+        s.clock[0] += compute_revive.FIRST_LOOK_S
+        compute_revive.look(s.m, worker)
+
+    monkeypatch.setattr(compute_revive, "arm", interleave)
+    assert s.down(skip_copy=True)[1] == 0
+    s.arrive()
+    assert s.visit(31) and s.phase == "deleted"
