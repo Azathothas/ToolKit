@@ -1073,13 +1073,19 @@ def test_a_guest_dates_its_home_by_its_own_first_start(work, monkeypatch):
     compute_unsaved.ask_machine(None, {"compute": {"guest_options": {}, "generation": HANDLE}}, [])
     work.key.unlink()
     made(work.home, {".config/myapp/settings.json": "{}"})
-    ssh = Path("/etc/ssh/ssh_host_ed25519_key")
-    if not ssh.exists():
-        pytest.skip("This machine has no SSH key of its own.")
-    argv = [sys.executable, "-IB", "-c", seen[0], "[]", "30", HANDLE, str(work.folder), str(work.home / "shm")]
+    ssh = "/etc/ssh/ssh_host_ed25519_key"
+    key = work.folder.parent / "ssh_host_key"
+    key.write_text("made at the first start")
+    os.utime(key, (time.time() - 60,) * 2)
+    assert ssh in seen[0]
+    program = seen[0].replace(ssh, str(key))
+    argv = [sys.executable, "-IB", "-c", program, "[]", "30", HANDLE, str(work.folder), str(work.home / "shm")]
     env = {**os.environ, "HOME": str(work.home), "GIT_CONFIG_GLOBAL": os.devnull}
     found = json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
     assert found["complete"] and [row["files"] for row in found["data"]] == [1], found
+    argv[3] = program.removeprefix("guest=True\n")
+    alone = json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
+    assert not alone["complete"] and not alone["data"]  # A container does not trust that key: the image can have it.
 
 
 @on_linux
