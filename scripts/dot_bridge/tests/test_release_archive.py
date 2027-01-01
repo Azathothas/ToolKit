@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: 0BSD
 import hashlib
+import os
+import subprocess
+import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -25,6 +29,7 @@ def test_verified_mirror_wheel_is_built_once_and_checks_requested_version(tmp_pa
 
     def build(argv, **kwargs):
         calls.append(argv)
+        assert argv[-2].parent.name.startswith("dbr-b-") and (argv[-2].parent / "in-use").is_file()
         assert (argv[-1] / "pyproject.toml").read_bytes() == b"approved project"
         output = argv[-2]
         output.mkdir()
@@ -42,6 +47,54 @@ def test_verified_mirror_wheel_is_built_once_and_checks_requested_version(tmp_pa
     archive.write_bytes(b"changed")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         release_archive.prepared_wheel(*args)
+
+
+def test_next_build_removes_the_folder_of_a_killed_one_only(tmp_path):
+    script = """
+import sys
+from dot_bridge.release_archive import scratch_folder
+with scratch_folder("dbr-b-", sys.argv[1]) as folder:
+    (folder / "src/deep").mkdir(parents=True)
+    (folder / "src/deep/file").write_bytes(b"x" * 1000)
+    (folder / "release.zip").write_bytes(b"x")
+    print(folder, flush=True)
+    sys.stdin.readline()
+"""
+    # On Windows the interpreter of a venv is a launcher, and a kill would end only that one.
+    program = getattr(sys, "_base_executable", sys.executable)
+    command = [program, "-c", "import sys; sys.path[:0] = sys.argv.pop().split('|')\n" + script, str(tmp_path)]
+    command.append("|".join(sys.path))
+    children = []
+    try:
+        for _ in range(2):
+            child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            children.append((child, Path(child.stdout.readline().strip())))
+        (killed, left), (running, used) = children
+        killed.kill()
+        killed.wait()
+        foreign = tmp_path / "dbr-b-new"
+        foreign.mkdir()  # Just made by another build, whose lock file follows.
+        assert (left / "src/deep/file").is_file()
+        with release_archive.scratch_folder("dbr-b-", tmp_path) as mine:
+            assert {p.name for p in tmp_path.iterdir()} == {mine.name, used.name, foreign.name}
+            assert (used / "src/deep/file").is_file()
+        running.communicate("\n", timeout=30)
+        assert {p.name for p in tmp_path.iterdir()} == {foreign.name}
+    finally:
+        for child, _ in children:
+            child.kill()
+            child.communicate()
+
+
+def test_old_stages_leave_the_wheel_cache(tmp_path):
+    old, new, wheel = (tmp_path / name for name in ("tmpabcdefgh", "tmpijklmnop", "a" * 64))
+    for folder in (old, new, wheel):
+        (folder / "complete").mkdir(parents=True)
+    day = time.time() - 2 * 86400
+    for folder in (old, wheel):
+        os.utime(folder, (day, day))
+    release_archive.clear_scratch(tmp_path, "tmp")
+    assert {p.name for p in tmp_path.iterdir()} == {new.name, wheel.name}
 
 
 def test_archive_with_wrong_git_tree_never_reaches_the_build(tmp_path, monkeypatch):

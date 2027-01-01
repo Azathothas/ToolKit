@@ -9,7 +9,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 import urllib.error
@@ -1207,15 +1206,17 @@ def leftovers(tools, launcher):
 @contextmanager
 def preview_folder():
     """A temporary place for the release that a preview reads. What cannot be deleted never fails the preview."""
-    folder = Path(tempfile.mkdtemp(prefix="dot-bridge-preview-"))
-    try:
-        yield folder
-    finally:
+    with release_archive.scratch_folder("dot-bridge-preview-") as folder:
         try:
-            # uv links the files to its cache, and a running gateway can have loaded one of them through another name.
-            remove_tree(folder)
-        except OSError:
-            pass
+            yield folder
+        finally:
+            for path in folder.iterdir():
+                try:
+                    # uv links the files to its cache, and a running gateway can have loaded one through another name.
+                    if path.is_dir():
+                        remove_tree(path)
+                except OSError:
+                    pass
 
 
 def left_behind(tag, homes, launcher):
