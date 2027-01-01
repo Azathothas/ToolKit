@@ -43,18 +43,11 @@ def test_long_progress_keeps_redaction_context(dispatcher, kind, prefix, http):
         activity.add("live", kind, data[start : start + 25])
     messages = []
     ctx = Mock(cancel_event=threading.Event(), http_client=("host", "") if http else None, progress_token=1)
-
-    def report(progress, total, message):
-        messages.append(message)
-        if f"{kind} active" in message:
-            ctx.cancel_event.set()
-
-    ctx.emit_progress.side_effect = report
+    ctx.emit_progress.side_effect = lambda p, t, msg: messages.append(msg)
     try:
-        # The wait ends with the report and not with a time: a loaded machine needs longer for the first look.
-        with pytest.raises(agents.CancelledError):
-            d.team.call("wait", {"timeout": 60}, ctx)
-        assert "SENTINEL" not in str(messages)
+        # On a loaded machine the first look alone can take a whole wait. So wait for the report and not for a time.
+        while f"{kind} active" not in str(messages):
+            d.team.call("wait", {"timeout": 0.5}, ctx)        assert "SENTINEL" not in str(messages)
     finally:
         tool(d, "close", name="live")
 
