@@ -258,7 +258,7 @@ def forget_gateway(root):
 
 def _stamp(path):
     info = os.stat(path)
-    return info.st_mtime_ns, info.st_size
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
 
 
 def _born(pid):

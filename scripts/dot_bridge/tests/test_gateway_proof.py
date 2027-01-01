@@ -262,3 +262,16 @@ def test_a_reused_parent_number_cannot_be_its_own_ancestor(computer, monkeypatch
 
     monkeypatch.setattr(psutil, "Process", inspect)
     assert machine_link._above(SERVER, {SERVER: SERVER}) == set()
+
+
+@pytest.mark.parametrize("record", [True, False], ids=["record", "token"])
+def test_replacing_a_file_with_preserved_timestamps_drops_the_proof(computer, record):
+    assert computer.find()
+    path = computer.root / f"serve-{PORT}.json" if record else computer.token
+    info = path.stat()
+    replacement = path.with_suffix(".new")
+    replacement.write_bytes(path.read_bytes())
+    os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+    os.replace(replacement, path)
+    computer.listening = False
+    assert computer.find() is None
