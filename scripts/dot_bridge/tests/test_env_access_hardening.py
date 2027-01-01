@@ -424,3 +424,35 @@ def test_push_reconciles_broken_write(tmp_path, monkeypatch, landed, size):
     assert len(calls) == result["parts"] + int(not landed)
     assert asb.files["env-1"] == {"/workspace/f": source.read_bytes()}
     assert sum(e[2:3] == [ea.PUT_FINALIZE_SCRIPT] for e in asb.execs) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="run the guest probe with bash")
+@pytest.mark.parametrize("kind", ["directory", "dangling_link", "shell_error"])
+def test_recovery_requires_evidence_of_a_missing_file(tmp_path, monkeypatch, kind):
+    import subprocess
+    from types import SimpleNamespace
+    from dot_bridge import upload_slots
+
+    monkeypatch.setattr(upload_slots, "PAUSES", (0,))
+    path = tmp_path / "input"
+    if kind == "directory":
+        path.mkdir()
+    elif kind == "dangling_link":
+        path.symlink_to(tmp_path / "unrelated")
+
+    def execute(env, argv, **kwargs):
+        if kind == "shell_error":
+            return {"exit_code": 2, "stdout": ""}
+        done = subprocess.run(argv, capture_output=True, text=True, check=False)
+        return {"exit_code": done.returncode, "stdout": done.stdout}
+
+    def write(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConnectionResetError()
+
+    attempts = 0
+    with pytest.raises(BridgeError, match="verify"):
+        ea.upload_file(SimpleNamespace(execute=execute), "env", str(path), b"input", write)
+    assert attempts == 1

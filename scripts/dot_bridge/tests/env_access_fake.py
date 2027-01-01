@@ -50,8 +50,10 @@ def env_access_exec(asb: Any, fs: dict[str, bytes], argv: list[str]) -> dict[str
             del fs[part]
         dirs.discard(stage)
         return OK
-    if script == ea.STAT_SCRIPT:
+    if script in (ea.UPLOAD_PROBE_SCRIPT, ea.STAT_SCRIPT):
         (path,) = args
+        if script == ea.UPLOAD_PROBE_SCRIPT and path not in fs and not _is_dir(fs, path, dirs):
+            return {**OK, "exit_code": 44, "stdout": "DOT_BRIDGE_MISSING\n"}
         if path not in fs:
             return {**OK, "exit_code": 2, "stderr": "DOT_BRIDGE_NOT_A_FILE"}
         return {**OK, "stdout": f"{len(fs[path])}\n{_sha(fs[path])}  -\n"}

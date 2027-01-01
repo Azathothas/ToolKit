@@ -109,6 +109,19 @@ f=$1
 stat -L -c %s -- "$f"
 sha256sum < "$f"
 """
+# A failed shell command and a non-regular entry are both inconclusive. Only this probe declares absence.
+UPLOAD_PROBE_SCRIPT = (
+    r"""f=$1
+[ ! -L "$f" ] || exit 1
+if [ ! -e "$f" ]; then
+    parent=${f%/*}
+    [ -d "${parent:-/}" ] && [ -x "${parent:-/}" ] || exit 1
+    echo DOT_BRIDGE_MISSING
+    exit 44
+fi
+"""
+    + STAT_SCRIPT
+)
 # Parts of a large file in a private directory under /tmp (a fixed template, so the name is checkable).
 SPLIT_SCRIPT = r"""set -e
 d=$(mktemp -d /tmp/dot_bridge-pull.XXXXXXXXXX)
@@ -237,7 +250,7 @@ def upload_file(service, env, path, data, write, timeout=300, *, private=True):
         if attempted:
             result = service.execute(
                 env,
-                ["bash", "-c", STAT_SCRIPT, "_", path],
+                ["bash", "-c", UPLOAD_PROBE_SCRIPT, "_", path],
                 timeout_ms=max(1, int(remaining() * 1000)),
                 rpc_timeout=remaining(),
             )
@@ -250,7 +263,7 @@ def upload_file(service, env, path, data, write, timeout=300, *, private=True):
                         "The interrupted upload found different contents. Check the destination before retrying.",
                         code="input_upload_failed",
                     )
-            elif result["exit_code"] != 2:
+            elif (result["exit_code"], lines) != (44, ["DOT_BRIDGE_MISSING"]):
                 raise BridgeError(
                     "Could not verify the interrupted upload. Check the destination before retrying.",
                     code="env_bad_response",
