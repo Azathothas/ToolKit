@@ -235,6 +235,9 @@ def test_an_installer_is_known_by_its_run_word(tmp_path, monkeypatch):
     program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "_run"])
     try:
         (tmp_path / "run/super.pid").write_text(str(program.pid))
+        deadline = time.monotonic() + 5
+        while not guest_up.installer_tries() and time.monotonic() < deadline:
+            time.sleep(0.01)
         assert guest_up.installer_tries()
         (tmp_path / "run/off").touch()
         assert not guest_up.installer_tries()
