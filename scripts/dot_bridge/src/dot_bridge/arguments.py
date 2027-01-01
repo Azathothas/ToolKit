@@ -41,6 +41,12 @@ TASK = {
 }
 
 
+def _bounds(schema, low, high, start=""):
+    if low in schema and high in schema:
+        return f"{start}{schema[low]} to {schema[high]}"
+    return f"at least {schema[low]}" if low in schema else f"at most {schema[high]}" if high in schema else "a number"
+
+
 def check(value: Any, schema: dict, field: str = "arguments") -> None:
     if "oneOf" in schema:
         for choice in schema["oneOf"]:
@@ -65,7 +71,8 @@ def check(value: Any, schema: dict, field: str = "arguments") -> None:
     if kind in types and type(value) not in types[kind]:
         raise ValidationError(f"Invalid {field}. Expected {kind}.")
     if ("enum" in schema and value not in schema["enum"]) or ("const" in schema and value != schema["const"]):
-        raise ValidationError(f"Unsupported value for {field}. Check tools/list.")
+        allowed = ", ".join(map(str, schema.get("enum") or [schema.get("const")]))
+        raise ValidationError(f"Unsupported value for {field}. Use one of {allowed}.")
     catalog = schema.get("x-catalog")
     if catalog == "effort" and value.strip().lower() not in known_efforts():
         raise ValidationError(f"Unsupported value for {field}. Check dot_models.", code="unsupported_effort")
@@ -89,19 +96,22 @@ def check(value: Any, schema: dict, field: str = "arguments") -> None:
                     f"{field} accepts {schema.get('minItems', 1)} to {schema['maxItems']} paths. "
                     "For a fresh declaration, start a new assignment and omit outputs."
                 )
-            raise ValidationError(f"Invalid item count for {field}.")
+            raise ValidationError(f"{field} takes {_bounds(schema, 'minItems', 'maxItems')} items.")
         for i, item in enumerate(value):
             check(item, schema.get("items", {}), f"{field}[{i}]")
     elif kind == "string":
         if len(value.strip()) < schema.get("minLength", 0):
-            raise ValidationError(f"Invalid length for {field}.")
+            least = schema["minLength"]
+            raise ValidationError(
+                f"{field} must not be empty." if least == 1 else f"{field} needs at least {least} characters."
+            )
         if schema.get("pattern") and not re.fullmatch(schema["pattern"], value):
             raise ValidationError(f"Invalid format for {field}.")
     elif kind in ("number", "integer") and (
         (isinstance(value, float) and not math.isfinite(value))
         or not schema.get("minimum", -math.inf) <= value <= schema.get("maximum", math.inf)
     ):
-        raise ValidationError(f"Invalid range for {field}.")
+        raise ValidationError(f"{field} must be {_bounds(schema, 'minimum', 'maximum', 'from ')}.")
 
 
 def check_dot_tier(tier) -> None:

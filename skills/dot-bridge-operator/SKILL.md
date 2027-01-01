@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=eeb7d39e60174ca2751ae0239b4c19ff7132b262eacdaca82c5279ad6e6427fa -->
+<!-- bridge-sha256: PinnedSha256=3a281f3893a2776f97670d40763b145d9077e790b96c30bbeb8351e4346f0e82 -->
 
 # dot-bridge-operator
 
@@ -1945,7 +1945,9 @@ dot_bridge exec-recorder
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` adds `dot_supervise` when the variable `DOT_BRIDGE_WORKSPACE_ROOT` names an existing folder by its absolute path. It supervises work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+
+`--allowed-file-root DIR` is the folder of the tools that move files: `dot_upload_file`, `dot_download_file`, `compute_push`, `compute_pull`, `env_push` and `env_pull`. Over stdio it is the working directory by default, and `--disable-file-tools` switches them off. A gateway has them only with the option. A server without them lists them with the description `Switched off` and refuses a call with `file_tools_disabled`. `bridge_capabilities` shows the folder in `file_tools`, and `compute_list` in `file_root` with the tool set `compute`.
 
 In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 
@@ -3297,6 +3299,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `file_output_disabled` | `agent_spec` | `save_to and export_artifacts require serve --mcp-result-root DIR. Use extract_files for client-side files.` |
 | `file_purpose` | `artifacts` | `Use user_data or vision for images.` |
 | `file_store_full` | `artifacts` | `Delete unused files or wait for expiry.` |
+| `file_tools_disabled` | `agent_spec` | `This server moves no files. Start it without --disable-file-tools. A gateway needs --allowed-file-root DIR.` |
 | `file_type_mismatch` | `agent_spec` | `The bytes do not match the file extension. Call worker_send to request the correct file in a base64 FILE block.` |
 | `forbidden` | `agent_spec` | `Access denied by the service. Check that this member may use the Dot, project or file named in the call.` |
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |

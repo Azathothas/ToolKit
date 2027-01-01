@@ -204,12 +204,13 @@
     },
     {
       "name": "dot_upload_file",
-      "description": "Upload a local file (within server allowed root) to a Dot room.",
+      "description": "Switched off (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "dot": {
             "type": "string",
@@ -239,7 +240,7 @@
     },
     {
       "name": "dot_download_file",
-      "description": "Download a file attachment from a Dot room into the server allowed root.",
+      "description": "Switched off (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1688,10 +1689,9 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace",
-              "pc"
+              "dot-workspace"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only."
+            "description": "The Dot's own cloud workspace (explicit opt-in)."
           },
           "argv": {
             "type": "array",
@@ -1742,10 +1742,9 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace",
-              "pc"
+              "dot-workspace"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only."
+            "description": "The Dot's own cloud workspace (explicit opt-in)."
           },
           "path": {
             "type": "string"
@@ -1782,10 +1781,9 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace",
-              "pc"
+              "dot-workspace"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only."
+            "description": "The Dot's own cloud workspace (explicit opt-in)."
           },
           "path": {
             "type": "string"
@@ -1850,10 +1848,9 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace",
-              "pc"
+              "dot-workspace"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only."
+            "description": "The Dot's own cloud workspace (explicit opt-in)."
           },
           "path": {
             "type": "string"
@@ -1873,7 +1870,7 @@
     },
     {
       "name": "env_push",
-      "description": "Upload in chunks and verify SHA-256.",
+      "description": "Switched off (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1884,10 +1881,9 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace",
-              "pc"
+              "dot-workspace"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only."
+            "description": "The Dot's own cloud workspace (explicit opt-in)."
           },
           "local": {
             "type": "string",
@@ -1912,7 +1908,7 @@
     },
     {
       "name": "env_pull",
-      "description": "Download in chunks and verify SHA-256.",
+      "description": "Switched off (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1923,10 +1919,9 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace",
-              "pc"
+              "dot-workspace"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only."
+            "description": "The Dot's own cloud workspace (explicit opt-in)."
           },
           "remote": {
             "type": "string"
@@ -2341,7 +2336,7 @@
     },
     {
       "name": "compute_push",
-      "description": "Upload to the lease and verify SHA-256.",
+      "description": "Switched off (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2388,7 +2383,7 @@
     },
     {
       "name": "compute_pull",
-      "description": "Download from the lease and verify SHA-256.",
+      "description": "Switched off (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2923,7 +2918,9 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "minItems": 1,
+            "maxItems": 32
           },
           "timeout": {
             "type": "number",
@@ -2945,7 +2942,7 @@
           "include_text": {
             "type": "boolean",
             "default": true,
-            "description": "false: only UTF-8 total_bytes."
+            "description": "false: only total_bytes."
           },
           "verbose": {
             "type": "boolean"
@@ -3014,14 +3011,14 @@
           },
           "offset": {
             "type": "integer",
-            "description": "next_offset of a page."
+            "description": "From next_offset."
           },
           "limit": {
             "type": "integer"
           },
           "save_to": {
             "type": "string",
-            "description": "New file. With offset or limit only that page."
+            "description": "New file. With offset or limit: that page."
           },
           "root_index": {
             "type": "integer"
@@ -3074,7 +3071,7 @@
     },
     {
       "name": "worker_adopt",
-      "description": "Take over a worker whose session ended, or a finished worker on your HTTP bearer",
+      "description": "Take over a worker whose session ended, or a finished one on your HTTP bearer",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3140,7 +3137,7 @@
     },
     {
       "name": "bridge_capabilities",
-      "description": "List models, limits and file roots. Set refresh=true for live data",
+      "description": "List models, limits and file roots. refresh=true for live data",
       "inputSchema": {
         "type": "object",
         "properties": {

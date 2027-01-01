@@ -119,6 +119,17 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "env_pull",
     }
 )
+# They move files of the computer that runs the server, and only below one folder of it.
+FILE_TOOLS = frozenset(
+    {"dot_upload_file", "dot_download_file", "compute_push", "compute_pull", "env_push", "env_pull"}
+)
+
+
+def files_off(http: bool) -> str:
+    """The option that decides. Over stdio the folder is the working directory unless it is switched off."""
+    return "no --allowed-file-root" if http else "--disable-file-tools"
+
+
 # worker_close and worker_send(interrupt) act only on the caller's own workers (ownership is enforced), so a
 # remote client can always clean up after itself; they are not gated.
 
@@ -439,6 +450,8 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
         if spec.name == "dot_supervise" and not supervise:
             continue
         description = spec.description
+        if not workspace and spec.name in FILE_TOOLS:
+            description = f"Switched off ({files_off(http)})."
         properties = spec.properties
         if http and spec.name in ("worker_spawn", "dot_project_run", "dot_project_fanout"):
             properties = dict(properties)
@@ -523,7 +536,10 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                     return {**field, "properties": {k: compact(v) for k, v in field["properties"].items()}}
                 return field
 
+            full = properties
             properties = {name: compact(field) for name, field in properties.items()}
+            if spec.name == "worker_wait":  # An empty list waits for nothing, and nobody guesses the end.
+                properties["names"].update({k: full["names"][k] for k in ("minItems", "maxItems")})
         tools.append(
             {
                 "name": spec.name,
@@ -1265,6 +1281,8 @@ class McpDispatcher:
             if name == "worker_result":
                 # The result reader checks bounds against the selected turn and reports its length.
                 properties = {**properties, "offset": {"type": "integer"}, "limit": {"type": "integer"}}
+            if name.startswith("env_") and "target" in properties:
+                _env_limits.allow(arguments.get("target"), name.removeprefix("env_"))
             check(arguments, {"type": "object", "properties": properties, "additionalProperties": False})
             if name == "dot_delegate" and arguments.get("mode", "room") == "subagent" and "dot" in arguments:
                 raise ValidationError("dot applies only to room mode.")
@@ -1476,12 +1494,25 @@ class McpDispatcher:
                 "isError": _reports_failure(name, err_payload),
             }
 
-    def _require_file_root(self, tool_name: str) -> Path:
+    def _require_file_root(self, tool_name: str, ctx: CallContext) -> Path:
         if self.allowed_file_root is None:
+            http = ctx.http_client is not None
+            recovery = (
+                "Ask the gateway operator to start it with --allowed-file-root DIR."
+                if http
+                else "Start it without that option."
+            )
             raise ValidationError(
-                f"File tool {tool_name!r} is disabled (no --allowed-file-root configured on this server)."
+                f"{tool_name} is switched off on this server ({files_off(http)}). {recovery}",
+                code="file_tools_disabled",
             )
         return self.allowed_file_root
+
+    def _file_tools(self, http: bool) -> dict[str, str]:
+        """Where a path of an upload has to be. A client of a gateway gets no path of that computer."""
+        if self.allowed_file_root is None:
+            return {"state": "off", "reason": files_off(http)}
+        return {"state": "on", **({} if http else {"root": str(self.allowed_file_root)})}
 
     def _env_tools(self, ro: dict[str, Any], destructive: dict[str, Any]) -> list[ToolSpec]:
         from dataclasses import replace
@@ -1510,6 +1541,8 @@ class McpDispatcher:
                 from .mcp_compute import scope_capability_holders
 
                 scope_capability_holders(self, ctx, result)
+                if "dot_upload_file" in self._tools and not args.get("slot_only"):
+                    result["file_tools"] = self._file_tools(ctx.http_client is not None)
             return result
 
         named = (
@@ -1619,7 +1652,7 @@ class McpDispatcher:
             return b.backend.mark_read(dot_name=args.get("dot"), last_read_at=args.get("last_read_at"))
 
         def h_dot_upload_file(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
-            root = self._require_file_root("dot_upload_file")
+            root = self._require_file_root("dot_upload_file", ctx)
             b = _bundle(args, ctx)
             return b.backend.upload_file(
                 str(args["path"]),
@@ -1629,7 +1662,7 @@ class McpDispatcher:
             )
 
         def h_dot_download_file(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
-            root = self._require_file_root("dot_download_file")
+            root = self._require_file_root("dot_download_file", ctx)
             b = _bundle(args, ctx)
             max_bytes = _as_int(
                 args.get("max_bytes"),
@@ -2207,7 +2240,7 @@ class McpDispatcher:
             ToolSpec(
                 "dot_upload_file",
                 "Upload a local file (within server allowed root) to a Dot room.",
-                {"path": {"type": "string"}, "dot": DOT_PROP, "profile": PROFILE_PROP},
+                {"path": {"type": "string", "minLength": 1}, "dot": DOT_PROP, "profile": PROFILE_PROP},
                 ("path",),
                 write_safe,
                 h_dot_upload_file,
@@ -2657,6 +2690,15 @@ ENV_TARGET_PROPS: dict[str, Any] = {
         "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.",
     },
 }
+# The tools that run something or touch files. The linked PC takes none of them (env_access.PC_VERBS).
+ENV_WORK_PROPS: dict[str, Any] = {
+    **ENV_TARGET_PROPS,
+    "target": {
+        "type": "string",
+        "enum": ["dot-workspace"],
+        "description": "The Dot's own cloud workspace (explicit opt-in).",
+    },
+}
 ENV_CAP_PROP = {
     "type": "integer",
     "minimum": 1,
@@ -2669,6 +2711,11 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
     from .env_access import _HANDLE, open_target
 
     worker = args.get("worker")
+    if bool(worker) == bool(args.get("target")):
+        raise ValidationError(
+            "Give worker or target, exactly one of them. worker is a lease handle or the name of a worker. "
+            "tools/list shows the values of target for this tool."
+        )
     if worker and not args.get("target") and _HANDLE.fullmatch(worker):
         lease = dispatcher._owned_lease(ctx, worker)
         manager = lease.manager
@@ -2941,7 +2988,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
             "Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout "
             "and stderr (capped).",
             {
-                **ENV_TARGET_PROPS,
+                **ENV_WORK_PROPS,
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                 "cwd": {"type": "string", "description": "Absolute directory (worker default /workspace)."},
                 "timeout_ms": {
@@ -2959,7 +3006,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
         ToolSpec(
             "env_read",
             "Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).",
-            {**ENV_TARGET_PROPS, "path": {"type": "string"}, "output_bytes_cap": ENV_CAP_PROP},
+            {**ENV_WORK_PROPS, "path": {"type": "string"}, "output_bytes_cap": ENV_CAP_PROP},
             ("path",),
             ro,
             dot_workspace(h_read),
@@ -2969,7 +3016,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
             "Write one file in a cloud environment (text or data_base64). Written through a partial file, "
             "verified by sha256, then renamed into place.",
             {
-                **ENV_TARGET_PROPS,
+                **ENV_WORK_PROPS,
                 "path": {"type": "string"},
                 "text": {"type": "string"},
                 "data_base64": {"type": "string"},

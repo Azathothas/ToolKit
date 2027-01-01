@@ -208,6 +208,8 @@ ERROR_CODES: dict[str, str] = {
     "busy": "A worker slot, follow-up queue or file transfer is busy. "
     "Follow next_call or check worker_list before retrying.",
     "destructive_tool_disabled": "This server blocks mutations. Ask the operator to enable the required tools.",
+    "file_tools_disabled": "This server moves no files. Start it without --disable-file-tools. "
+    "A gateway needs --allowed-file-root DIR.",
     "input_file_refused": "Check the root, paths, media format and input limits.",
     "unsupported_media": "Use managed storage or a client tool for unsupported media.",
     "invalid_media": "The media is invalid. Check the indicated field, base64 encoding and MIME type.",
@@ -401,7 +403,7 @@ LIST_DESCRIPTION = "List workers and unread answers"
 
 
 WAIT_PREVIEW_CHARS = 160
-WAIT_TEXT_DESCRIPTION = "false: only UTF-8 total_bytes."
+WAIT_TEXT_DESCRIPTION = "false: only total_bytes."
 
 
 def wait_description() -> str:
@@ -554,9 +556,9 @@ QUESTION_RULE = (
 _RESULT_OPTIONS = "Read turn, batch or member pages to eof. Save files."
 RESULT_DESCRIPTION = _RESULT_OPTIONS
 REMOTE_RESULT_DESCRIPTION = _RESULT_OPTIONS + " file_output_disabled? Use extract_files for content"
-ADOPT_DESCRIPTION = "Take over a worker whose session ended, or a finished worker on your HTTP bearer"
+ADOPT_DESCRIPTION = "Take over a worker whose session ended, or a finished one on your HTTP bearer"
 CLOSE_DESCRIPTION = "Archive a worker to free its name"
-CAPABILITIES_DESCRIPTION = "List models, limits and file roots. Set refresh=true for live data"
+CAPABILITIES_DESCRIPTION = "List models, limits and file roots. refresh=true for live data"
 
 
 def fork_observations(ledger):

@@ -14,7 +14,7 @@ from .windows_console import BACKGROUND
 from . import agent_spec, cli, faults, msys_paths, registry
 from .arguments import check
 from .capabilities import CAPABILITIES
-from .mcp_stdio import McpDispatcher, advertisements
+from .mcp_stdio import FILE_TOOLS, McpDispatcher, advertisements
 from .profiles import ProfileContext
 from .recipes import ARGUMENTS, OWNERS
 from .routes import ROUTES
@@ -365,13 +365,22 @@ def example_arguments(name, args):
 def tools():
     owners = {k: n for n, item in OWNERS.items() for k in item["tools"]}
     result = {}
-    for mode, listing in listings():
+    rows = list(listings())
+    # A server that moves no files marks its file tools. The manual says what they do where they work.
+    working = {
+        (mode.split(" ")[0], ad["name"]): ad["description"]
+        for mode, listing in rows
+        for ad in listing
+        if ad["name"] in FILE_TOOLS and " +root" in mode
+    }
+    for mode, listing in rows:
         if not listing:
             raise ValueError(f"Empty tools/list {mode}")
         for ad in listing:
             name = ad["name"]
             if name not in owners:
                 raise ValueError(f"tools/list: missing skill for {name}")
+            ad = {**ad, "description": working.get((mode.split(" ")[0], name), ad["description"])}
             tool = result.setdefault(name, Tool(name, owners[name], {}, ARGUMENTS.get(name, {})))
             check(example_arguments(name, tool.example), ad["inputSchema"])
             serialized = json.dumps(ad, sort_keys=True, ensure_ascii=False, separators=(",", ":"))

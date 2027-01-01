@@ -663,7 +663,7 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
 def _local(dispatcher, ctx, tool, path, *, create=False):
     from .workspace_path import checked_path
 
-    root = dispatcher._require_file_root(tool)
+    root = dispatcher._require_file_root(tool, ctx)
     try:
         return checked_path(root, path, create=create)
     except (OSError, ValueError, TypeError) as exc:
@@ -829,7 +829,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         owner = http_owner(dispatcher, ctx)
         report, code = compute_calls.inventory(environments(dispatcher, ctx), offline=bool(args.get("offline")))
         owned = visible_leases(dispatcher, ctx)
-        return _listing(
+        out = _listing(
             report,
             code,
             verbose=bool(args.get("verbose")),
@@ -837,6 +837,10 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             owned=owned,
             scope_stdio=owner is None,
         )
+        if dispatcher.tool_set == "compute" and owner is None:
+            # This set has no bridge_capabilities, and compute_push needs a path below this folder.
+            out["file_root"] = str(dispatcher.allowed_file_root) if dispatcher.allowed_file_root else None
+        return out
 
     def visible_target(m, lease, owned):
         from .compute_session import resolve_handle
@@ -1279,7 +1283,7 @@ def _history(dispatcher, ctx, limit):
 
 def env_parity_specs(dispatcher, tool_spec, ro, destructive):
     """env_ls, env_push, env_pull, env_info and env_history: the env CLI verbs of the same names."""
-    from .mcp_stdio import ENV_TARGET_PROPS, _env_access
+    from .mcp_stdio import ENV_TARGET_PROPS, ENV_WORK_PROPS, _env_access
 
     def access(args, ctx):
         http_owner(dispatcher, ctx)
@@ -1306,7 +1310,7 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         tool_spec(
             "env_ls",
             "List a directory in a cloud environment.",
-            {**ENV_TARGET_PROPS, "path": {"type": "string"}},
+            {**ENV_WORK_PROPS, "path": {"type": "string"}},
             ("path",),
             ro,
             h_ls,
@@ -1314,7 +1318,7 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         tool_spec(
             "env_push",
             "Upload in chunks and verify SHA-256.",
-            {**ENV_TARGET_PROPS, "local": LOCAL, "remote": {"type": "string"}},
+            {**ENV_WORK_PROPS, "local": LOCAL, "remote": {"type": "string"}},
             ("local", "remote"),
             destructive,
             h_push,
@@ -1323,7 +1327,7 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
             "env_pull",
             "Download in chunks and verify SHA-256.",
             {
-                **ENV_TARGET_PROPS,
+                **ENV_WORK_PROPS,
                 "remote": {"type": "string"},
                 "local": LOCAL,
                 "force": {"type": "boolean"},

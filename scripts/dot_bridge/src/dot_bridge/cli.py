@@ -3342,7 +3342,7 @@ def _doctor_report(args, pctx, cli_info, binary):
 
 
 def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: Any) -> int:
-    from .env_access import env_command, open_target
+    from .env_access import allow, env_command, open_target
 
     if args.env_verb in ("start", "stop", "gc", "preflight"):
         with ExitStack() as until_end:
@@ -3387,8 +3387,9 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
         if pending := manager.pending_status(args.worker):
             _emit(pending, as_json=args.as_json)
             return 1
-    access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
     verb = args.env_verb
+    allow(args.target, verb)
+    access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
     if verb == "status":
         res = access.status()
         if args.show_ids:
