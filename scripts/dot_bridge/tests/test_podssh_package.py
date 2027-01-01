@@ -284,3 +284,25 @@ def test_an_unchanged_client_is_checked_once(tmp_path, monkeypatch):
     # Windows can give this write the time of the first one, and then nothing tells the two files apart.
     os.utime(exe, ns=(info.st_atime_ns, info.st_mtime_ns + 200))
     assert package.install(tmp_path) == exe and len(started) == 2
+
+
+def test_trickle_releases_install_lock(tmp_path, server, monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0]
+    monkeypatch.setattr(package, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 0))
+    original = package.httpx.Response.iter_bytes
+
+    def slowly(response, *args, **kwargs):
+        for chunk in original(response, *args, **kwargs):
+            for byte in chunk:
+                clock[0] += 1
+                yield bytes([byte])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(package.httpx.Response, "iter_bytes", slowly)
+        with package.telling() as told:
+            assert package.install(tmp_path) is None
+        assert "10 minutes" in told.reason
+        assert clock[0] == 600
+    assert package.install(tmp_path).exists()

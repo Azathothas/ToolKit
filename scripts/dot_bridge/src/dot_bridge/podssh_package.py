@@ -57,7 +57,17 @@ def none(reason):
         told.reason = reason
 
 
+class DownloadDeadline(TimeoutError):
+    pass
+
+
 def download(url):
+    deadline = time.monotonic() + 600
+
+    def check_time():
+        if time.monotonic() >= deadline:
+            raise DownloadDeadline
+
     told = _TOLD.get() or Telling()
     # The release page sends each download on to another host. The checksum decides, not the host.
     with httpx.stream("GET", url, timeout=15, follow_redirects=True) as response:
@@ -67,9 +77,11 @@ def download(url):
         told.say(f"Downloading podssh{large}, the SSH client for leased machines. This happens once for each version.")
         data = bytearray()
         for chunk in response.iter_bytes():
+            check_time()
             data.extend(chunk)
             if len(data) > 128 << 20:
                 raise ValueError("Oversized SSH client")
+        check_time()
         return bytes(data)
 
 
@@ -173,6 +185,8 @@ def install(home):
         none("the client does not start")
     except Timeout:
         none("another command still installs the client")
+    except DownloadDeadline:
+        none("the download exceeded 10 minutes. Retry on a faster connection")
     except httpx.HTTPError as exc:
         none(f"the download failed ({type(exc).__name__})")
     except (OSError, ValueError, AttributeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
