@@ -60,7 +60,7 @@ def _claude_binding(config):
     return Path(args[1]).resolve(), args, entry.get("command")
 
 
-def _discover_claude(homes, launcher, out, *, skip_other=True):
+def _discover_claude(homes, launcher, out, *, skip_other=True, options=()):
     from dot_bridge.errors import ValidationError
     from dot_bridge.hosts import claude_code_dirs, claude_path
     from dot_bridge.updater import command_line
@@ -80,7 +80,8 @@ def _discover_claude(homes, launcher, out, *, skip_other=True):
                     raise ValueError("Recorded Claude profile path changed or is linked.")
                 registered[Path(value)] = home
             except (OSError, ValueError, RuntimeError) as exc:
-                out[str(record)] = dict(error=str(exc), repair=command_line([launcher, "--codex-home", home, "update"]))
+                repair = command_line([launcher, "--codex-home", home, "update", *options])
+                out[str(record)] = dict(error=str(exc), repair=repair)
     seen = set()
     for directory in claude_code_dirs(registered, all_profiles=True):
         root = directory or default
@@ -124,7 +125,7 @@ def _discover_claude(homes, launcher, out, *, skip_other=True):
             # Parsing failed before ownership could be established. Retry discovery
             # after the JSON is fixed, without proposing a new MCP installation.
             retry = [launcher, "--codex-home", homes[0], "update"] if homes else [launcher, "update"]
-            out[str(root)] = dict(target="claude-code", error=str(exc), repair=command_line(retry))
+            out[str(root)] = dict(target="claude-code", error=str(exc), repair=command_line([*retry, *options]))
     profiles.sort(key=lambda p: (p[4] != p[0] / "skills", p[0] != default, str(p[0])))
     return profiles, owners
 
@@ -146,7 +147,11 @@ def claude_profiles(homes):
 
 
 class UnattendedSkillEdit(ValueError):
-    pass
+    def __init__(self, folder):
+        super().__init__(
+            f"Review modified skills in {folder} before updating. Without --unattended the update keeps your edits, "
+            "or backs them up and replaces them if you add --force."
+        )
 
 
 def verify_documents(rows, checked, assets=None):
@@ -169,7 +174,7 @@ def uses_earlier_skill_name(documents):
     return "skills/dot-bridge-cloud/SKILL.md" in documents and "skills/dot-bridge-compute/SKILL.md" not in documents
 
 
-def repair(homes, launcher, apply, force, unattended, documents=None):
+def repair(homes, launcher, apply, force, unattended, documents=None, to=None):
     from dot_bridge import install_mcp
     from dot_bridge.documentation import reconcile as reconcile_documents, refresh
     from dot_bridge.install_mcp import config_lock, update_codex_config
@@ -196,7 +201,7 @@ def repair(homes, launcher, apply, force, unattended, documents=None):
 
                 rows = reconcile(home, documents, LEGACY, LEGACY_HINT, preview=True, force=force)
             if unattended and any(r["status"] == "modified" and k.startswith("skills/") for k, r in rows.items()):
-                raise ValueError(f"Review modified skills in {home} before updating.")
+                raise UnattendedSkillEdit(home)
             mcp = update_codex_config(home, command=launcher, bootstrap=True, dry_run=not apply)
             if apply:
                 options = {}
@@ -220,7 +225,9 @@ def repair(homes, launcher, apply, force, unattended, documents=None):
             }
     from dot_bridge.errors import ValidationError
 
-    profiles, owners = _discover_claude(homes, launcher, out)
+    # A repair command that forgets the tag would leave the chosen release.
+    options = [*(["--to", to] if to else []), *(["--unattended"] if unattended else [])]
+    profiles, owners = _discover_claude(homes, launcher, out, options=options)
     skill_plans = {}
     for root, home, _, config, shared in profiles:
         try:
@@ -329,7 +336,7 @@ def _repair_claude(root, home, config, shared, launcher, apply, force, unattende
     else:
         owner_rows = skill_plans.get(shared, {})
     if unattended and any(r["status"] == "modified" for k, r in (owner_rows or rows).items() if k in skills):
-        raise UnattendedSkillEdit(f"Review modified skills in {owner if allowed else root} before updating.")
+        raise UnattendedSkillEdit(owner if allowed else root)
 
     ctx = ProfileContext(home.name, home, "update")
     params = (ctx, "claude-code", root, "user", None, False)

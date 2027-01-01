@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: 0BSD
+import argparse
 import json
 import os
+import re
+import shlex
 import shutil
 import sys
 from io import BytesIO
@@ -140,6 +143,68 @@ def update(tmp_path, monkeypatch):
 def test_update_fixture_refuses_an_unpublished_tag(update):
     with pytest.raises(ValueError, match="HTTP 404"):
         updater.release("dot-bridge-v9.9.9")
+
+
+def words_of(command):
+    """The words that the shell of this system makes of a printed command."""
+    if os.name != "nt":
+        return shlex.split(command)
+    return [quoted.replace("''", "'") or bare for quoted, bare in re.findall(r"'((?:[^']|'')*)'|(\S+)", command)]
+
+
+def test_retry_repeats_every_option_of_the_update(tmp_path):
+    from dot_bridge.cli import _build_parser
+
+    parser = _build_parser()
+    commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    given = ["update"]
+    for action in commands.choices["update"]._actions:
+        if not isinstance(action, argparse._HelpAction):
+            given.append(action.option_strings[-1])
+            if action.nargs != 0:
+                given.append(list(action.choices)[0] if action.choices else str(tmp_path / "it's a home"))
+    args = parser.parse_args(given)
+    assert args.unattended and args.as_json and args.to
+    program, *repeated = words_of(updater.repeat_command(args))
+    assert program == "dot_bridge" and vars(parser.parse_args(repeated)) == vars(args)
+
+
+def test_retry_of_a_refused_update_keeps_its_safety_check(update, monkeypatch):
+    args, root, home, _ = update
+    args.as_json = True
+
+    def refuse(*args, **options):
+        raise ValueError("Review modified skills")
+
+    monkeypatch.setattr(updater, "clients", refuse)
+    report = updater.update_release(args)
+    assert "modified skills" in report["error"] and not report["finished"]
+    words = words_of(report["retry"])
+    assert {"--unattended", "--json", "--to", args.to, str(home)} <= set(words)
+    assert selected(root / VERSIONS) is None
+
+
+@pytest.mark.parametrize(
+    ("pin", "full"),
+    [
+        ("v1.0.0", "dot-bridge-v1.0.0"),
+        ("1.0.0", "dot-bridge-v1.0.0"),
+        ("abc", None),
+        ("c325f3a", None),
+        ("", None),
+    ],
+)
+def test_wrong_tag_never_suggests_the_newest_release(update, monkeypatch, pin, full):
+    args, _, _, _ = update
+    args.to = pin
+    monkeypatch.setattr(updater, "release", lambda _: pytest.fail("looked for a release"))
+    report = updater.update_release(args)
+    assert "dot-bridge-vX.Y.Z" in report["error"] and not report["finished"]
+    if full:
+        words = words_of(report["retry"])
+        assert words[words.index("--to") + 1] == full and "--unattended" in words
+    else:
+        assert "retry" not in report
 
 
 def test_publish_then_recover_and_clean(update):
@@ -813,7 +878,10 @@ def test_keep_gateways_checks_recovery_before_probing_path_wrapper(update, monke
     wrapper.touch()
     monkeypatch.setattr(updater, "path_launcher", lambda: wrapper)
     monkeypatch.setattr(updater, "launcher_info", lambda *_: pytest.fail("wrapper can trigger gateway recovery"))
-    assert "--keep-gateways" in updater.update_release(args)["error"]
+    report = updater.update_release(args)
+    advice, command = report["error"].split(": ")
+    assert "--keep-gateways" in advice and "--keep-gateways" not in command
+    assert command == report["retry"].replace(" --keep-gateways", "")
 
 
 def test_preview_of_old_first_installation_preserves_its_dispatcher(update, monkeypatch):
@@ -994,7 +1062,7 @@ def test_publication_failure_retries_the_update_with_its_gateway_policy(update, 
     report = updater.update_release(args)
     assert "No space left" in report["error"]
     assert selected(root / VERSIONS) == args.to
-    assert report["retry"] == f"dot_bridge update --to {args.to} --keep-gateways"
+    assert f"--to {args.to} --keep-gateways" in report["retry"]
     assert report["error"].endswith(report["retry"])
 
 

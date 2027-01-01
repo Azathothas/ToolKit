@@ -1045,7 +1045,7 @@ def publish_generation(root, bins, install, verify, rename, *, expected=None):
     store = publication_directory(root)
     active = active_prefix(root, bins)
     if expected is not None and active != expected:
-        raise ValueError("The first installation changed while preparing publication. Retry dot_bridge update.")
+        raise ValueError("The first installation changed while preparing publication. Repeat the command.")
     scripts = active / "bin"
     receipts = [public_receipt(prefix, bins) for prefix in (root, active)]
     original = {bins / n: (bins / n).lstat() for n in NAMES}

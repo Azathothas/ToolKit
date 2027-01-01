@@ -79,6 +79,13 @@ def test_update_repairs_every_entry_and_previews_it(accounts, isolated_env, rele
     assert not again["mcp_changed"] and {r["action"] for r in again["other_entries"]} == {"none"}
 
 
+def test_the_repair_of_a_broken_client_file_stays_at_the_chosen_release(accounts, isolated_env):
+    launcher, homes = accounts
+    (isolated_env / ".claude.json").write_text("{")
+    tag = "dot-bridge-v0.2.4"
+    row = update_clients.repair([str(homes["dot_bridge"])], str(launcher), False, False, True, to=tag)
+    assert row[str(isolated_env / ".claude")]["repair"].replace("'", "").endswith(f"update --to {tag} --unattended")
+
 def test_the_update_program_of_020_repairs_them_too(accounts, isolated_env):
     """Its update calls this function of the new release and knows nothing of other entries."""
     launcher, homes = accounts
