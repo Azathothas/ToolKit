@@ -27,13 +27,6 @@ def test_release_sections_and_replacement():
         "What changes on update",
         "Known limits",
     ]
-    assert (
-        NOTES.split("## New\n")[1]
-        .strip()
-        .splitlines()[0]
-        .startswith("- Replace a slow or unreliable machine. First preview the move")
-    )
-    assert NOTES.index("compute replace NAME --dry-run") < NOTES.index("With `--yes` it buys four machines")
     assert "This version has no `compute clone` command." in NOTES
 
 
@@ -51,12 +44,11 @@ def test_the_notes_name_what_the_guides_name():
     guides = [root / "scripts/dot_bridge/README.md", *sorted((root / "skills").glob("dot-bridge*/SKILL.md"))]
     text = "\n".join(path.read_text(encoding="utf8") for path in guides)
     for term in (
-        "--setup-timeout",
-        "--download-url",
-        "--allow-last",
-        "--dot-model-member",
-        "skip_copy",
-        "setup_timeout",
+        "--via warp",
+        "--no-fallback",
+        "--renew-below",
+        "keep_lead",
+        "compute guest restart",
         "compute replace",
     ):
         assert term in NOTES and term in text, term
