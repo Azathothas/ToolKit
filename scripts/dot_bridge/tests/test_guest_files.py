@@ -745,19 +745,31 @@ def test_the_first_report_of_the_way_refuses_no_command():
     assert _authority({**before, "compute": after}) != _authority(before)
 
 
+# In front of a program for the lease: a connect that could wait for ever ends it at once. No clock is needed.
+NEVER_BLOCKS = """
+import socket
+connect = socket.socket.connect
+def guarded(self, address):
+    if self.gettimeout() is None: raise SystemExit("a connect that can block")
+    return connect(self, address)
+socket.socket.connect = guarded
+"""
+
+
 @linux
 @pytest.mark.parametrize("probe", ["image", "kit"])
 def test_full_supervisor_queue_still_counts_as_running(machine, monkeypatch, probe):
-    from functools import partial
-
     f = machine
+    execute = f.m.service.execute
+    f.m.service.execute = lambda environment, argv, **options: execute(
+        environment, [*argv[:3], NEVER_BLOCKS + argv[3], *argv[4:]], **options
+    )
     old_release_runs(f)
     monkeypatch.chdir(f.root)
     with socket.socket(socket.AF_UNIX) as listener, socket.socket(socket.AF_UNIX) as pending:
         listener.bind("guest.sock")
         listener.listen(0)
         pending.connect("guest.sock")
-        monkeypatch.setattr(subprocess, "run", partial(subprocess.run, timeout=20))
         if probe == "image":
             _, status = guest.look_at_image(f.m, HANDLE, f.row, f.program.files, "podnet")
             assert status["runs"] is True

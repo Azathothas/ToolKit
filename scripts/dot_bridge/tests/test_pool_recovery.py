@@ -1815,6 +1815,9 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
     def job(client):
         return [client.say().work(600) for _ in range(2)]
 
+    def rebuilt():
+        return sum(row.get("replay_outcome") == "isolated_rebuild" for row in h.log(0))
+
     def cuts():
         for unlisted in (False, True, True):
             time.sleep(1.5)
@@ -1827,6 +1830,13 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
             time.sleep(0.7)
             h.service.down = False
             time.sleep(1.5)
+            # On a slow machine fewer requests come in a fixed time. The fault stays until it has hit two clients.
+            hit = rebuilt() + 2
+            while unlisted and rebuilt() < hit and not all(reply.done() for reply in replies):
+                h.service.lose["ADD_USER_MESSAGE"] = 3
+                h.service.fail(3)
+                time.sleep(1)
+            h.service.lose.clear()
             h.service.unlisted = False
 
     breaker = threading.Thread(target=cuts)

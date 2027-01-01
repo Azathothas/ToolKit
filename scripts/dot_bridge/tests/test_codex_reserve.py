@@ -2,6 +2,7 @@
 """A pool gives named models Codex credits: only on request, only up to a number, and never instead of Dot credits."""
 
 import json
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -540,7 +541,8 @@ def test_machine_stream_deadline_and_disconnect(reserve):
 
 def test_machine_stream_waits_for_recorded_reset(reserve, monkeypatch):
     from datetime import UTC, datetime
-    from test_limit_wait import clients, held
+    from provider_harness import ANSWER_S
+    from test_limit_wait import clients, held, waits
     from test_provider_bridge import completed
 
     reserve.shares.set(*CODEX, 1, None)
@@ -561,7 +563,13 @@ def test_machine_stream_waits_for_recorded_reset(reserve, monkeypatch):
         reply = pool.submit(machine_stream, reserve, "first")
         held(reserve.h, reply)
         assert not reserve.turns
-        assert completed(reply.result(60))["output_text"] == "OK"
+        writes, force = [], os.fsync
+        monkeypatch.setattr(os, "fsync", lambda fd: (writes.append(fd), force(fd)))
+        until(lambda: not waits(reserve.h).get("waiting"))
+        assert time.time() >= opens
+        # How long the answer then needs depends on the disk and the processors. What it costs is counted.
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
+        assert len(writes) <= 30
     assert len(reserve.turns) == 1
 
 
