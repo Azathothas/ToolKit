@@ -8,14 +8,14 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import pytest
 
 from dot_bridge import compute_tls as tls
 
 
-def certificate(folder, name):
+def certificate(folder, name, host=None):
     def run(*args):
         subprocess.run(["openssl", *args], cwd=folder, check=True, capture_output=True)
 
@@ -35,7 +35,7 @@ def certificate(folder, name):
         "basicConstraints=critical,CA:TRUE",
     )
     run("req", "-nodes", "-newkey", "rsa:2048", "-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=localhost")
-    (folder / "extensions").write_text("subjectAltName=IP:127.0.0.1\n")
+    (folder / "extensions").write_text(f"subjectAltName={'DNS:' + host if host else 'IP:127.0.0.1'}\n")
     run(
         "x509",
         "-req",
@@ -87,6 +87,50 @@ def server(ctx):
             stop.set()
             thread.join()
             assert not any(received)
+
+
+@contextmanager
+def connect_proxy(target, asked):
+    """An HTTP proxy that takes one CONNECT after the other to `target`, whatever name it was asked for."""
+    stop = threading.Event()
+
+    def pump(source, sink):
+        with suppress(OSError):
+            while data := source.recv(4096):
+                sink.sendall(data)
+            sink.shutdown(socket.SHUT_WR)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(0.1)
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    continue
+                with conn, suppress(OSError):
+                    conn.settimeout(6)
+                    head = b""
+                    while b"\r\n\r\n" not in head and (data := conn.recv(4096)):
+                        head += data
+                    asked.append(head.decode("latin-1"))
+                    with socket.create_connection(target, timeout=6) as upstream:
+                        conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        back = threading.Thread(target=pump, args=(upstream, conn))
+                        back.start()
+                        pump(conn, upstream)
+                        back.join()
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        try:
+            yield listener.getsockname()[1]
+        finally:
+            stop.set()
+            thread.join()
 
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
@@ -255,3 +299,31 @@ def test_an_offline_guest_that_is_gone_is_no_longer_said_to_run():
     assert "running" not in member["guest_route"] and member["guest_route"]["since"] == since
     text = tls.warning(member, "dev")
     assert "keeps running" not in text and "compute guest restart dev" in text
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
+def test_a_plain_machine_with_several_added_authorities_asks_through_its_proxy(tmp_path):
+    # Seen on a plain machine: three added authorities, one of them signs, and only the proxy reaches the address.
+    added = tmp_path / "ca-certificates"
+    public = tmp_path / "public"
+    for folder in (added, public):
+        folder.mkdir()
+    signer = certificate(tmp_path, "environment-proxy-ca", "upstream.invalid")
+    shutil.copy(tmp_path / "environment-proxy-ca.crt", added)
+    for name in ("chaussette", "mitmproxy-ca-cert"):
+        certificate(tmp_path, name)
+        shutil.copy(tmp_path / f"{name}.crt", added)
+    asked = []
+    with server(signer) as target, connect_proxy(target, asked) as proxy:
+        source = tls.program([("upstream.invalid", 443)], str(added / tls.PLAIN_PROXY_CA.name), str(public))
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith("proxy")}
+        done = subprocess.run(
+            [sys.executable, "-IB", "-c", source + "\nimport json; print(json.dumps(tls_result))"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env={**env, "HTTPS_PROXY": f"http://127.0.0.1:{proxy}"},
+        )
+    result = json.loads(done.stdout)
+    assert result["state"] == "readable" and "environment-proxy-ca" in result["issuer"], result
+    assert asked and asked[0].startswith("CONNECT upstream.invalid:443 ")
