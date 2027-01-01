@@ -318,9 +318,18 @@ class Pool:
                 data["drain"] = True
                 write(self.path, data)
                 raise Unavailable("Previous version draining")
-            if generation(self.exe) != data["generation"]:
-                raise Unavailable("Installed client changed")
             mux = Mux(self.exe, self.root / token)
+            if generation(self.exe) != data["generation"]:
+                # After a reboot nobody remains to retire the old registry. Keep every live user of it.
+                if (
+                    not alive(data.get("watcher"))
+                    and not any(alive(client) for m in data["machines"].values() for client in m["clients"].values())
+                    and not any(map(alive, data["owners"]))
+                    and not owned(mux)
+                ):
+                    remove_home(mux.home)
+                    self.path.unlink()
+                raise Unavailable("Installed client changed")
             mux.machine = name
             if data["machines"] and not mux.home.is_dir():
                 raise Unavailable("Mux home removed")

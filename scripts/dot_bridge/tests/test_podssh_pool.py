@@ -930,3 +930,29 @@ def test_live_024_watcher_keeps_its_pool_during_upgrade(admitted, tmp_path, monk
     with pytest.raises(login.Unavailable):
         service.reserve(worker, "portal", False, identity, [], True)
     assert not calls and pool.read(service.path)["machines"] == {}
+
+
+def test_abandoned_previous_pool_allows_a_new_reservation(admitted, tmp_path, monkeypatch):  # noqa: F811
+    manager, worker, row = admitted
+    generation = pool.generation
+    fake_pool(monkeypatch, [])
+    monkeypatch.setattr(pool, "generation", generation)
+    exe = tmp_path / "mux"
+    exe.touch()
+    service = pool.Pool(manager.home, exe)
+    token = "a" * 32
+    (service.root / token).mkdir(parents=True)
+    registry = dict(
+        token=token,
+        version=str(exe),
+        generation=generation(exe)[:-1],
+        watcher=[os.getpid(), 0],
+        owners=[],
+        machines={},
+    )
+    pool.write(service.path, registry)
+    identity = login.binding(manager.home, worker, row, "portal", False)
+    with pytest.raises(login.Unavailable):
+        service.reserve(worker, "portal", False, identity, [], True)
+    mux, _ = service.reserve(worker, "portal", False, identity, [], True)
+    assert mux.home.name != token and not (service.root / token).exists()
