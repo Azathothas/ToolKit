@@ -1054,6 +1054,7 @@ test_gateway_restart.py	62	test_handoff_preserves_slow_request	time.sleep	0.12
 test_gateway_restart.py	90	test_handoff_preserves_slow_request	time.sleep	0.02
 test_gateway_restart.py	267	test_restart_start_modes	time.sleep	0.05
 test_gateway_restart.py	280	test_restart_start_modes	time.sleep	0.05
+test_gateway_restart.py	309	test_restart_start_modes	time.sleep	0.5
 test_gateway_restart.py	387	served	time.sleep	0.03
 test_gateway_restart.py	411	slow_start	embedded time.sleep	3.0
 test_gateway_restart.py	420	slow_drain	embedded time.sleep	3.5
