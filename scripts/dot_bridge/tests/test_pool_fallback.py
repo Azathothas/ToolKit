@@ -692,6 +692,34 @@ def test_a_client_that_left_in_the_middle_has_no_answer(enabled):
     assert billed(r, "codex") == 0
 
 
+@pytest.mark.parametrize("patience", [1, 30], ids=["gives up", "waits"])
+def test_a_client_without_a_stream_that_gives_up_has_no_answer(enabled, patience):
+    """A library with a timeout closes the connection, and the answer is written into nowhere. Then it asks again."""
+    r, asb = enabled, enabled.h.asb
+    answer = asb.script
+
+    def script(thread, turn, text):
+        out = answer(thread, turn, text)
+        threading.Timer(2, lambda: [asb.feed(thread).put(event) for event in out]).start()
+        return []
+
+    asb.script = script
+    body, head = dict(model=DOT_MODEL, input="hello", stream=False), {"Authorization": "Bearer " + TOKEN}
+    # A new connection for each request, and it closes at once after a complete answer.
+    try:
+        assert httpx.post(r.h.base + PATH, json=body, headers=head, timeout=patience).status_code == 200
+    except httpx.ReadTimeout:
+        assert patience == 1
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not r.h.log(1):
+        time.sleep(0.1)
+    time.sleep(0.5)
+    asb.script = answer
+    service_shows(r)
+    r.h.post(PATH, dict(body, user="someone"), {})
+    assert billed(r, "codex") == (patience == 30)
+
+
 def test_a_lost_result_of_a_call_keeps_the_line_of_its_message(enabled, monkeypatch):
     """Dot answered a message with a call, and the result of the call got lost. Then the message comes again."""
     r, asb = enabled, enabled.h.asb

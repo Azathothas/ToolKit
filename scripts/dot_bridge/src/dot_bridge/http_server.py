@@ -1766,6 +1766,7 @@ def create_http_server(
         _access_path: str | None = None
         _picture_scope: str | None = None
         _sending_json = False
+        _nobody_there = False  # The client had left before its finished answer was written.
         _write_failed = False
         _held_writer = None
         _live = None
@@ -1926,6 +1927,9 @@ def create_http_server(
             separators: tuple[str, str] | None = None,
         ) -> None:
             body = json.dumps(payload, ensure_ascii=False, separators=separators).encode("utf-8")
+            if status == 200:
+                # Asked before the write: the first one to a closed connection succeeds, and a client may close after it.
+                self._nobody_there = self._disconnected()
             # send_response invokes log_request before the first socket write.
             self._sending_json = True
             self.send_response(status)
@@ -5980,7 +5984,7 @@ def create_http_server(
                     )
                 if turn and turn.forget:
                     # A write to a client that left fails silently for a request with a receipt.
-                    gone = client_gone or getattr(ex.req.receipt, "disconnected", False)
+                    gone = client_gone or self._nobody_there or getattr(ex.req.receipt, "disconnected", False)
                     gone = gone or bool(self._live and self._live.owner_gone)
                     answered = ex.handle.status == "completed" and status == 200 and not gone
                     refused = self._codex_route() and ex.error_code in _CODEX_QUOTA_CODES
@@ -6119,6 +6123,8 @@ def create_http_server(
                     refusal = BridgeError(out.message or "Dot usage limit reached.", code=dot_limits.WORKER)
                     refusal.__cause__ = getattr(ex.handle, "upstream_error", None)
                     self._hold_limit(refusal, response_id=ex.response_id, admitted=True, ended=ex)
+                if out.kind == "end":
+                    self._nobody_there = self._disconnected()
                 if out.kind == "end" and out.status == "completed" and self._codex_ticket:
                     codex_limits.served(self._codex_ticket)
                 yield out
