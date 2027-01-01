@@ -62,7 +62,7 @@ def guest_options(member):
     persistent = options.get("persistent", False)
     return {
         "fallback": True,
-        "via": "warp" if member.get("guest_net") == "warp" else "out",
+        "via": "warp" if member.get("guest_route", {}).get("way") == "warp" else "out",
         "persistent": persistent,
         "enrollment_optional": not persistent,
         **options,

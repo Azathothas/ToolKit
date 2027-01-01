@@ -736,8 +736,8 @@ def record_network(member, data):
         cfg = member.get("guest_options", {})
         if data.get("wish") in ("warp", "out") and "via" not in cfg:
             member["guest_options"] = {**cfg, "via": data["wish"]}
-        if way != "offline":
-            member["guest_net"] = "podnet" if way == "out" else way
+        if way != "offline":  # The network is passt or podnet. The way it takes is `guest_route`.
+            member["guest_net"] = "passt" if way == "passt" else "podnet"
         member["guest_engine"] = data.get("engine", member.get("guest_engine", "inproc"))
         offline = data.get("offline")
         compute_tls.record(member, way, data.get("fallback", []), cause=offline, running=bool(offline))

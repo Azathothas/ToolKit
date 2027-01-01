@@ -1667,6 +1667,10 @@ def certification(manager, worker, row):
             verified_clients, inside = [], {}
 
             def tls():
+                # A strict guest that lost its way is still strict.
+                warp = member.get("guest_route", {}).get("way") in ("warp", "offline")
+                strict = warp and member["guest_options"].get("via") == "warp"
+                strict = strict and not member["guest_options"].get("fallback", True)
                 output = remote(
                     manager,
                     worker,
@@ -1678,9 +1682,7 @@ def certification(manager, worker, row):
                         "--",
                         member.get("guest_engine", "inproc"),
                         member.get("guest_ca_sha256", ""),
-                        "strict"
-                        if member.get("guest_net") == "warp" and not member["guest_options"].get("fallback", True)
-                        else "normal",
+                        "strict" if strict else "normal",
                     ],
                     input=FOLDER_DRILL + CONTAINER_DRILL + (KIT / "tls_drill.sh").read_bytes(),
                     timeout=300,
