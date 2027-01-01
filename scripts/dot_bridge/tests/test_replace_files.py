@@ -646,3 +646,26 @@ def test_encrypted_inode_cannot_enter_a_plain_archive(tmp_path, monkeypatch):
     with pytest.raises(files.Unmovable, match="0x800"):
         files.digest(path)
     assert files.survey(tmp_path)["entries"][0]["kinds"] == ["flags"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX workspace hard links")
+def test_cross_entry_hard_links_are_reported_within_the_workspace(tmp_path):
+    from dot_bridge import compute_replace, replace_files
+
+    first = tmp_path / "first"
+    first.write_bytes(b"shared")
+    os.link(first, tmp_path / "second")
+    count = replace_files.survey(tmp_path)["external_links"]
+    assert count == 2
+    machine = dict(
+        source_name="old",
+        source="source",
+        stage="complete",
+        detail="",
+        state="replaced",
+        external_links=count,
+        candidates=[],
+    )
+    message = compute_replace.display({"machines": [machine]})
+    assert "top-level /workspace entry" in message
+    assert "outside /workspace" not in message

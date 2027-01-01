@@ -1185,7 +1185,10 @@ def display(report):
     for m in report["machines"]:
         lines.append(f"{m['source_name']} ({m['source']}), {m['stage']}: {m['detail']}")
         if m.get("external_links") and m.get("state") == "replaced":
-            lines.append(f"  {m['external_links']} files had other names outside /workspace; they are copies now.")
+            lines.append(
+                f"  {m['external_links']} files, counted per top-level /workspace entry, had hard links outside that entry. "
+                "Those copies now change independently."
+            )
         if m.get("old_notice"):
             lines.append("  " + m["old_notice"])
         lines += ["  " + text for text in (m.get("unmovable") or {}).get("lines", [])]
