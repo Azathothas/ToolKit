@@ -442,3 +442,20 @@ def test_retirement_commands_use_the_source_handle_after_an_alias_collision():
             continue
         lease = target.replace("SOURCE_HANDLE", original).replace("NAME", "dev")
         assert compute_session.resolve_handle(manager, lease) == original
+
+
+def test_following_claude_document_removal_keeps_the_other_clients_files(isolated_env):
+    from dot_bridge import cli
+
+    home = isolated_env / ".codex"
+    home.mkdir()
+    for target in ["codex", "claude-code"]:
+        assert cli.main(["install-skill", "--target", target]) == 0
+    skill = "skills/dot-bridge/SKILL.md"
+    codex = home / skill
+    claude = isolated_env / ".claude" / skill
+    assert codex.is_file() and claude.is_file()
+    guide = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("4. To go back,", 1)[1].split("\n\n", 1)[0]
+    command = re.findall(r"`dot_bridge ([^`]*--uninstall)`", guide)[-1]
+    assert cli.main(shlex.split(command)) == 0
+    assert codex.is_file() and not claude.exists()

@@ -381,7 +381,7 @@ The default tool timeout is <!--fact:codex.host_timeout_s-->300<!--/fact--> seco
 Profile setup adds `--tool-set workers` to unpinned entries and preserves an explicit `full` selection.
 
 The installer backs up an existing configuration before a change. If the settings file is a symbolic link to a file you own, the installer updates its target and keeps the link.
-Use `install-mcp --uninstall` with the same target and scope to remove the entry. It leaves the installed skill and `AGENTS.md` text. `dot_bridge post-install --uninstall` removes those too.
+Use `install-mcp --uninstall` with the same target and scope to remove the entry. To remove the skills and managed instructions too, run `dot_bridge install-skill --target codex --uninstall` for Codex or `dot_bridge install-skill --target claude-code --uninstall` for Claude Code. For a custom Claude directory, add `--claude-config-dir DIR`. For project or local scope, use the project’s `.claude` directory.
 Reconnect the server in the host after a change. Check the [skill stamp](#mcp-agents) if a host still shows old tools.
 
 Use `required = true` under `[mcp_servers.dot_bridge]` for `codex exec` and remote clients. Otherwise a short turn can begin before MCP starts and report "startup still pending; omitted from this turn". Run `dot_bridge install-mcp --required` for a local launcher. For HTTP, set the key alongside `url` as in the remote setup below.
