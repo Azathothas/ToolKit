@@ -145,6 +145,65 @@ def test_version_that_started_before_the_publication_names_it(pending, monkeypat
     assert not stage.exists() and "publication_state" not in distribution.version_info()
 
 
+STATES = {
+    "left by 0.2.2": True,
+    "retargeted by this version": True,
+    "without its marker": False,
+    "without its plan": False,
+    "with a broken plan": False,
+    "with a plan that does not finish": False,
+    "retired": False,
+    "finished": False,
+    "no transaction": False,
+}
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_a_version_query_knows_each_state_of_a_publication(pending, monkeypatch, state):
+    """It looks for the marker first, without the updater. No state in which a publication goes on may lack it."""
+    from types import SimpleNamespace
+    from dot_bridge import distribution, release_layout
+    from dot_bridge.updater import publication_under_way
+
+    root, bins, _, stage, held, install = pending
+    plan = stage / "plan.json"
+    names = [json.loads(plan.read_bytes())["new"]]
+    if state == "retargeted by this version":
+        with pytest.raises(bootstrap.PublicationDeferred):
+            bootstrap.replace(root, bins, lambda p, b: install(p, b, "0.2.5"), lambda p, b: None, finish=True)
+        names.append(json.loads(plan.read_bytes())["new"])
+        assert names[0] != names[1]
+    elif state == "without its marker":
+        (stage / "publishing").unlink()
+    elif state == "without its plan":
+        plan.unlink()
+    elif state == "with a broken plan":
+        plan.write_text("{")
+    elif state == "with a plan that does not finish":
+        plan.write_text(json.dumps({"old": None, "new": names[0]}))
+    elif state == "retired":
+        stage.rename(stage.with_name(".dot-bridge-retire-" + names[0]))
+    elif state == "finished":
+        held.clear()
+        bootstrap.recover(root, bins)
+    elif state == "no transaction":
+        shutil.rmtree(stage)
+    places = [root, *(bootstrap.generation(root, name) / "tools/dot-bridge" for name in names)]
+    places.append(root.parent / (bootstrap.EARLIER + names[0]) / "tools/dot-bridge")
+    monkeypatch.setattr(distribution, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+    monkeypatch.setattr(distribution, "build_commit", lambda: None)
+    monkeypatch.setattr(distribution, "installed_command", lambda: bins / "dot_bridge.exe")
+    for place in places:
+        monkeypatch.setattr(release_layout, "install_root", lambda place=place: place)
+        try:
+            going_on = publication_under_way(place)
+        except ValueError:
+            going_on = False
+        assert going_on is STATES[state], place
+        assert ("publication_state" in distribution.version_info()) is going_on, place
+        assert not going_on or (bootstrap.replacement_stage(place) / "publishing").exists()
+
+
 def test_running_base_follows_the_pending_selection_for_a_rollback(pending):
     from dot_bridge.release_layout import newest_build, VERSIONS, selected
     from dot_bridge.updater import point
