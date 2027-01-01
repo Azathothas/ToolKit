@@ -3310,7 +3310,8 @@ class Environments:
             template = {"alias": alias_of(member), "session_bound": member.get("session_bound") is not False}
             if "guest_options" in member:
                 options = member["guest_options"]
-                template["guest_options"] = {k: options[k] for k in ("net", "size", "ram_percent") if k in options}
+                kept = ("net", "size", "ram_percent", "via", "fallback")  # The way and its ban, too.
+                template["guest_options"] = {k: options[k] for k in kept if k in options}
             left["replacement_template"] = template
         if receipt := member.get("replacement_retire") or (member.get("replacement_old") or {}).get("id"):
             left["replacement_retire"] = receipt
