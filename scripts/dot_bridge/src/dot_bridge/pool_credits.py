@@ -4,7 +4,7 @@
 import logging
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 from . import codex_limits, dot_limits
 from .errors import (
@@ -280,6 +280,13 @@ class Fallback:
             # The request can wait for that place. If it does not, it gets the refusal of Dot.
             refusal.full_place, exc.instead = exc, refusal
             refusal.second_payer_note = f" Every place on Codex credits is at work (limit {exc.fields['max']})."
+        elif exc.code == codex_limits.WORKER:
+            # Both are at their limit, and Codex often opens first. Dot's refusal alone names only its own time.
+            refusal.second_payer_note = " Codex credits are at their limit too"
+            if until := getattr(exc, "retry_at", None):
+                when = datetime.fromisoformat(until).astimezone(timezone.utc)
+                refusal.second_payer_note += f" until {when:%Y-%m-%d %H:%M} UTC"
+            refusal.second_payer_note += "."
         from .http_server import _rpc_fields
 
         # The client reads only the refusal of Dot, so the reason of Codex stands here.

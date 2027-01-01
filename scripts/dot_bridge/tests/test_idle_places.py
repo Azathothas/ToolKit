@@ -3,6 +3,7 @@
 """A conversation keeps its place between two messages only as long as nobody else needs it."""
 
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +13,7 @@ import pytest
 from provider_harness import TOKEN
 from test_codex_reserve import CODEX_MODEL, DOT_MODEL, clock, ended, h, reserve  # noqa: F401
 from test_limit_wait import PATH, until
-from test_pool_fallback import LIMIT, enabled, pause, record_limits, service_shows  # noqa: F401
+from test_pool_fallback import LIMIT, enabled, pause, record_limits, restart, service_shows  # noqa: F401
 from test_provider_bridge import completed
 from test_worker_plane import done, notif
 
@@ -404,6 +405,22 @@ def test_a_client_that_leaves_the_queue_costs_nothing(enabled):
     r.shares.end_place("held", True, True)
     time.sleep(0.5)
     assert not r.turns
+
+
+def test_the_refusal_says_that_codex_is_at_its_limit_too(enabled, tmp_path):
+    """It named only the reset of Dot at 05:58. Codex opened at 03:15, and only the log of the gateway said so."""
+    r = enabled
+    restart(r, codex_daily_limit=None)
+    record_limits(tmp_path)
+    r.full.update("ab")
+    now = {"x-dot-bridge-limit-wait": "0"}
+    for n in range(3):  # The service refuses each account once. Then the gateway knows it.
+        message = send(r, n, DOT_MODEL, **now).json()["error"]["message"]
+    asked = len(r.turns)
+    message = send(r, 9, DOT_MODEL, **now).json()["error"]["message"]
+    assert len(r.turns) == asked
+    assert message.startswith("Worker quota exhausted.")
+    assert re.search(r" Codex credits are at their limit too until \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$", message), message
 
 
 @pytest.mark.parametrize("reason", ["number", "places"])

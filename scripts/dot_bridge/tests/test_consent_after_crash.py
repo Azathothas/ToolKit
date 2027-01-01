@@ -272,7 +272,7 @@ def test_the_memory_never_covers_a_newer_record(home, monkeypatch, since):
     assert now["instance"] == ("b" * 32 if since == "one of another gateway" else INSTANCE)
 
 
-@pytest.mark.parametrize("damage", ["{", "gone", "wrong type"])
+@pytest.mark.parametrize("damage", ["{", "gone", "wrong type", "no port"])
 def test_a_running_gateway_writes_its_damaged_record_again(home, damage):
     path = home / ".dot_bridge/managed.json"
     good = path.read_text()
@@ -281,7 +281,10 @@ def test_a_running_gateway_writes_its_damaged_record_again(home, damage):
         path.unlink()
     else:
         row = json.loads(good)
-        path.write_text("{" if damage == "{" else json.dumps(dict(row, settings=dict(row["settings"], codex_models=5))))
+        broken = dict(row, settings=dict(row["settings"], codex_models=5))
+        if damage == "no port":
+            broken = {k: v for k, v in row.items() if k != "port"}
+        path.write_text("{" if damage == "{" else json.dumps(broken))
     until(lambda: path.is_file() and path.read_text() == good, 10)
     # The record of another gateway is not ours.
     other = json.dumps(dict(json.loads(good), instance="b" * 32))

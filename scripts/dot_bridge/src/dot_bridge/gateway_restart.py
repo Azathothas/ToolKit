@@ -395,8 +395,10 @@ class _Known:
         owner, settings = row["instance"], row.get("settings")
         if not isinstance(owner, str) or not isinstance(settings, (dict, type(None))):
             raise ValueError
-        if self.text and owner == self.instance and settings != json.loads(self.text).get("settings"):
-            raise ValueError
+        if self.text and owner == self.instance:
+            known = json.loads(self.text)
+            if settings != known.get("settings") or row.get("port") != known.get("port"):
+                raise ValueError
         return text, owner
 
     def check(self):
