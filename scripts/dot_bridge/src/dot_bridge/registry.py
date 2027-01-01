@@ -1349,6 +1349,18 @@ FILES = {
         "compute_autostart",
         "The user turned the start of the lease timer off; one registration at a time",
     ),
+    "D/env/last-look.json": FileFamily(
+        "D/env/last-look.json",
+        "Workers and cloud",
+        "compute_maintenance",
+        "Last timer pass and pre-gap grants for compute back",
+    ),
+    "D/env/away-test.json": FileFamily(
+        "D/env/away-test.json",
+        "Workers and cloud",
+        "compute_away",
+        "Temporary renewal pause with an automatic end for compute away --test",
+    ),
     "D/env/compute-timer.{lock|work}": FileFamily(
         "D/env/compute-timer.{lock|work}",
         "Workers and cloud",

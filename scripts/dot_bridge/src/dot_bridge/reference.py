@@ -2895,6 +2895,26 @@ Other controllers check the same mark before each request. During the window the
 
 Job lists, worker polls and program repair also skip the quiet machine. A machine call can report `lease_quiet`. Retry after the quiet deadline. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
+Before switching off, run `dot_bridge compute away --until 2027-01-01T08:00Z` or omit `--until` for the longest grants alone. Give an ISO date and time, local unless you add an offset. The final line shows the earliest confirmed end in local time. Exit 1 means a renewal failed or a grant misses the target. An unchanged verified grant that covers an explicit target satisfies the check. Check the individual UTC ends with `--json`. This includes running compute leases without keep in every profile. Leases already ending or being replaced are flagged. Nothing is stopped. Copy work before expiry, including outputs. The check visits each machine briefly unless quiet and reports incomplete searches and pending updates. MCP `compute_away` covers visible leases of the calling profile. HTTP omits local update details and file lists.
+
+To try a real gap, `dot_bridge compute away --test 10m` pauses renewals on this PC for ten minutes, waits and prints the `compute back` report for that interval. Use `--json` for the same records. MCP `compute_away` with `test` pauses only visible leases of this profile. A test makes no extension. Leases can expire, so save work first. An already dispatched renewal can still arrive. Cancelling the MCP request releases its pause. The timer also resumes renewal when the test process exits, the PC restarts, or the requested interval ends. Only the leases that the command found at its start are paused. A machine made during the test is renewed as always. Use a timer from this release for the test.
+
+On Windows, use your own shutdown shortcut or a scheduled task before your usual shutdown time. Run it as the signed-in lease owner while the network is still up. For a windowless shortcut save these lines as `away.vbs` and point the shortcut at `wscript.exe` with the quoted script path as its argument. Use the full installed launcher path if it is outside PATH. The script waits for the check and only offers shutdown after a successful renewal. Set your actual return time. Run the command in a terminal first to check for unsaved work.
+
+```vbscript
+Set shell = CreateObject("WScript.Shell")
+result = shell.Run("dot_bridge.exe compute away --until 2027-01-01T08:00", 0, True)
+If result = 0 Then
+  If MsgBox("Work saved and ready to shut down?", vbYesNo) = vbYes Then shell.Run "shutdown.exe /s /t 0", 0, False
+Else
+  MsgBox "Run compute away in a terminal and check lease ends before shutdown."
+End If
+```
+
+The timer saves one small mark per profile when a lease or a grant changes, and otherwise once a minute. So the gap can have begun a little later than the report says: `since_within_seconds` names the most, 65 seconds. After a gap of more than three timer intervals, the mark keeps the last look before the gap even when the timer starts automatically at sign-in.
+
+On return, `dot_bridge compute back` reads the records, the service and available job receipts. Use `--json` for each machine or MCP `compute_back` for visible leases. A longer grant without a matching local renewal indicates renewal elsewhere. A confirmed deletion or release time may be later than the actual loss. Unreachable disks cannot tell you job exits. Without a timer mark the start is unknown and all available job ends are shown. This check does not renew or repair anything.
+
 Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. If the end does not move, the reason is `lease_at_most` with exit 0, or `lease_not_extended` with exit 1. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
 
 At worker start, the bridge installs the pinned private client if discovery finds no usable client.
@@ -4424,6 +4444,8 @@ TOOL_GROUPS = (
             "compute_job",
             "compute_push",
             "compute_pull",
+            "compute_back",
+            "compute_away",
             "compute_extend",
             *(("compute_clone",) if compute_clone.OFFERED else ()),
             *(("compute_replace",) if compute_replace_gate.OFFERED else ()),

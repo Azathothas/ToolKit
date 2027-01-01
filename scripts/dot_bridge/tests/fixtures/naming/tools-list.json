@@ -2437,6 +2437,45 @@
       }
     },
     {
+      "name": "compute_back",
+      "description": "Lease changes and job exits since timer pass.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_away",
+      "description": "Renew visible leases to maximum and check work.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "until": {
+            "type": "string",
+            "description": "ISO time."
+          },
+          "test": {
+            "type": "string",
+            "description": "Pause renewals, for example 10m, and report. Leases can expire."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "compute_extend",
       "description": "Extend to ttl from now, keep renewed, or grow the guest disk.",
       "inputSchema": {

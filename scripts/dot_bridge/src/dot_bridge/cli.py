@@ -1430,6 +1430,17 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         help="stop ends this home's running timer. check starts it again when leases need it.",
     )
     autostart_parser.add_argument("--dry-run", action="store_true", help="Show what would change and change nothing.")
+    compute_actions.add_parser(
+        "back", parents=[sub_globals], help="Read lease changes and completed jobs since the timer last ran."
+    )
+    away = compute_actions.add_parser(
+        "away", parents=[sub_globals], help="Renew running leases across profiles and check work before switching off."
+    )
+    away_mode = away.add_mutually_exclusive_group()
+    away_mode.add_argument(
+        "--test", metavar="DURATION", help="Pause renewal for this long, then report changes. Leases can expire."
+    )
+    away_mode.add_argument("--until", metavar="TIME", help="Check whether every grant reaches this ISO time.")
     quiet = compute_actions.add_parser(
         "quiet", parents=[sub_globals], help="Pause machine visits and keep renewing the lease until TIME."
     )
@@ -4747,6 +4758,23 @@ def main(argv: list[str] | None = None) -> int:
 
             _emit(combined(pctx.codex_home, args), as_json=args.as_json)
             return 0
+
+        if args.command == "compute" and args.compute_action == "back":
+            from .compute_back import back, back_text
+
+            report = back(pctx, args)
+            _emit(report if args.as_json else back_text(report), as_json=args.as_json)
+            return report["exit_code"]
+
+        if args.command == "compute" and args.compute_action == "away":
+            from .compute_away import away, away_text
+
+            from .compute_back import back_text
+
+            report = away(pctx, args, args.until, test=args.test)
+            show = back_text if args.test is not None else away_text
+            _emit(report if args.as_json else show(report), as_json=args.as_json)
+            return report["exit_code"]
 
         if args.command == "compute" and args.compute_action == "extend" and args.all:
             from .compute_extend_all import extend_kept

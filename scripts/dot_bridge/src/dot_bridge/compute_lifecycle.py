@@ -66,6 +66,10 @@ class RenewalPrecondition(BridgeError):
     """A local deadline guard prevented renewal."""
 
 
+class RenewalPaused(RenewalPrecondition):
+    """A local rehearsal blocked the service request."""
+
+
 def result(home, worker=None, *, state="observed", reason="lease_observed", launcher=None, profile=None):
     from .install_mcp import launcher_command
 
@@ -684,6 +688,12 @@ def passes(exc, grant):
 def ask_to_renew(manager, row, grant):
     """The request itself, right after the proof that the machine is ours. So a refusal that names neither the account
     nor the machine is one of the moment (RenewalRefused): the lease goes on, and the next try decides."""
+    from .compute_maintenance import paused
+
+    if paused(manager.home, row["compute"].get("generation")):
+        raise RenewalPaused(
+            "An away test paused renewal on this PC. Check the grant with compute back.", code="lease_busy"
+        )
     try:
         manager.asb.unary(
             wire.table("asb.methods")["RESUME_MANAGED_ENVIRONMENT"],
@@ -768,6 +778,14 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
     from . import compute_revive, lease_space
     from .compute_admission import FAILURES, authority_check, unavailable
 
+    from .compute_maintenance import paused
+
+    if paused(manager.home, worker):
+        if automatic_ahead is not None:
+            return grant
+        raise RenewalPaused(
+            "An away test paused renewal on this PC. Check the grant with compute back.", code="lease_busy"
+        )
     member = row["compute"]
     wall = time.time()
     attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
@@ -834,6 +852,8 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
                 observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
+        if isinstance(exc, RenewalPaused):
+            attempt["dispatched"] = False
         member["renewal"] = {**attempt, "failure_type": type(exc).__name__, "unanswered": unavailable(exc)}
         if passes(exc, grant):
             member["renewal"]["passing"] = True

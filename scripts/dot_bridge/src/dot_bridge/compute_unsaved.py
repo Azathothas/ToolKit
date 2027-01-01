@@ -32,7 +32,7 @@ UNSAVED, UNKNOWN = "unsaved_work", "unsaved_unknown"
 # does (job_remote.state). A job that a restart of the machine ended has nothing left to wait for. A record that nobody
 # can read counts as a job that runs.
 JOB_INVENTORY = r"""
-def job_inventory(home,until):
+def job_inventory(home,until,finished=None):
     import stat
     root=os.path.join(home,".local/state/dot-bridge/jobs")
     jobs,misses=[],[]
@@ -57,7 +57,10 @@ def job_inventory(home,until):
                 try: os.lstat(os.path.join(entry.path,"job.json"))
                 except FileNotFoundError: continue
                 except OSError: misses.append("job "+entry.name[:64]+" (cannot inspect)"); continue
-                try: runs=type(load(entry.path,"end.json")["exit_code"]) is not int
+                try:
+                    end=load(entry.path,"end.json")
+                    runs=type(end["exit_code"]) is not int
+                    if not runs and finished is not None: finished.append([entry.name,end["ended"],end["exit_code"]])
                 except (OSError,ValueError,KeyError,TypeError,RecursionError): runs=True
                 if runs:
                     try: runs=lives(load(entry.path,"job.json"))

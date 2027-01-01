@@ -45,6 +45,7 @@ DESTRUCTIVE = frozenset(
         "compute_job",
         "compute_push",
         "compute_pull",
+        "compute_away",
         "compute_extend",
         "compute_down",
         "compute_checkpoint",
@@ -63,6 +64,8 @@ TOOLS = (
     "compute_job",
     "compute_push",
     "compute_pull",
+    "compute_back",
+    "compute_away",
     "compute_extend",
     "compute_down",
     "compute_checkpoint",
@@ -921,6 +924,35 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         )
         return finish("compute_pull", args, ctx, report, code, lease)
 
+    def h_back(args, ctx):
+        from .compute_back import back
+
+        http_owner(dispatcher, ctx)
+        report = back(
+            ctx.profile_ctx, None, manager=environments(dispatcher, ctx), visible=visible_leases(dispatcher, ctx)
+        )
+        if report["exit_code"]:
+            report["error"] = "Some leases could not be checked. Call compute_list."
+        return report
+
+    def h_away(args, ctx):
+        from .compute_away import away
+
+        http = http_owner(dispatcher, ctx) is not None
+        report = away(
+            ctx.profile_ctx,
+            None,
+            args.get("until"),
+            test=args.get("test"),
+            cancel=ctx.cancel_event,
+            manager=environments(dispatcher, ctx),
+            visible=visible_leases(dispatcher, ctx),
+            http=http,
+        )
+        if report["exit_code"]:
+            report["error"] = report.get("summary", "Some leases could not be checked. Call compute_list.")
+        return report
+
     def h_extend(args, ctx):
         m, lease = target(args, ctx, use=True)
         if sum(bool(args.get(name)) for name in ("ttl", "keep", "disk")) != 1:
@@ -1174,6 +1206,21 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             ("lease", "remote", "local"),
             destructive,
             draft_hint(h_pull, "env_pull"),
+        ),
+        tool_spec("compute_back", "Lease changes and job exits since timer pass.", {}, (), ro, h_back),
+        tool_spec(
+            "compute_away",
+            "Renew visible leases to maximum and check work.",
+            {
+                "until": {"type": "string", "description": "ISO time."},
+                "test": {
+                    "type": "string",
+                    "description": "Pause renewals, for example 10m, and report. Leases can expire.",
+                },
+            },
+            (),
+            destructive,
+            h_away,
         ),
         tool_spec(
             "compute_extend",

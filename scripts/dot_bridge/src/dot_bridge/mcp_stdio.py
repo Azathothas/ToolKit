@@ -110,6 +110,7 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "compute_job",
         "compute_push",
         "compute_pull",
+        "compute_away",
         "compute_extend",
         "compute_down",
         "compute_checkpoint",

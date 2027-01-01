@@ -239,6 +239,7 @@ test_codex_reserve.py	840	test_woken_stream_keeps_waiting_when_pool_slots_are_ta
 test_codex_reserve.py	845	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	_queue_s	0.0
 test_codex_reserve.py	1161	test_mixed_credit_pool_keeps_member_capacity	router._queue_s	0.0
 test_command_contract.py	328	test_interrupted_setup_keeps_the_ready_report	shell sleep	300.0
+test_compute_away.py	85	test_twenty.extend	time.sleep	0.05
 test_compute_clone_inventory.py	284	test_recheck_selected_writers	guest.time.sleep	replacement
 test_compute_clone_inventory.py	344	test_writer_inspection_failure_blocks_clone	guest.time.sleep	0.0
 test_compute_clone_inventory.py	412	test_writer_reached_through_unselected_hardlink	guest.time.sleep	0.0

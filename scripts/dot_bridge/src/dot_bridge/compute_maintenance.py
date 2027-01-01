@@ -9,6 +9,7 @@ An update replaces the program while the timer runs. The timer notices that, end
 starts the new program. If that one does not come, the old one goes on.
 """
 
+import math
 import os
 import subprocess
 import sys
@@ -54,6 +55,52 @@ FOREIGN_S = 2  # A publication can make the own timer look foreign for a moment.
 STARTS = 3  # So many timers are started one after the other, while nobody holds the lock.
 HAND_OVER_AGAIN_S = 300
 _in_timer = False
+
+
+MARK_S = 60  # The mark of the last pass goes to the disk at most so often while nothing changes.
+
+
+def pause_path(home):
+    return home / ".dot_bridge/env/away-test.json"
+
+
+def pause_mark(home):
+    """A dead client, a changed PC clock or a broken mark must never disable renewal indefinitely."""
+    import json
+    from .fileio import read_shared
+
+    if home is None:
+        return None
+    try:
+        path = pause_path(home)
+        if not path.is_file():
+            return None
+        from .codex_limits import _boot
+        from .podssh_pool import alive as owner_alive
+
+        mark = json.loads(read_shared(path))
+        start, tick, end = mark["start"], mark["tick"], mark["end"]
+        if (
+            math.isfinite(start)
+            and math.isfinite(end)
+            and start <= time.time() < end
+            and 0 <= time.monotonic() - tick < end - start
+            and isinstance(mark["handles"], list)
+            and type(mark["pid"]) is int
+            and 0 < mark["pid"] < 2**32
+            and type(mark["birth"]) in (int, float)
+            and mark["boot"] == _boot()
+            and owner_alive((mark["pid"], mark["birth"]))
+        ):
+            return mark
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        pass
+    return None
+
+
+def paused(home, worker):
+    mark = pause_mark(home)
+    return mark is not None and worker in mark["handles"]
 
 
 def timer_lock(home):
@@ -747,12 +794,58 @@ class Visits:
         self.renewals, self.calm_at = {}, 0
         self.ended = {}  # The looks at machines whose lease ended (compute_revive).
         self.progress = {}
+        self.last_look = self.written_look = None  # See mark_look.
         self.home = None  # Known since the first look at the leases.
         self.looked = {}
         self.asked = set()  # Leases whose connection ended just now (look_soon).
         self.next_comparison = 0.0
         self.outage = None  # Since when the service restarts machines of this home, one after the other.
         self.signed_out = {}  # Leases that wait for a new sign-in: the auth.json that the service refused.
+
+    def mark_look(self, leases, now):
+        """Keep the last view before a gap, also if the timer runs again before `compute back`.
+
+        Written when the leases or a grant changed or a gap begins, and otherwise once in MARK_S, because each write
+        goes to the disk. This process knows its own last pass, and a later one only what was written."""
+        import json
+        from .compute_draft import service_time
+        from .compute_session import alias_of
+        from .fileio import atomic_write_text, read_shared
+
+        if not leases or not self.home:
+            return
+        path = self.home / ".dot_bridge/env/last-look.json"
+        if not path.parent.is_dir():
+            return
+        if self.last_look is None:
+            self.last_look = {}
+            with suppress(OSError, ValueError, RecursionError):
+                saved = json.loads(read_shared(path))
+                if isinstance(saved, dict) and type(saved.get("local")) in (int, float):
+                    self.last_look = dict(saved, within=MARK_S + PASS_S)
+        previous = self.last_look
+        machines = {}
+        for handle, row in leases.items():
+            member = row["compute"]
+            if row.get("state") == "running":
+                machines[handle] = dict(name=alias_of(member) or handle, grant=member.get("grant"))
+        mark = dict(local=now, at=service_time(now), machines=machines, within=PASS_S)
+        if previous:
+            # Allow a delayed pass. A timer that missed three turns may have slept.
+            if now - previous["local"] > previous["within"] + 2 * PASS_S or now < previous["local"]:
+                mark["before"] = {k: v for k, v in previous.items() if k != "before"}
+            elif "before" in previous:
+                mark["before"] = previous["before"]
+        self.last_look = mark
+        written = self.written_look
+        if (
+            written
+            and 0 <= now - written["local"] < MARK_S
+            and all(written.get(key) == mark.get(key) for key in ("machines", "before"))
+        ):
+            return
+        atomic_write_text(path, json.dumps(mark, separators=(",", ":")), private=True)
+        self.written_look = mark
 
     def leases(self, records=None):
         from .compute_draft import other_build
@@ -783,6 +876,9 @@ class Visits:
     def begin_renewals(self, leases, now):
         """Begin the ones whose turn it is. All of them are due already, hours before the end of their grants."""
         from .compute_draft import service_time
+
+        if mark := pause_mark(self.home):
+            leases = {k: v for k, v in leases.items() if k not in mark["handles"]}
 
         def left(row):
             grant = row["compute"].get("grant")
@@ -957,6 +1053,9 @@ class Visits:
                     self.progress,
                 ):
                     record.pop(worker, None)
+        # A full volume or a damaged record must never stop renewal.
+        with suppress(OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            self.mark_look(leases, now)
         return self.look_at_ended(now) or bool(leases) or self.active()
 
     def requests(self, leases):

@@ -1080,8 +1080,8 @@ def authority_check(manager, worker, row, *, locked=True):
     """Publish a failed lease-authority observation before its caller handles the exception."""
     try:
         yield
-    except DispatchAuthorityChanged:
-        raise  # local fencing is not an authority reply
+    except (DispatchAuthorityChanged, compute_lifecycle.RenewalPaused):
+        raise  # A local guard prevented dispatch.
     except FAILURES as exc:
         if "admission" in row.get("compute", {}) and getattr(exc, "admission_recorded_for", None) != worker:
             if locked:
