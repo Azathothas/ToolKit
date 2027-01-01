@@ -1000,7 +1000,7 @@ On the tested Astra catalog, `tool_mode=code_mode_only` sends the client dispatc
 ## MCP agents
 
 <!-- bridge-docs:begin toolsets -->
-`dot_bridge mcp` defaults to `workers` and serves 8 tools. The `full` set serves 70: the 8 worker tools (`worker_*` and `bridge_capabilities`), 11 `env_*` tools, 39 `dot_*` tools and 12 `compute_*` tools. Rooted stdio adds `dot_supervise` (71 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 23 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake, after `dot_bridge install-mcp` made the entry.
+`dot_bridge mcp` defaults to `workers` and serves 8 tools. The `full` set serves 72: the 8 worker tools (`worker_*` and `bridge_capabilities`), 11 `env_*` tools, 39 `dot_*` tools and 14 `compute_*` tools. Rooted stdio adds `dot_supervise` (73 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 25 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake, after `dot_bridge install-mcp` made the entry.
 <!-- bridge-docs:end toolsets -->
 
 Rooted stdio also offers `dot_supervise` in the full set. The `dot_*` tools hide personal fields by default. Where offered, `include_personal=true` opts in for one call. Worker answers and file contents can still contain personal text.
@@ -1194,7 +1194,7 @@ Use the [mutation tests](tests/test_docs.py) to check failures.
 | Supervision (rooted stdio only) | `dot_supervise` |
 | Local executor | `dot_exec_agents`, `dot_exec_activity`, `dot_exec_command_output`, `dot_exec_kill` |
 | Environments | `env_start`, `env_status`, `env_exec`, `env_read`, `env_write`, `env_stop`, `env_ls`, `env_push`, `env_pull`, `env_info`, `env_history` |
-| Compute | `compute_up`, `compute_list`, `compute_status`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_replace`, `compute_down`, `compute_checkpoint`, `compute_reap` |
+| Compute | `compute_up`, `compute_list`, `compute_status`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_back`, `compute_away`, `compute_extend`, `compute_replace`, `compute_down`, `compute_checkpoint`, `compute_reap` |
 
 The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag.
 
@@ -1204,7 +1204,7 @@ On HTTP these tools require `--enable-destructive-tools`:
 
 - `dot_elicitation_respond`, `dot_computer_action`, `dot_cloud_computer_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel` and `dot_exec_kill`
 - `env_start`, `env_exec`, `env_write`, `env_stop`, `env_push` and `env_pull`
-- `compute_up`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_replace`, `compute_down`, `compute_checkpoint` and `compute_reap`
+- `compute_up`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_away`, `compute_extend`, `compute_replace`, `compute_down`, `compute_checkpoint` and `compute_reap`
 <!-- bridge-docs:end toolgroups -->
 
 A `dot_supervise` tool appears on stdio only when `DOT_BRIDGE_WORKSPACE_ROOT` names an existing absolute folder. `dot_start_thread` is onboarding-only on some accounts and may be refused.
@@ -3436,6 +3436,59 @@ dot_bridge compute job stop dev check
 | `LEASE` | `required` | `The name or the handle of a compute lease.` |
 | `JOB` | `required` | `Name of the job, as compute job list shows it.` |
 
+### compute history
+
+`Show the recorded history of compute leases.`
+
+```sh
+dot_bridge compute history --since 30d --markdown
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[NAME]` | `optional` | `name` |
+| `--markdown` | `optional` | `markdown` |
+| `--since DURATION` | `optional` | `since` |
+| `--show-ids` | `optional` | `show ids` |
+
+### compute find
+
+`Find living and ended machines across profiles.`
+
+```sh
+dot_bridge compute find builds --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `WORD ...` | `required` | `words` |
+| `--show-ids` | `optional` | `show ids` |
+
+### compute note
+
+`Read or set a machine's purpose, rules and guide.`
+
+```sh
+dot_bridge compute note LEASE --purpose "nightly builds"
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `name` |
+| `[TEXT]` | `optional` | `text` |
+| `--machine` | `optional` | `machine` |
+| `--purpose PURPOSE` | `optional` | `purpose` |
+| `--rules RULES` | `optional` | `rules` |
+| `--guide GUIDE` | `optional` | `guide` |
+
+### compute health
+
+`Report faults from every profile on this PC.`
+
+```sh
+dot_bridge compute health --json
+```
+
 ### compute top
 
 `Show load, memory, disk, processes and network of every lease of every profile on this PC, with the reasons to act before one fails.`
@@ -3639,6 +3692,27 @@ dot_bridge compute autostart status --json
 | --- | --- | --- |
 | `{enable,disable,status,check,stop}` | `required` | `stop ends this home's running timer. check starts it again when leases need it.` |
 | `--dry-run` | `optional` | `Show what would change and change nothing.` |
+
+### compute back
+
+`Read lease changes and completed jobs since the timer last ran.`
+
+```sh
+dot_bridge compute back --json
+```
+
+### compute away
+
+`Renew running leases across profiles and check work before switching off.`
+
+```sh
+dot_bridge compute away --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--test DURATION` | `at most one in group 1` | `Pause renewal for this long, then report changes. Leases can expire.` |
+| `--until TIME` | `at most one in group 1` | `Check whether every grant reaches this ISO time.` |
 
 ### compute quiet
 
@@ -5073,6 +5147,46 @@ Available with `http/full` (any options), `http/workers` (any options), `stdio/f
 
 ```json
 {"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. Set refresh=true for live data","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
+```
+
+### compute_away
+
+`Renew visible leases to maximum and check work.`
+
+`compute_away({})`
+
+Required inputs are `none`.
+
+Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Renew visible leases to maximum and check work.","inputSchema":{"additionalProperties":false,"properties":{"test":{"description":"Pause renewals, for example 10m, and report. Leases can expire.","type":"string"},"until":{"description":"ISO time.","type":"string"}},"type":"object"},"name":"compute_away"}
+```
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{},"description":"Renew visible leases to maximum and check work.","inputSchema":{"additionalProperties":false,"properties":{"profile":{"enum":["a","b","c","d"],"type":"string"},"test":{"description":"Pause renewals, for example 10m, and report. Leases can expire.","type":"string"},"until":{"description":"ISO time.","type":"string"}},"type":"object"},"name":"compute_away"}
+```
+
+### compute_back
+
+`Lease changes and job exits since timer pass.`
+
+`compute_back({})`
+
+Required inputs are `none`.
+
+Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Lease changes and job exits since timer pass.","inputSchema":{"additionalProperties":false,"properties":{},"type":"object"},"name":"compute_back"}
+```
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Lease changes and job exits since timer pass.","inputSchema":{"additionalProperties":false,"properties":{"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"compute_back"}
 ```
 
 ### compute_checkpoint
@@ -8065,6 +8179,26 @@ Other controllers check the same mark before each request. During the window the
 
 Job lists, worker polls and program repair also skip the quiet machine. A machine call can report `lease_quiet`. Retry after the quiet deadline. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
+Before switching off, run `dot_bridge compute away --until 2027-01-01T08:00Z` or omit `--until` for the longest grants alone. Give an ISO date and time, local unless you add an offset. The final line shows the earliest confirmed end in local time. Exit 1 means a renewal failed or a grant misses the target. An unchanged verified grant that covers an explicit target satisfies the check. Check the individual UTC ends with `--json`. This includes running compute leases without keep in every profile. Leases already ending or being replaced are flagged. Nothing is stopped. Copy work before expiry, including outputs. The check visits each machine briefly unless quiet and reports incomplete searches and pending updates. MCP `compute_away` covers visible leases of the calling profile. HTTP omits local update details and file lists.
+
+To try a real gap, `dot_bridge compute away --test 10m` pauses renewals on this PC for ten minutes, waits and prints the `compute back` report for that interval. Use `--json` for the same records. MCP `compute_away` with `test` pauses only visible leases of this profile. A test makes no extension. Leases can expire, so save work first. An already dispatched renewal can still arrive. Cancelling the MCP request releases its pause. The timer also resumes renewal when the test process exits, the PC restarts, or the requested interval ends. Only the leases that the command found at its start are paused. A machine made during the test is renewed as always. Use a timer from this release for the test.
+
+On Windows, use your own shutdown shortcut or a scheduled task before your usual shutdown time. Run it as the signed-in lease owner while the network is still up. For a windowless shortcut save these lines as `away.vbs` and point the shortcut at `wscript.exe` with the quoted script path as its argument. Use the full installed launcher path if it is outside PATH. The script waits for the check and only offers shutdown after a successful renewal. Set your actual return time. Run the command in a terminal first to check for unsaved work.
+
+```vbscript
+Set shell = CreateObject("WScript.Shell")
+result = shell.Run("dot_bridge.exe compute away --until 2027-01-01T08:00", 0, True)
+If result = 0 Then
+  If MsgBox("Work saved and ready to shut down?", vbYesNo) = vbYes Then shell.Run "shutdown.exe /s /t 0", 0, False
+Else
+  MsgBox "Run compute away in a terminal and check lease ends before shutdown."
+End If
+```
+
+The timer saves one small mark per profile when a lease or a grant changes, and otherwise once a minute. So the gap can have begun a little later than the report says: `since_within_seconds` names the most, 65 seconds. After a gap of more than three timer intervals, the mark keeps the last look before the gap even when the timer starts automatically at sign-in.
+
+On return, `dot_bridge compute back` reads the records, the service and available job receipts. Use `--json` for each machine or MCP `compute_back` for visible leases. A longer grant without a matching local renewal indicates renewal elsewhere. A confirmed deletion or release time may be later than the actual loss. Unreachable disks cannot tell you job exits. Without a timer mark the start is unknown and all available job ends are shown. This check does not renew or repair anything.
+
 Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. If the end does not move, the reason is `lease_at_most` with exit 0, or `lease_not_extended` with exit 1. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
 
 At worker start, the bridge installs the pinned private client if discovery finds no usable client.
@@ -9033,6 +9167,85 @@ network, and below the table the reasons to act before one fails. It reads what 
 sign-in. `--this-profile` leaves out the other profiles, `--watch` shows it again every 10 seconds, and `--json` has
 the same keys for each lease, with `null` for an unknown value.
 
+### Compute health
+
+Run `dot_bridge compute health` to check the last observations across profiles on this PC. Exit 0 means every
+profile was readable and there are no faults. Exit 1 means a lease or this installation needs attention. Exit 2
+means a record could not be read, even if other faults were found. Remarks include local process memory usage.
+Use `--json` to read the profile, cause, observation time and repair arguments for each fault.
+A null timestamp means the record has no time for that observation. A null repair command means a person must act.
+
+```json
+{"schema":"compute-health/1","at":"2026-01-01T12:00:00Z","ok":true,"faults":[],"remarks":[{"code":"local_memory","rss_bytes":10485760,"text":"Local bridge processes use 10 MiB of resident memory."}],"unread":[],"counts":{"machines":0,"profiles":1,"faults":0,"unread":0},"oldest_visit":null}
+```
+
+| Fault code | What to do |
+|---|---|
+| `notification_failed` | Check the on_fault program in config.toml and run it with a sample notification. |
+| `timer_missing` | The lease timer is stopped. Run `dot_bridge compute autostart check`. |
+| `timer_stale` | The running timer missed its visits. Run `dot_bridge compute autostart check`. |
+| `autostart_off` | Automatic timer restart is disabled. Run `dot_bridge compute autostart enable`. |
+| `ends_soon` | The grant ends soon. Choose whether to keep the lease or save its outputs. |
+| `renewal_failed` | The last renewal failed. Run `dot_bridge compute extend NAME --ttl 1h`. |
+| `lost` | Contact was lost. Check the machine and recover its outputs when it returns. |
+| `new_disk` | The disk identity changed. Check saved outputs before retiring the machine. |
+| `lease_unfit` | The machine failed its fitness checks. Run `dot_bridge compute replace NAME --yes`. |
+| `replaced` | Another machine has this identity. Verify its owner before reconnecting. |
+| `start_incomplete` | Start did not finish. Run `dot_bridge compute up --resume NAME`. |
+| `down_incomplete` | Retirement did not finish. Run `dot_bridge compute reap NAME`. |
+| `disk_high` | Free disk space or move files off the machine. |
+| `host_disk_high` | Delete unused files to free space in the host container. |
+| `disk_filling` | Stop the growing writer or move its files. |
+| `memory_high` | Stop or reduce the largest memory consumer. |
+| `processes_high` | End surplus processes on the machine. |
+| `relay_down` | The portal relay failed to start. Run `dot_bridge compute up --resume NAME`. |
+| `no_answer` | The machine missed repeated visits. Check its load and available space. |
+| `timer_hindered` | Inspect the reported timer failure and resolve its cause. |
+| `replacement_old` | Inspect the old machine and save remaining outputs before retirement. |
+| `signin_ended` | Sign in again for this profile. |
+| `signin_ending` | Renew this profile's sign-in before its grant needs renewal. |
+| `traffic_readable` | Traffic is readable. Configure an encrypted route before sending private data. |
+| `publication_deferred` | Close the programs holding the previous launchers so publication can finish. |
+
+To receive changes, set `on_fault = ["program", "arg"]` under `[dot_bridge.compute]` in the profile's
+`config.toml`. While the lease timer runs, it checks for changes at most once a minute and sends each observed
+transition as one JSON line on standard input. A transition is claimed before the program starts. A crash
+between the claim and delivery can lose the notification. Use `compute health` for the current state. The line contains the fault fields and a `state` of `begun` or `ended`. Handles and private paths are
+redacted. Read the full repair arguments with `compute health --json` in the affected profile. The timer remembers
+previous observations across restarts. It runs the argument list directly, one program after the other, and each as long as it needs.
+`compute health` has a remark while one runs. `program_timeout = "10m"` beside `on_fault` sets a limit.
+
+### Compute history
+
+Run `dot_bridge compute history dev --since 30d --markdown` for a table covering any lease that used the
+name dev and was active during the last 30 days. Omit the name to include every lease. Each profile retains
+up to 5,000 rows. History starts with leases present at installation. An end reason of `unknown` means the
+records do not establish what ended the lease. Use `--show-ids` to include handles.
+
+```json
+{"machines":[]}
+```
+
+### Compute find
+
+Run `dot_bridge compute find nightly builds --json` to search current and former names, notes, profiles,
+processors and sizes. Every word must match. Current leases and registered machines come first. Exit 1
+means nothing matched.
+
+```json
+{"machines":[{"names":["builder"],"kind":"machine","active":true,"profile":"default","ended":null,"processor":null,"size":null,"purpose":"nightly builds","rules":null,"guide":null}]}
+```
+
+### Compute note
+
+Run `dot_bridge compute note dev "nightly builds"` to set the purpose of dev. Use `--purpose`, `--rules`,
+or `--guide` to update individual fields. Read a note by omitting the text. Add `--machine` to address a
+registered host. Notes on a lease pass to its replacement.
+
+```json
+{"name":"dev","purpose":"nightly builds"}
+```
+
 To label a lease in this profile, run `dot_bridge compute assign LEASE "build team"`. The label appears in
 `compute top` and grants no access. Remove it with `dot_bridge compute assign LEASE --clear`.
 
@@ -9512,9 +9725,12 @@ worker_lost.
 | `asb.enums` | `['ADD_USER_MESSAGE_REQUEST_MODE_QUEUE', 'ADD_USER_MESSAGE_REQUEST_MODE_START_IF_IDLE', 'ADD_USER_MESSAGE_REQUEST_MODE_STEER', 'ASK_FOR_APPROVAL_STRING_NEVER', 'ASK_FOR_APPROVAL_STRING_ON_REQUEST', 'IMAGE_DETAIL_AUTO', 'IMAGE_DETAIL_HIGH', 'IMAGE_DETAIL_LOW', 'IMAGE_DETAIL_ORIGINAL', 'REASONING_SUMMARY_STRING2_NONE', 'REASONING_SUMMARY_STRING_AUTO', 'REASONING_SUMMARY_STRING_CONCISE', 'REASONING_SUMMARY_STRING_DETAILED', 'SANDBOX_MODE_DANGER_FULL_ACCESS', 'SANDBOX_MODE_READ_ONLY']` |
 | `asb.headers` | `['account_id', 'fedramp', 'originator', 'product_sku']` |
 | `asb.ignored_notifications` | `('threadStatusChanged', 'threadEnvironmentConnected', 'turnModerationMetadata', 'mcpServerStartupStatusUpdated', 'serverRequestResolved', 'itemReasoningSummaryPartAdded', 'itemReasoningTextDelta', 'itemCommandExecutionOutputDelta', 'threadSettingsUpdated', 'threadStarted', 'threadNameUpdated', 'accountRateLimitsUpdated', 'turnDiffUpdated', 'turnPlanUpdated', 'itemPlanDelta', 'warning', 'configWarning', 'deprecationNotice', 'guardianWarning', 'hookStarted', 'hookCompleted', 'modelVerification', 'modelSafetyBufferingUpdated', 'threadCompacted')` |
+| `asb.lease_end_path` | `leaseExpiresAt` |
+| `asb.lease_running_phase` | `PHASE_RUNNING` |
+| `asb.lease_state_path` | `phase` |
 | `asb.media_fields` | `['detail', 'generation', 'generation_call', 'image', 'tool_image', 'tool_url', 'url']` |
 | `asb.method_prefix` | `/oaiproto.codex_app_server_backend.` |
-| `asb.methods` | `['ADD_USER_MESSAGE', 'ARCHIVE_THREAD', 'ATTACH', 'EXECUTE_COMMAND', 'FORK', 'GET_THREAD_EXECUTION_STATE', 'INTERRUPT_TURN', 'LIST_ITEMS', 'LIST_MODELS', 'LIST_THREADS', 'LIST_TURNS', 'PREWARM', 'READ_ADMISSION_POLICY', 'READ_DIRECTORY', 'READ_ENVIRONMENT_INFO', 'READ_ENVIRONMENT_STATUSES', 'READ_FILE', 'READ_RATE_LIMITS', 'READ_THREAD', 'RESPOND_SERVER_REQUEST', 'RESUME', 'UPDATE_CONFIG', 'UPDATE_THREAD_SETTINGS', 'WRITE_FILE']` |
+| `asb.methods` | `['ADD_USER_MESSAGE', 'ARCHIVE_THREAD', 'ATTACH', 'EXECUTE_COMMAND', 'FORK', 'GET_THREAD_EXECUTION_STATE', 'INTERRUPT_TURN', 'LIST_ITEMS', 'LIST_MODELS', 'LIST_THREADS', 'LIST_TURNS', 'PREWARM', 'READ_ADMISSION_POLICY', 'READ_DIRECTORY', 'READ_ENVIRONMENT_INFO', 'READ_ENVIRONMENT_SPEC', 'READ_ENVIRONMENT_STATUSES', 'READ_FILE', 'READ_RATE_LIMITS', 'READ_THREAD', 'RESPOND_SERVER_REQUEST', 'RESUME', 'RESUME_MANAGED_ENVIRONMENT', 'UPDATE_CONFIG', 'UPDATE_THREAD_SETTINGS', 'WRITE_FILE']` |
 | `asb.notifications` | `['error', 'itemAgentMessageDelta', 'itemCompleted', 'itemReasoningSummaryTextDelta', 'itemStarted', 'modelRerouted', 'rawResponseItemCompleted', 'threadArchived', 'threadClosed', 'threadDeleted', 'threadTokenUsageUpdated', 'turnCompleted', 'turnStarted']` |
 | `asb.originator` | `Codex Desktop` |
 | `asb.prewarm_label_fields` | `['client_metadata', 'product_metadata', 'service_name']` |
@@ -10020,12 +10236,14 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
+| `D/env/away-test.json` | `Workers and cloud` | `compute_away` | `Temporary renewal pause with an automatic end for compute away --test` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
 | `D/env/compute-replace-batch.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `The pinned selection for an unfit batch.` |
 | `D/env/compute-replace-claims.lock` | `Workers and cloud` | `compute_replace_plan` | `Serialize selection of overlapping lease handles before purchase.` |
 | `D/env/compute-replace-members/{id}.json` | `Workers and cloud` | `compute_replace_plan` | `The journal for one source in an unfit batch.` |
 | `D/env/compute-replace-{digest}.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `The named replacement and its operation lock.` |
 | `D/env/compute-replace.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `One explicit replacement batch, its immutable lease handles, current step and verified copy receipts.` |
+| `D/env/compute-timer.restart` | `Workers and cloud` | `compute_maintenance` | `Restart request addressed to one timer incarnation and its affected generations.` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
 | `D/env/ended/{handle}` | `Workers and cloud` | `compute_revive` | `The open looks of the lease timer at a machine that was ended. Removed after the last look.` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
@@ -10034,6 +10252,12 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
+| `D/env/fault-program-error.json` | `Workers and cloud` | `compute_notify` | `Last notification program failure or timeout.` |
+| `D/env/fault-scan-error.json` | `Workers and cloud` | `compute_notify` | `Failure of the latest notification scan.` |
+| `D/env/fault-transitions.json` | `Workers and cloud` | `compute_notify` | `Faults announced by this profile's timer.` |
+| `D/env/fault-{transitions\|delivery}.lock` | `Workers and cloud` | `compute_notify` | `Serialize fault observations and delivery across timer restarts.` |
+| `D/env/history/{digest}.json` | `Sessions and reporting` | `compute_history` | `Private lease names, notes, assignments, resource observations and end reasons. Up to 5,000 rows.` |
+| `D/env/last-look.json` | `Workers and cloud` | `compute_maintenance` | `Last timer pass and pre-gap grants for compute back` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |

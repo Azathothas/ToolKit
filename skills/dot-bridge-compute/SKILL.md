@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=e4f97041a7cd891a93489c9601c7109f996a5c624fefb44442e7f3f3e60b8445 -->
+<!-- bridge-sha256: PinnedSha256=05ee5e72c38e57a7a11af1bcd5e748595163c6548d34e8fdbd1f6732311322c7 -->
 
 # dot-bridge-compute
 
@@ -375,7 +375,7 @@ Since 0.2.0 this holds for every `env_*` tool too; sessionless HTTP requests get
 A session reaches only the leases it created, and replies list only its own leases and audit rows.
 A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
 under its own lifetime; the compute CLI on the gateway host still reaches it.
-HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_checkpoint`, `compute_down`, `compute_exec`, `compute_extend`, `compute_job`, `compute_pull`, `compute_push`, `compute_reap`, `compute_replace`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
+HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_away`, `compute_checkpoint`, `compute_down`, `compute_exec`, `compute_extend`, `compute_job`, `compute_pull`, `compute_push`, `compute_reap`, `compute_replace`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
 The other tools of the set only read.
 
 
@@ -1087,6 +1087,59 @@ dot_bridge compute job stop dev check
 | `LEASE` | `required` | `The name or the handle of a compute lease.` |
 | `JOB` | `required` | `Name of the job, as compute job list shows it.` |
 
+### compute history
+
+`Show the recorded history of compute leases.`
+
+```sh
+dot_bridge compute history --since 30d --markdown
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[NAME]` | `optional` | `name` |
+| `--markdown` | `optional` | `markdown` |
+| `--since DURATION` | `optional` | `since` |
+| `--show-ids` | `optional` | `show ids` |
+
+### compute find
+
+`Find living and ended machines across profiles.`
+
+```sh
+dot_bridge compute find builds --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `WORD ...` | `required` | `words` |
+| `--show-ids` | `optional` | `show ids` |
+
+### compute note
+
+`Read or set a machine's purpose, rules and guide.`
+
+```sh
+dot_bridge compute note LEASE --purpose "nightly builds"
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `name` |
+| `[TEXT]` | `optional` | `text` |
+| `--machine` | `optional` | `machine` |
+| `--purpose PURPOSE` | `optional` | `purpose` |
+| `--rules RULES` | `optional` | `rules` |
+| `--guide GUIDE` | `optional` | `guide` |
+
+### compute health
+
+`Report faults from every profile on this PC.`
+
+```sh
+dot_bridge compute health --json
+```
+
 ### compute top
 
 `Show load, memory, disk, processes and network of every lease of every profile on this PC, with the reasons to act before one fails.`
@@ -1290,6 +1343,27 @@ dot_bridge compute autostart status --json
 | --- | --- | --- |
 | `{enable,disable,status,check,stop}` | `required` | `stop ends this home's running timer. check starts it again when leases need it.` |
 | `--dry-run` | `optional` | `Show what would change and change nothing.` |
+
+### compute back
+
+`Read lease changes and completed jobs since the timer last ran.`
+
+```sh
+dot_bridge compute back --json
+```
+
+### compute away
+
+`Renew running leases across profiles and check work before switching off.`
+
+```sh
+dot_bridge compute away --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--test DURATION` | `at most one in group 1` | `Pause renewal for this long, then report changes. Leases can expire.` |
+| `--until TIME` | `at most one in group 1` | `Check whether every grant reaches this ISO time.` |
 
 ### compute quiet
 
@@ -1871,6 +1945,26 @@ In the variant names, `credits` means `--allow-codex-credits`, which enables Cod
 Without a result root, HTTP uses inline files. Destructive operations can require separate permission even when listed.
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
+
+### compute_away
+
+`Renew visible leases to maximum and check work.`
+
+`compute_away({})`
+
+Required inputs are `none`.
+
+Check availability for `profile, test, until`.
+
+### compute_back
+
+`Lease changes and job exits since timer pass.`
+
+`compute_back({})`
+
+Required inputs are `none`.
+
+Check availability for `profile`.
 
 ### compute_checkpoint
 
