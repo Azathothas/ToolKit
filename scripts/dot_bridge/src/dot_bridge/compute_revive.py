@@ -352,7 +352,14 @@ def down(manager, worker, out):
     if machine(manager.home, worker) is None:
         return 0
     try:
-        if look(manager, worker) != RUNS_AGAIN:
+        observed = look(manager, worker)
+        if observed != RUNS_AGAIN:
+            if observed is None and status(manager, worker, out):
+                out.update(
+                    state="pending",
+                    detail="The service has not confirmed the revived machine stopped. Retry compute down.",
+                )
+                return 1
             return 0
         manager._wait(machine(manager.home, worker)["environment_id"], starting=False)
         found = entry(manager.home, worker)

@@ -501,3 +501,15 @@ def test_failed_watch_write_leaves_retirement_retryable(service, monkeypatch):
     assert s.m.record(HANDLE) is None
     s.arrive()
     assert s.visit(6) and s.phase == "deleted"
+
+
+def test_down_preserves_an_unconfirmed_revival_after_an_incomplete_reply(service):
+    s = service
+    assert s.down(skip_copy=True)[1] == 0
+    s.arrive()
+    s.fault = AsbRpcError("busy", status_code=503)
+    assert s.visit(5) and s.phase == "running"
+    s.m.service.status.side_effect = lambda *a, **kw: {"phase": None}
+    out, code = s.down()
+    assert code == 1 and out["state"] == "pending"
+    assert out["next_argv"][-2:] == ["down", HANDLE]
