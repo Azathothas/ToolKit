@@ -493,12 +493,14 @@ def test_limit_refusal_needs_no_archive(workers, limited, batch):
     d, upstream, _ = workers
     names = ["left", "right"] if batch else ["helper"]
     work = {"assignments": [{"name": n, "prompt": n} for n in names]} if batch else {"prompt": "x"}
-    tool(d, "spawn", name="team" if batch else "helper", **work)
-    for page in wait_ready(d, names, n=len(names)):
-        assert_never_sent(page)
-    closed = tool(d, "close", name="team" if batch else "helper", discard_unread=True)["structuredContent"]
-    assert (closed["status"], closed["remote_archive"]) == ("closed", "not_needed")
-    assert "fork_warning" not in closed and not upstream.forks
+    work.update(name="team" if batch else "helper", request_key="once")
+    # The refusal comes before a worker exists: nothing is left to read or close, and the name and the key stay free.
+    refused = tool(d, "spawn", **work)
+    assert refused["isError"] and refused["structuredContent"]["code"] == "dot_worker_limit"
+    assert not tool(d, "list")["structuredContent"]["agents"] and not upstream.forks
+    limited["on"] = False
+    assert not tool(d, "spawn", **work)["isError"]
+    assert {page["status"] for page in wait_ready(d, names, n=len(names))} == {"completed"}
 
 
 def test_limit_refusal_of_a_follow_up_keeps_history(workers, limited):
@@ -507,11 +509,13 @@ def test_limit_refusal_of_a_follow_up_keeps_history(workers, limited):
     tool(d, "spawn", name="helper", prompt="first")
     assert wait_ready(d, ["helper"])[0]["status"] == "completed"
     limited["on"] = True
-    tool(d, "send", name="helper", message="second")
-    assert_never_sent(wait_ready(d, ["helper"])[0])
+    refused = tool(d, "send", name="helper", message="second", request_key="again")
+    assert refused["isError"] and refused["structuredContent"]["code"] == "dot_worker_limit"
+    assert "echo:" in tool(d, "result", name="helper", turn=1)["structuredContent"]["text"]
     limited["on"] = False
-    tool(d, "send", name="helper", message="third")
-    assert wait_ready(d, ["helper"])[0]["status"] == "completed"
+    assert not tool(d, "send", name="helper", message="second", request_key="again")["isError"]
+    page = wait_ready(d, ["helper"])[0]
+    assert (page["status"], page["turn"]) == ("completed", 2)
     closed = tool(d, "close", name="helper")["structuredContent"]
     assert (closed["status"], closed["remote_archive"]) == ("closed", "confirmed")
     assert len(upstream.forks) == len(upstream.archived) == 1

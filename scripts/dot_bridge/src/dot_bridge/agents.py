@@ -10605,7 +10605,12 @@ class AgentTeam:
             if backend == "dots":
                 # The program of a Codex worker has its own ways to sign in, such as an API key.
                 require_sign_in(getattr(bundle, "backend", None), self.root.parent.parent, local=not self.http)
-                if not dot_limits.forced() and (current or {}).get("route") != ROUTE_COORDINATOR:
+                # A worker with a container keeps the refusal in its record: its slot and its container follow from it.
+                place = args.get("environment", "none") if action == "spawn" else None
+                if current:
+                    place = (current.get("environment") or {}).get("mode")
+                coordinator = (current or {}).get("route") == ROUTE_COORDINATOR
+                if place != "managed" and not coordinator and not dot_limits.forced():
                     dot_limits.admit(self.root.parent.parent)
             if action == "spawn":
                 root = self._workspace(args)

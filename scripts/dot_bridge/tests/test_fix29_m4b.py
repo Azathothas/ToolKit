@@ -316,8 +316,9 @@ def test_force_mcp(dispatcher, tmp_path, clock):
     home = tmp_path / "home"
     write_auth_json(home)
     limits.remember_worker(home, typed(), turn="before")
-    start = tool(d, "spawn", name="blocked", prompt="check")
-    assert not start["isError"], start
+    blocked = tool(d, "spawn", name="blocked", prompt="check")
+    assert blocked["isError"] and blocked["structuredContent"]["error_code"] == limits.WORKER
+    assert not bundle.asb.added
 
     def ended(name):
         for _ in range(15):  # One wait takes at most two seconds here.
@@ -327,8 +328,6 @@ def test_force_mcp(dispatcher, tmp_path, clock):
                 return wait["ready"][0]
         pytest.fail(f"{name} did not end")
 
-    page = ended("blocked")
-    assert page["error_code"] == limits.WORKER and not bundle.asb.added
     tool(d, "spawn", name="forced", prompt="check", force=True)
     page = ended("forced")
     assert page["status"] == "completed", page
