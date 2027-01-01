@@ -280,8 +280,8 @@ def test_the_kit_waits_for_the_supervisor_to_start_the_router_again(tmp_path, mo
         opened[fd] = number
         return fd
 
-    monkeypatch.setattr(guest_up.os, "pidfd_open", open_router)
-    monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig: killed.append(opened[fd]))
+    monkeypatch.setattr(guest_up.os, "pidfd_open", open_router, raising=False)  # Windows has none.
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig: killed.append(opened[fd]), raising=False)
 
     def identity():
         looks.append(1)

@@ -18,10 +18,11 @@ GUIDE = Path(__file__).resolve().parents[1] / "design" / "RELAY-PROTOCOL.md"
 
 class RelayProtocolTest(unittest.TestCase):
     def test_copy_connector_limits_in_the_guide(self):
-        from dot_bridge import relay_copy
-
         guide = GUIDE.read_text(encoding="utf-8")
-        self.assertIn(f"defaults to {relay_copy.PLACES} places", guide)
+        # The program runs on Linux only, so read its number without an import.
+        source = Path(copy_files.__file__).with_name("relay_copy.py").read_text(encoding="utf-8")
+        (places,) = re.findall(r"^PLACES = (\d+)", source, re.M)
+        self.assertIn(f"defaults to {places} places", guide)
         self.assertIn("connector exits 0, 69 and 75", guide)
 
     def test_receiver_transcript(self):
