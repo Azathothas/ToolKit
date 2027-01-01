@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=e3697c0754955b5ac3b93584da39c1fae9858ec25d95ea43441b6cfd0766224a -->
+<!-- bridge-sha256: PinnedSha256=957d667b5cbb3bf95b07229521c7b4da2251a92f95099095e7d089451d29207b -->
 
 # dot-bridge
 
@@ -25,7 +25,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 - `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated or unverifiable pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
 - Without a pin, setup reuses the newest compatible binary it finds.
-- If no CLI is found or a discovered CLI has no readable version, setup downloads a private copy without asking.
+- Setup downloads a private copy without asking in two cases. No CLI is found, or its version is not readable.
 - If all unpinned copies are old, setup asks before downloading. Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.

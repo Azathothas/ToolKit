@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=c9ae2e784f3de5747d0a789716ad9c5e95a07ddde2a4b4bebc658777b9e93ae6 -->
+<!-- bridge-sha256: PinnedSha256=af9d43ea2a25df3d3a1428c8bbca5dd3f5eaa32268b17f9ae335ba63b63fecb6 -->
 
 # dot-bridge-remote
 
@@ -25,7 +25,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 - `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated or unverifiable pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
 - Without a pin, setup reuses the newest compatible binary it finds.
-- If no CLI is found or a discovered CLI has no readable version, setup downloads a private copy without asking.
+- Setup downloads a private copy without asking in two cases. No CLI is found, or its version is not readable.
 - If all unpinned copies are old, setup asks before downloading. Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.

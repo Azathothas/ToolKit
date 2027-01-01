@@ -25,8 +25,8 @@ ETC = {"machine-id", "hostname", "hosts", "resolv.conf", "mtab", "ld.so.cache", 
 # This script travels alone. test_only_installed_link_files_are_omitted checks these against guest_kit.trust.
 LINK_UNIT = "/etc/systemd/system/dot-bridge-link.service"
 INSTALLED = {
-    "/usr/local/lib/dot-bridge-link": "7b339e0e6eb351b99d1519eb5ab9c6bcc85e53d615301b957c88736e70265996",
-    LINK_UNIT: "fb88e274208ee3c1dfd71bd7ff20fa8f64c9a98615a7804f0bccca30c7068220",
+    "/usr/local/lib/dot-bridge-link": "7b339e0e6eb351b99d1519eb5ab9c6bcc85e53d615301b957c88736e70265996",  # PinnedSha256
+    LINK_UNIT: "fb88e274208ee3c1dfd71bd7ff20fa8f64c9a98615a7804f0bccca30c7068220",  # PinnedSha256
     "/etc/systemd/system/multi-user.target.wants/dot-bridge-link.service": "link:" + LINK_UNIT.encode().hex(),
 }
 # Lines that differ on each machine without any work of the user. Every other line of these files is the user's.

@@ -519,7 +519,7 @@ def cli_text(spec, owner=None):
         if key == "doctor":
             out.append(
                 "Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. "
-                "It also lists gateways on other versions with their port, process number and graceful restart command. "
+                "It also lists gateways on other versions. Each has its port, process number and graceful restart command. "
                 "Check `serve_gateways` for running listeners whose saved arguments would fail on restart. "
                 "Use the reported replacement arguments when restarting that listener."
             )
@@ -1340,7 +1340,7 @@ def state_text(spec, *, skill=False):
             table(["JSON-RPC", "Meaning"], sorted(registry.RPC_ERRORS.items())),
             "CLI success returns 0. A refused operation normally returns "
             "1. An error that the command line parser finds returns 2. "
-            "A command can refuse a value later, such as a bad `--since` or two options that do not go together. "
+            "A command can refuse a value later. Examples are a bad `--since` or two options that do not fit. "
             "It then returns 1. Child processes can return their own status.",
             "After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. "
             "Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. "
@@ -1470,7 +1470,7 @@ def release_install(known, *, skill=False, profile=False):
         "To roll back, use `dot_bridge update --to TAG`. "
         "Launchers forward immediately and finish replacement automatically when free. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
-        "If the 0.2.2 guard refuses updates, get the verified installer. "
+        "If the 0.2.2 guard refuses, get the verified installer. "
         "Use version 0.2.5 or newer. "
         "From its folder, run `.\\install.ps1 -Ref dot-bridge-v0.2.5`.\n\n"
         "An update can replace the first installation in the background. "
@@ -1611,7 +1611,7 @@ def setup_text(known):
         "- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated or unverifiable pin stops setup. "
         "Update that binary or unset the pin. Run `dot_bridge post-install` again.\n"
         "- Without a pin, setup reuses the newest compatible binary it finds.\n"
-        "- If no CLI is found or a discovered CLI has no readable version, setup downloads a private copy without asking.\n"
+        "- Setup downloads a private copy without asking in two cases. No CLI is found, or its version is not readable.\n"
         "- If all unpinned copies are old, setup asks before downloading. "
         "Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.\n\n"
         f"Setup downloads Codex CLI {low} from GitHub (`openai/codex`). It verifies the SHA-256 digest. "

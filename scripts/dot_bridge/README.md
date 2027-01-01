@@ -222,7 +222,7 @@ When install.ps1 reports `publication_deferred`, a launcher is in use. An update
 
 Preview waiting launchers and their holders with `dot_bridge update --dry-run`. Use `dot_bridge update` while clients and gateways stay running. To roll back, use `dot_bridge update --to TAG`. Launchers forward immediately and finish replacement automatically when free. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-If the 0.2.2 guard refuses updates, get the verified installer. Use version 0.2.5 or newer. From its folder, run `.\install.ps1 -Ref dot-bridge-v0.2.5`.
+If the 0.2.2 guard refuses, get the verified installer. Use version 0.2.5 or newer. From its folder, run `.\install.ps1 -Ref dot-bridge-v0.2.5`.
 
 An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. Windows updates and rollbacks continue while a launcher is busy. During preparation, retry the printed command after a minute. During rollback, follow the printed recovery instructions.
 
@@ -254,7 +254,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 - `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated or unverifiable pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
 - Without a pin, setup reuses the newest compatible binary it finds.
-- If no CLI is found or a discovered CLI has no readable version, setup downloads a private copy without asking.
+- Setup downloads a private copy without asking in two cases. No CLI is found, or its version is not readable.
 - If all unpinned copies are old, setup asks before downloading. Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
@@ -3811,7 +3811,7 @@ dot_bridge doctor
 | `--contract` | `optional` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
 | `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
 
-Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. It also lists gateways on other versions with their port, process number and graceful restart command. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
+Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. It also lists gateways on other versions. Each has its port, process number and graceful restart command. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
 
 ### contract
 
@@ -7550,7 +7550,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
-     On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git's SSH can misread it.
+     A profile path can contain a dollar sign or an ampersand. Git's SSH can misread it. On Windows, use Windows OpenSSH then.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.
@@ -8608,7 +8608,8 @@ key. The bake copies bubblewrap or extracts it from the distribution's verified 
 namespaces.
 
 A guest keeps the files that started it. `compute guest restart LEASE` and a start by the lease timer take the current ones.
-A reboot inside the guest keeps its kernel. `compute top`, `doctor` and the end of an update name guests with a kernel that can show old memory in a mapped file.
+A reboot inside the guest keeps its kernel. An old kernel can show old memory in a mapped file.
+`compute top`, `doctor` and the end of an update name the guests that run one.
 
 On the PC, use `dot_bridge compute guest ident LEASE` to inspect or manage an existing UML lease. After a
 restart, `compute up --resume LEASE` certifies its new listener and the same guest identity. Both `compute up` and
@@ -10360,7 +10361,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `-32600` | `Invalid request` |
 | `-32000` | `Server busy, application failure or policy refusal` |
 
-CLI success returns 0. A refused operation normally returns 1. An error that the command line parser finds returns 2. A command can refuse a value later, such as a bad `--since` or two options that do not go together. It then returns 1. Child processes can return their own status.
+CLI success returns 0. A refused operation normally returns 1. An error that the command line parser finds returns 2. A command can refuse a value later. Examples are a bad `--since` or two options that do not fit. It then returns 1. Child processes can return their own status.
 
 After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. Run `dot_bridge env gc` for pending cleanup.
 

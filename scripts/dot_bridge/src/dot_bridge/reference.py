@@ -2464,7 +2464,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
-     On Windows, use Windows OpenSSH if your profile path contains a dollar sign or an ampersand, because Git's SSH can misread it.
+     A profile path can contain a dollar sign or an ampersand. Git's SSH can misread it. On Windows, use Windows OpenSSH then.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.
@@ -3532,7 +3532,8 @@ key. The bake copies bubblewrap or extracts it from the distribution's verified 
 namespaces.
 
 A guest keeps the files that started it. `compute guest restart LEASE` and a start by the lease timer take the current ones.
-A reboot inside the guest keeps its kernel. `compute top`, `doctor` and the end of an update name guests with a kernel that can show old memory in a mapped file.
+A reboot inside the guest keeps its kernel. An old kernel can show old memory in a mapped file.
+`compute top`, `doctor` and the end of an update name the guests that run one.
 
 On the PC, use `dot_bridge compute guest ident LEASE` to inspect or manage an existing UML lease. After a
 restart, `compute up --resume LEASE` certifies its new listener and the same guest identity. Both `compute up` and

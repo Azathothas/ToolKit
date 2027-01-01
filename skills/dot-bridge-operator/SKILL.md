@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=50bd93e89389dbafd01e62831b25255d22b693f7555916f5ac0ced8de558f39a -->
+<!-- bridge-sha256: PinnedSha256=8a747cd249a5828253e91ef6b6ac9513626aeada45634f45a95789c9314aabab -->
 
 # dot-bridge-operator
 
@@ -25,7 +25,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 - `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated or unverifiable pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
 - Without a pin, setup reuses the newest compatible binary it finds.
-- If no CLI is found or a discovered CLI has no readable version, setup downloads a private copy without asking.
+- Setup downloads a private copy without asking in two cases. No CLI is found, or its version is not readable.
 - If all unpinned copies are old, setup asks before downloading. Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
@@ -1650,7 +1650,7 @@ dot_bridge doctor
 | `--contract` | `optional` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
 | `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
 
-Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. It also lists gateways on other versions with their port, process number and graceful restart command. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
+Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. It also lists gateways on other versions. Each has its port, process number and graceful restart command. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
 
 ### contract
 
@@ -3509,7 +3509,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `-32600` | `Invalid request` |
 | `-32000` | `Server busy, application failure or policy refusal` |
 
-CLI success returns 0. A refused operation normally returns 1. An error that the command line parser finds returns 2. A command can refuse a value later, such as a bad `--since` or two options that do not go together. It then returns 1. Child processes can return their own status.
+CLI success returns 0. A refused operation normally returns 1. An error that the command line parser finds returns 2. A command can refuse a value later. Examples are a bad `--since` or two options that do not fit. It then returns 1. Child processes can return their own status.
 
 After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. Run `dot_bridge env gc` for pending cleanup.
 
