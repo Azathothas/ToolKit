@@ -438,7 +438,7 @@ def test_each_end_of_a_life_has_a_time_and_a_cause(vm, life, cause):
     body = f"""
 room() {NOTHING}; short() {NOTHING}; enough() {NOTHING}; ulimit -c 0
 user() {{ case "$*" in */bin/passt*) exec bash "$W"/router ;; */bin/linux*) sleep 1; {life} ;; esac; }}
-(sleep 5; touch "$R"/stop) &
+(until [ -s "$W"/ends.jsonl ]; do sleep 0.1; done; touch "$R"/stop) &
 run
 """
     code, said = bash(vm, body, timeout=30)

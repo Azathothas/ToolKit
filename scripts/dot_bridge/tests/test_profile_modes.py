@@ -88,7 +88,8 @@ def test_a_new_profile_home_is_private_from_its_creation(tmp_path, monkeypatch, 
         cli.main(["--codex-home", str(home), *words])
     finally:
         os.umask(previous)
-    assert first == [0o700] and mode(home) == 0o700, capsys.readouterr()
+    # mkdir calls itself again once it has made the folders above, so one creation can be seen twice.
+    assert set(first) == {0o700} and mode(home) == 0o700, capsys.readouterr()
     assert mode(home.parent) == 0o777 & ~mask
 
 

@@ -106,7 +106,7 @@ The old guest kernel could return old memory in place of a mapped file without a
 - `configuration list` says `publishing` while an image is being made, and `compute up` says to wait.
 - `gateway share resume` succeeds and says `"changed": false` when nothing was paused.
 - A download of the SSH client that stalls stops after ten minutes.
-- New folders and files under a profile's `.dot_bridge` are readable by your account only; on Windows SYSTEM and administrators too. The profile folder itself follows your umask on Linux and macOS: with umask 022, other accounts that can reach it see its file names and can read databases that Codex keeps there, until you run `chmod 700` on it. Existing folders keep their permissions.
+- New folders and files under a profile's `.dot_bridge` are readable by your account only; on Windows SYSTEM and administrators too. The profile folder itself follows your umask on Linux and macOS. With umask 022, other accounts that can reach it see its file names. They can also read databases that Codex keeps there, until you run `chmod 700` on it. Existing folders keep their permissions.
 - A kept lease is renewed with 3 hours left. The 0.2.4 timer did so too, but other renewals waited until 1.5 hours were left.
 - After a failed `compute guest restart`, the lease timer starts the guest again.
 - A directory copy keeps a matching file and changes only owner, time and mode. After an interruption, run it again.

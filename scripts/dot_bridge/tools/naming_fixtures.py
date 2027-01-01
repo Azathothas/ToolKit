@@ -196,7 +196,7 @@ def configured(stack):
     stack.enter_context(patch.object(path_type, "__fspath__", physical))
     stack.enter_context(patch.object(path_type, "__str__", display))
     home = Path("profile")
-    home.mkdir()
+    home.mkdir(mode=0o700)  # As the program makes it, whatever the umask of the machine is.
     ctx = ProfileContext("sample", home, "fixture")
     from dot_bridge.exec_recorder import default_exec_log_dir
 
