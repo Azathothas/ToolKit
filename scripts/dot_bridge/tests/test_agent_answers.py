@@ -315,6 +315,7 @@ def test_a_wrong_folder_for_files_stops_no_server(tmp_path):
 def test_a_server_tells_its_port_as_json(tmp_path, more):
     """With --port 0 a program had to read a sentence on stderr, and the two servers had different ones."""
     import signal
+    import threading
     import urllib.request
 
     (tmp_path / "token").write_text("made-up-for-this-test")
@@ -325,6 +326,8 @@ def test_a_server_tells_its_port_as_json(tmp_path, more):
     server = subprocess.Popen(
         [sys.executable, "-m", "dot_bridge", *words], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env
     )
+    limit = threading.Timer(90, server.kill)  # A server without the line would leave this waiting for ever.
+    limit.start()
     try:
         said = json.loads(server.stdout.readline())
         assert said["status"] == "listening" and said["url"].endswith(f":{said['port']}") and said["port"] > 0
@@ -334,6 +337,7 @@ def test_a_server_tells_its_port_as_json(tmp_path, more):
         with urllib.request.urlopen(ask, timeout=20) as answer:
             assert answer.status == 200
     finally:
+        limit.cancel()
         server.terminate() if os.name == "nt" else server.send_signal(signal.SIGINT)
         try:
             server.wait(30)
