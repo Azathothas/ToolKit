@@ -5,7 +5,7 @@ from . import compute_lifecycle as life
 from .asb import AsbClient
 from .auth import AuthManager
 from .backend import DotsBackendClient
-from .compute_draft import other_build, service_time
+from .compute_draft import grant_ended, other_build, service_time
 from .compute_session import alias_of
 from .env_access import Environments
 
@@ -36,7 +36,10 @@ def extend_kept(context, args):
             for handle, row in rows.items():
                 member = row.get("compute") or {}
                 try:
-                    active = (life.promised(row) or 0) > now if member.get("keep") else False
+                    keep = member.get("keep")
+                    # A machine that was replaced has no promise any more, and the user is told.
+                    gone = keep and not keep.get("off") and life.another_machine(member)
+                    active = (life.promised(row) or 0) > now if keep else False
                 except (TypeError, ValueError, AttributeError):
                     results.append(
                         dict(
@@ -51,10 +54,13 @@ def extend_kept(context, args):
                     row.get("state") == "running"
                     and member.get("class") == "dot_draft"
                     and not other_build(row)
-                    and active
+                    and (active or gone)
                 ):
                     name = alias_of(member) or handle
-                    if (
+                    if gone:
+                        why = "the machine was replaced, so nothing can renew it."
+                        results.append(skipped(profile, name, handle, why))
+                    elif (
                         local._stop_request(handle).exists()
                         or row.get("release_pending")
                         or member.get("replacement_old")
@@ -80,6 +86,11 @@ def extend_kept(context, args):
             ):
                 batch, _ = life.for_each(Environments(home, backend, asb), list(names), extend)
             for handle, result in zip(names, batch["machines"], strict=True):
+                # A grant that is over and an answer that will not change: nothing is left to save.
+                if result["exit_code"] and grant_ended(rows[handle]) and result.get("error_class") != "transient":
+                    why = f"it has expired ({result.get('reason')})."
+                    results.append(skipped(profile, names[handle], handle, why))
+                    continue
                 results.append({**result, "handle": handle, "name": f"{profile}/{names[handle]}"})
         except Exception as exc:
             failure = life._refused({}, exc)
