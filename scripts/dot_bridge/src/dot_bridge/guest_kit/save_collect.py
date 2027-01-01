@@ -799,7 +799,7 @@ class Collection:
         self.withheld += withheld
         self.includes.update(dict.fromkeys(includes, repo))
         if includes and data is None:
-            self.includes.update(dict.fromkeys(nested_includes(self.git, repo, source), repo))
+            self.includes.update(dict.fromkeys(nested_includes(self.git, source), repo))
         if notes and self.scan["credentials"]:
             self.extra(repo, name + "-comments", b"\n".join(notes) + b"\n")  # git config --list leaves them out.
         else:

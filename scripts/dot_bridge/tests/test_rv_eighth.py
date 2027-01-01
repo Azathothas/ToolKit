@@ -275,3 +275,18 @@ def test_included_settings_in_a_retained_dependency_worktree(machine, end, tmp_p
     ended, saved, rows = end()
     assert ended and repos(saved)
     assert b"Local preference" in everything(restored(machine, tmp_path))
+
+
+def test_an_old_repository_with_a_cycle_still_saves_unrelated_work(machine):
+    from test_compute_save import begin_lease
+
+    installed = Path(machine.places[2]) / "installed"
+    installed.parent.mkdir()
+    repository(installed)
+    (installed / ".git/more").write_text("[include]\n path = config\n")
+    git(installed, "config", "include.path", "more")
+    begin_lease(machine)
+    (machine.work / "notes").write_text("only copy")
+    code, report = machine.save()
+    assert code == 0, report
+    assert "workspace/notes" in files(json.loads((machine.dest / "manifest.json").read_bytes()))

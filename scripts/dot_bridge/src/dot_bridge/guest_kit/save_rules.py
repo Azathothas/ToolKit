@@ -315,26 +315,30 @@ def screen_settings(source, entries, contents, credentials, safe):
     return others, notes, withheld, includes
 
 
-def nested_includes(git, repo, source):
-    """Git resolves includes relative to the file which named them, even outside the survey roots."""
-    rows = git(
-        repo,
-        "config",
-        "--file",
-        str(source),
-        "--includes",
-        "--show-origin",
-        "--type=path",
-        "-z",
-        "--get-regexp",
-        r"^(include|includeif\..+)\.path$",
-        optional=True,
-    )
-    parts = iter(rows.rstrip(b"\0").split(b"\0"))
-    for origin, setting in zip(parts, parts):
-        if origin.startswith(b"file:"):
-            parent = Path(os.fsdecode(origin[5:])).parent
-            yield (parent / os.fsdecode(setting.partition(b"\n")[2])).resolve()
+def nested_includes(git, source):
+    """Follow each file once. A broken repository must not supply configuration to the parser."""
+    pending, seen = [source], set()
+    while pending:
+        path = pending.pop()
+        if (identity := (path.parent.resolve(), path.resolve())) in seen or not path.is_file():
+            continue
+        seen.add(identity)
+        rows = git(
+            "/",
+            "config",
+            "--no-includes",
+            "--file",
+            str(path),
+            "--type=path",
+            "-z",
+            "--get-regexp",
+            r"^(include|includeif\..+)\.path$",
+            optional=True,
+        )
+        for row in filter(None, rows.split(b"\0")):
+            target = path.parent / os.fsdecode(row.partition(b"\n")[2])
+            yield target.resolve()
+            pending.append(target)
 
 
 def omitted_includes(scan, git):
@@ -360,7 +364,7 @@ def omitted_includes(scan, git):
             if source.is_file():
                 with source.open("rb") as stream:
                     if any(line.lstrip().lower().startswith(b"[include") for line in stream):
-                        yield from ((target, repo) for target in nested_includes(git, repo, source))
+                        yield from ((target, repo) for target in nested_includes(git, source))
 
 
 def read_included_settings(path, limit):
