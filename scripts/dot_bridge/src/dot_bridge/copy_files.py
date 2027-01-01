@@ -637,7 +637,7 @@ def staging_name(name):
 
 
 @contextlib.contextmanager
-def stage_at(parent, name, on_publish=None, notice=None, metadata=None):
+def stage_at(parent, name, on_publish=None, notice=None, metadata=None, *, link_changes=None):
     original = parent.existing(name)
     if original and not (stat.S_ISREG(original.st_mode) or stat.S_ISLNK(original.st_mode)):
         raise OSError("Expected a regular file at the destination")
@@ -680,7 +680,17 @@ def stage_at(parent, name, on_publish=None, notice=None, metadata=None):
                 raise OSError("Staged file changed during copy")
             if os.name == "nt":
                 copy_windows.check_path(file.fileno(), folder.path / "data")
+            old_fd = None
+            if link_changes is not None and current and current.st_nlink > 1:
+                with contextlib.suppress(OSError):
+                    old_fd = parent.open(name, getattr(os, "O_PATH", os.O_RDONLY))
+                    cleanup.callback(os.close, old_fd)
             os.replace(folder.at("data"), parent.at(name), src_dir_fd=folder.dir_fd, dst_dir_fd=parent.dir_fd)
+            if old_fd is not None:
+                after = os.fstat(old_fd)
+                # Replacing a sibling name changes ctime on the original inode.
+                if stamp(after)[:-1] == stamp(current)[:-1] and after.st_nlink == current.st_nlink - 1:
+                    link_changes[stamp(current), current.st_nlink] = (stamp(after), after.st_nlink)
             if os.name == "nt":
                 copy_windows.check_path(file.fileno(), parent.path / name)
             if on_publish is not None:
@@ -1231,6 +1241,9 @@ def receive_at(
             publish(index, os.fstat(fd))
             return True
 
+    link_changes = {}
+    link_lock = threading.Lock()
+
     class SmallFiles:
         """Up to 512 files in one request and one answer."""
 
@@ -1302,11 +1315,17 @@ def receive_at(
                 if failed.is_set():
                     return
                 size = rows[index][1]
-                with gate:
+                shared = os.name != "nt" and before and before.st_nlink > 1
+                with link_lock if shared else gate:
                     current = parent.existing(leaf)
                     distinct(current)
                     if (current and stamp(current)) != (before and stamp(before)):
-                        raise OSError("Destination changed during copy")
+                        expected = start = (stamp(before), before.st_nlink) if shared else None
+                        while expected in link_changes:
+                            expected = link_changes[expected]
+                        if current is None or expected != (stamp(current), current.st_nlink):
+                            raise OSError("Destination changed during copy")
+                        link_changes[start] = expected
                     reused = None
                     if (
                         current
@@ -1329,7 +1348,12 @@ def receive_at(
                         publish(index, reused)
                     elif current is not None or not publish_new(parent, leaf, index, content):
                         with stage_at(
-                            parent, leaf, lambda info: publish(index, info), notice, metadata.get(str(index))
+                            parent,
+                            leaf,
+                            lambda info: publish(index, info),
+                            notice,
+                            metadata.get(str(index)),
+                            link_changes=link_changes if shared else None,
                         ) as file:
                             file.truncate(0)
                             size_file(file, index)

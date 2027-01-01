@@ -430,3 +430,42 @@ def test_external_hardlink_requires_staging_room_before_mkdir(tmp_path, monkeypa
     assert error.value.errno == errno.ENOSPC
     assert not (dst / "sub").exists()
     assert outside.samefile(dst / "item")
+
+
+
+
+@pytest.mark.parametrize("size", [files.SMALL_FILE, 2 * files.PIECE])
+def test_sparse_tree_replaces_matching_dense_file(tmp_path, size):
+    src, dst = tmp_path / "source", tmp_path / "target"
+    src.mkdir()
+    dst.mkdir()
+    source, target = src / "item", dst / "item"
+    with source.open("wb") as stream:
+        if os.name == "nt" and not files.copy_windows.set_sparse(stream.fileno()):
+            pytest.skip("No sparse file support")
+        stream.seek(size - 1)
+        stream.write(b"x")
+    target.write_bytes(source.read_bytes())
+    if os.name != "nt" and not (source.stat().st_blocks * 512 < size <= target.stat().st_blocks * 512):
+        pytest.skip("Fixture needs distinguishable sparse and dense allocations")
+    assert transfer(src, dst)["sent"] == 0
+    if os.name == "nt":
+        assert target.stat().st_file_attributes & stat.FILE_ATTRIBUTE_SPARSE_FILE
+    else:
+        assert target.stat().st_blocks * 512 < size
+    assert target.read_bytes() == source.read_bytes()
+
+
+def test_small_batch_can_split_existing_link_group(tmp_path):
+    src, dst = tmp_path / "source", tmp_path / "target"
+    src.mkdir()
+    dst.mkdir()
+    original = dst / "a"
+    original.write_bytes(b"before")
+    for name in ("a", "b", "c"):
+        (src / name).write_bytes(name.encode())
+        if name != "a":
+            os.link(original, dst / name)
+    transfer(src, dst)
+    for name in ("a", "b", "c"):
+        assert (dst / name).read_bytes() == name.encode()
