@@ -65,10 +65,9 @@ def tunnel(path, mode):
     return owner.connection("a")
 
 
-def test_hundred_failed_connections(tmp_path, monkeypatch):
-    monkeypatch.setattr(supervisor, "CONNECT_S", 3)
-    monkeypatch.setattr(supervisor, "BEAT_S", 0.1)
-    monkeypatch.setattr(supervisor, "ssh_argv", None)
+def hundred_failed_connections(folder):
+    """In a process of its own: threads that other tests left in theirs come, go and change the count."""
+    supervisor.CONNECT_S, supervisor.BEAT_S = 3, 0.1
     exchange = supervisor.Supervisor.exchange
 
     async def after_start(owner, name, row, port, child):
@@ -76,13 +75,13 @@ def test_hundred_failed_connections(tmp_path, monkeypatch):
         assert await child.stdout.readline() == b"ready" + os.linesep.encode()
         return await exchange(owner, name, row, port, child)
 
-    monkeypatch.setattr(supervisor.Supervisor, "exchange", after_start)
+    supervisor.Supervisor.exchange = after_start
     me = psutil.Process()
     count = me.num_handles if os.name == "nt" else me.num_fds
 
     async def run():
         for i in range(101):
-            path = tmp_path / str(i)
+            path = folder / str(i)
             result = await tunnel(path, "ready-exit")
             gone(path)
             assert result == (None, "ssh exit 255")
@@ -91,9 +90,14 @@ def test_hundred_failed_connections(tmp_path, monkeypatch):
                 gc.collect()
                 before = count()
         gc.collect()
-        assert count() <= before
+        assert count() <= before, (count(), before)
 
     asyncio.run(run())
+
+
+def test_hundred_failed_connections(tmp_path):
+    done = subprocess.run([sys.executable, __file__, "hundred", str(tmp_path)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="A group proxy starts a separate process group on Linux.")
@@ -152,7 +156,10 @@ def test_supervisor_killed(tmp_path, reap_orphans):
 
 
 if __name__ == "__main__":
-    asyncio.run(tunnel(Path(sys.argv[1]), "hold"))
+    if sys.argv[1] == "hundred":
+        hundred_failed_connections(Path(sys.argv[2]))
+    else:
+        asyncio.run(tunnel(Path(sys.argv[1]), "hold"))
 
 
 def require_keeper():
