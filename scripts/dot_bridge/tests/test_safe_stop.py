@@ -296,7 +296,7 @@ def test_a_guest_is_searched_inside(box, monkeypatch):
     direct = Mock(return_value=box.reply)
     monkeypatch.setattr(compute_guest, "direct", direct)
     assert guard(box.m, "dev")[1] == 1
-    assert direct.call_args.args[2][3] == LOOK and not box.asked
+    assert direct.call_args.args[2][3] == "guest=True\n" + LOOK and not box.asked
 
 
 def test_an_agent_reads_the_list_and_can_confirm(box):
