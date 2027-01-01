@@ -317,14 +317,11 @@ class EnvService:
             req["cwd"] = cwd
         if output_bytes_cap:
             req["output_bytes_cap"] = int(output_bytes_cap)
-        res = self._unary(
-            RPC_METHODS["EXECUTE_COMMAND"],
-            req,
-            timeout=staging_step(
-                "directory creation" if argv[:1] == ["mkdir"] else "archive verification",
-                rpc_timeout if rpc_timeout is not None else timeout_ms / 1000.0 + 30.0,
-            ),
-        )
+        budget = rpc_timeout if rpc_timeout is not None else timeout_ms / 1000.0 + 30.0
+        if argv[:1] == ["mkdir"]:
+            budget = staging_step("directory creation", budget)
+        # The archive caller starts verification before unpacking. A retry probe is still part of its write.
+        res = self._unary(RPC_METHODS["EXECUTE_COMMAND"], req, timeout=budget)
         code = _field(res, "exit_code")
         stdout, stderr = _field(res, "stdout"), _field(res, "stderr")
         if code is None and stdout is None and stderr is None:

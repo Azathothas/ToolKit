@@ -623,3 +623,26 @@ def test_input_recovery_preserves_intervening_edit(monkeypatch):
     assert writes == [path]
     assert client.files["env"][path] == b"editor save"
     assert client.files["env"]["/workspace/" + READY_MARKER].startswith(b"FAILED")
+
+
+def test_missing_archive_then_size_refusal_keeps_per_file_fallback(monkeypatch):
+    from dot_bridge import upload_slots
+    from dot_bridge.errors import AsbRpcError
+
+    monkeypatch.setattr(upload_slots, "PAUSES", (0,))
+    rpc = EnvAsb()
+    rpc.max_write = 400
+    unary = rpc.unary
+    interrupted = False
+
+    def send(method, request, **kw):
+        nonlocal interrupted
+        if method.endswith("/WriteFile") and not interrupted:
+            interrupted = True
+            raise AsbRpcError("lost connection", rpc_code="UNAVAILABLE")
+        return unary(method, request, **kw)
+
+    rpc.unary = send
+    files = [InputFile(str(i), bytes([i]) * 200) for i in range(3)]
+    assert stage(rpc, files)["input_route"] == "per_file_fallback"
+    assert all(rpc.files["env"]["/workspace/" + f.path] == f.data for f in files)
