@@ -283,6 +283,62 @@ def test_the_claude_cli_may_change_settings_of_its_own(tmp_path, monkeypatch, be
         assert doc["mcpServers"] == other["mcpServers"] and b'\n\t"mine": 1.0' in path.read_bytes()
 
 
+CLIENT_WRITES = {
+    # What a later version of the client may write for itself.
+    "a setting": (True, lambda doc, ours: doc.update(nextVersionSetting={"a": [1]})),
+    "a server of its own": (True, lambda doc, ours: doc["mcpServers"].update(builtin={"type": "sdk"})),
+    "another server in a new form": (True, lambda doc, ours: doc["mcpServers"]["other"].update(type="stdio")),
+    "a project": (True, lambda doc, ours: doc.update(projects={"/work": {"mcpServers": {}, "allowedTools": []}})),
+    "a note in our entry": (True, lambda doc, ours: ours.update(addedAt=5, enabled=True, env={})),
+    # What is wrong with our entry, or was lost.
+    "another program": (False, lambda doc, ours: ours.update(command="other")),
+    "another argument": (False, lambda doc, ours: ours["args"].append("--more")),
+    "no arguments": (False, lambda doc, ours: ours.pop("args")),
+    "an environment": (False, lambda doc, ours: ours.update(env={"A": "b"})),
+    "an address": (False, lambda doc, ours: ours.update(url="http://localhost")),
+    "turned off in the entry": (False, lambda doc, ours: ours.update(disabled=True)),
+    "not enabled": (False, lambda doc, ours: ours.update(enabled=False)),
+    "turned off in a project": (
+        False,
+        lambda doc, ours: doc.update(projects={"/work": {"disabledMcpServers": ["dot_bridge"]}}),
+    ),
+    "our entry is gone": (False, lambda doc, ours: doc["mcpServers"].pop("dot_bridge")),
+    "another server is gone": (False, lambda doc, ours: doc["mcpServers"].pop("other")),
+}
+
+
+@pytest.mark.parametrize("case", CLIENT_WRITES)
+def test_only_our_entry_is_compared_after_the_client_wrote(tmp_path, monkeypatch, case):
+    accepted, write = CLIENT_WRITES[case]
+    path = tmp_path / ".claude.json"
+    path.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}}}))
+    executable = tmp_path / "claude.exe"
+    executable.write_bytes(pe_header())
+    executable.chmod(0o755)
+    monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: str(executable))
+
+    def fake_claude(command, **kwargs):
+        if command[1:] != ["--version"]:
+            doc = json.loads(path.read_text())
+            ours = doc["mcpServers"]["dot_bridge"] = json.loads(command[-1])
+            write(doc, ours)
+            path.write_text(json.dumps(doc))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("dot_bridge.hosts.subprocess.run", fake_claude)
+    if not accepted:
+        with pytest.raises(ValidationError, match="verification failed"):
+            install_claude(_ctx(tmp_path), "claude-code", tmp_path, "user", "workers", False, False)
+        return
+    install_claude(_ctx(tmp_path), "claude-code", tmp_path, "user", "workers", False, False)
+    doc = json.loads(path.read_bytes())
+    ours = doc["mcpServers"]["dot_bridge"]
+    assert ours["args"][-3:] == ["mcp", "--tool-set", "workers"] and "other" in doc["mcpServers"]
+    again = json.loads(path.read_bytes())
+    write(again, again["mcpServers"]["dot_bridge"])
+    assert again == doc  # The writing of the client is still there.
+
+
 def test_install_mcp_cli_takes_the_chat_folder_by_its_canonical_name(tmp_path, capsys, no_claude_cli):
     write_auth_json(tmp_path)
     base = ["--codex-home", str(tmp_path), "install-mcp", "--target", "claude-desktop", "--dry-run", "--json"]
