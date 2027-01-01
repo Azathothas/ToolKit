@@ -3429,6 +3429,9 @@ command running there. The first line says which way the copy takes, and the las
 | `rendezvous` | The rendezvous Worker. It is the next way if the relay does not start. | The configured operator store on the PC |
 | `pc` | Through this PC, with at most two streams. It is slow and never chosen by itself. | SSH forwarding on both machines |
 
+With `--via rendezvous`, the receiver asks for several batches at once. As it verifies each batch it requests
+another, keeping the sender within the relay's buffer limits.
+
 For the relay, the source machine makes the pairs.
 A new pair can use both the relay and a public DERP server.
 The transfer can continue over either one if the other goes away.
@@ -3514,6 +3517,12 @@ portal explicitly.
 
 The first bulk connection uses the admitted lease's remaining lifetime to mint a Worker lease. The operator's DPAPI
 store is under %USERPROFILE%/.dbr-rendezvous/state. RDV_STATE_DIR overrides it.
+For SSH and copy, the PC tries once more after HTTP 503, a connection break or a timeout while creating the lease.
+The first attempt has up to five seconds and the second one up to 30, within the remaining setup time.
+If no answer came, the Worker may have made a lease that nobody can use. The PC notes each request before it is sent,
+and the operator's `revoke-all` names the ones without an answer and when they end at the latest.
+If the PC loses its connection while waiting for a partner, it redials the same lease within the original wait.
+On a direct connection it tries another address when DNS offers one.
 
 RDV_WORKER=v0100 selects protocol 2 and the frozen Worker. The default build supports RDV_COALESCE=0 and
 RDV_PROXY_DETACH=0 on the PC, -linger-park and -no-ready-cap on the guest, and READY_MS=0 on the Worker. A Worker

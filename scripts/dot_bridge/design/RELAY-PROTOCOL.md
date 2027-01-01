@@ -274,6 +274,12 @@ See `Worker:94`, `Worker:730`, `Worker:757`, `Worker:884`, `Worker:1616` and `re
 | `2` | Each v2 leg gets `credit:+4194304` before its own `go` or `paired` under default settings. | Spend credit per byte. Additional `credit:+N` grants are incremental. Finish data, then accept `eof` and close or half-close the target. Version 1 and 2 legs can pair together. `Worker:810`, `Worker:842`, `Worker:970`, `rendezvous/rdvlib.py:330`, `cloud_worker/relay/ws_dial.go:719` |
 | `3` | Each leg gets `sid:<48 hex>`, `win:<bytes>`, `park:<ms>`, then `go` or `paired`. A ready-capable container can also receive `pg:<8 hex>` immediately before `go`. | Pair only with v3. Use end-to-end acknowledgements and the resume exchange below. `Worker:683`, `Worker:1192`, `Worker:1238` |
 
+For rendezvous copy, the receiver initially requests four batches of up to five 1 MiB pieces on a single
+stream. Each further request acknowledges completion of an earlier batch. This keeps up to 20 MiB of file
+data in flight while leaving room for headers, digests and TLS records. With 2 to 16 streams each requests
+two batches of up to `floor(22 / streams)` pieces, at most 44 MiB in aggregate. See `copy_peer.py:132` and
+`copy_files.py:1626`.
+
 V1/v2 default limits are 24 MiB queued per leg and 48 MiB overall. The aggregate guard also requires over 4 MiB toward the affected peer.
 Exceeding either guard closes the pair with 1013. V2 sends `eof` after queued data. The fallback close allows three seconds after draining, or 60 seconds overall.
 See `Worker:113`, `Worker:930` and `Worker:970`.
@@ -344,6 +350,7 @@ See `rendezvous/rdvlib.py:466`, `rendezvous/rdvlib.py:561`, `rendezvous/rdvlib.p
 | Result | Meaning and next action |
 | --- | --- |
 | Fresh upgrade 412 | PC requested an incompatible class. This response requires an idle leg of the other class and no container of the requested class. Select compatible endpoints. `Worker:692`, `Worker:719` |
+| Lost waiting PC | Abort before redialing the same lease. Both protocols share the original pairing deadline across jitter, address selection and replacement upgrades. Direct retries prefer another DNS address while retaining the original TLS name. |
 | Fresh 5xx | The PC makes at most four fresh dials with 0.5, 1 and 1.5 s delays. Fresh 403, 404, 412 and 429 end that try. `rendezvous/rdvlib.py:894` |
 | Resume 400, 403, 404 | Invalid offset, failed authorization, or unknown/ended/superseded session. Stop resuming. An authentic SID can reconstruct a park after a Worker reset. `Worker:347`, `Worker:1474`, `rendezvous/rdvlib.py:1332` |
 | Resume 409 | Role is still attached and healthy. Retry with delays of 0.25, 0.5, 1, 2, then 4 s through the park deadline plus five seconds. `Worker:134`, `Worker:1505`, `rendezvous/rdvlib.py:474`, `rendezvous/rdvlib.py:1354` |

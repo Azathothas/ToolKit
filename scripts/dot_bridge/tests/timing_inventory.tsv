@@ -273,6 +273,8 @@ test_compute_copy.py	1341	test_tree_receipt_reports_unreadable_destination_subtr
 test_compute_copy.py	1482	test_copy_accounts_for_relative_links_written_with_forward_slashes	dict(seconds)	1.0
 test_compute_copy.py	1523	test_copy_reports_excluded_machine_entries	dict(seconds)	1.0
 test_compute_copy.py	1687	test_receiver_link_privilege_preserves_files_and_reports_omissions	dict(seconds)	1.0
+test_compute_copy.py	2200	test_stand_in_releases_pair_on_queue_overflow.check	asyncio.wait_for(timeout)	1.0
+test_compute_copy.py	2200	test_stand_in_releases_pair_on_queue_overflow.check	copy_relay.forward(delay)	0.0
 test_compute_dial.py	73	dialed	session.time.sleep	0.0
 test_compute_dial.py	448	test_first_blocked_handshake_reports_progress_before_any_retry.open_socket	noticed.wait	1.0
 test_compute_dial.py	453	test_first_blocked_handshake_reports_progress_before_any_retry	SETUP_NOTICE_SECONDS	0.02
@@ -468,6 +470,11 @@ test_compute_rendezvous.py	473	test_response_watchdog_interrupts_stalled_reader.
 test_compute_rendezvous.py	480	test_response_watchdog_interrupts_stalled_reader	handler.timer.join	2.0
 test_compute_rendezvous.py	527	test_connect_negotiation_reserves_time_for_portal.SlowHeaders.readline	stopped.wait	2.0
 test_compute_rendezvous.py	544	test_connect_negotiation_reserves_time_for_portal	time.monotonic() + offset	0.25
+test_compute_rendezvous.py	847	test_mint_can_expire_while_system_resolver_is_blocked.resolve	release.wait	2.0
+test_compute_rendezvous.py	855	test_mint_can_expire_while_system_resolver_is_blocked	MINT_TIMEOUTS	0.2
+test_compute_rendezvous.py	855	test_mint_can_expire_while_system_resolver_is_blocked	MINT_TIMEOUTS	0.2
+test_compute_rendezvous.py	863	test_mint_can_expire_while_system_resolver_is_blocked	finished.wait	2.0
+test_compute_rendezvous.py	880	test_rendezvous_connect_tries_the_next_resolved_address	time.monotonic() + offset	2.0
 test_compute_routes.py	411	synced_clock	time.time() + offset	0.05
 test_compute_routes.py	411	synced_clock	time.time() + offset	0.1
 test_compute_routes.py	1095	test_stock_proof_runs_outside_the_handle_lock.live	operation(wait)	0.0

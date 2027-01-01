@@ -164,6 +164,17 @@ def revoke_all() -> None:
         tmp = R.LEDGER.with_suffix(".tmp")
         tmp.write_text("".join(x + "\n" for x in keep), encoding="utf-8")
         tmp.replace(R.LEDGER)
+    for row in R.unanswered(R.target()):
+        ends = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(row["until"]))
+        print(
+            json.dumps(
+                {
+                    "unanswered_mint": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(row["asked"])),
+                    "ends_by": ends,
+                    "detail": "If the Worker made this lease, nobody has its tokens and it cannot be revoked by name.",
+                }
+            )
+        )
     print(json.dumps({"checked": len(seen), "gone": len(gone), "pruned_rows_of": R.target()}))
 
 

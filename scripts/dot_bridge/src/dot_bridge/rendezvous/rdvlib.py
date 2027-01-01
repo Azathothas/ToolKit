@@ -22,6 +22,7 @@ import json
 import os
 import random
 import re
+import secrets
 import socket
 import threading
 import time
@@ -135,6 +136,35 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_lookups = {}
+_lookup_lock = threading.Lock()
+
+
+def _resolve_before(address, deadline):
+    """Concurrent attempts share an outstanding system lookup, even if its first caller timed out."""
+    from concurrent.futures import Future
+
+    def lookup(result):
+        try:
+            result.set_result(socket.getaddrinfo(*address, type=socket.SOCK_STREAM))
+        except BaseException as exc:
+            result.set_exception(exc)
+        finally:
+            with _lookup_lock:
+                del _lookups[address]
+
+    with _lookup_lock:
+        result = _lookups.get(address)
+        if result is None:
+            result = Future()
+            threading.Thread(target=lookup, args=(result,), daemon=True).start()
+            _lookups[address] = result
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except TimeoutError as exc:
+        raise TimeoutError("Rendezvous address lookup timed out. Check DNS and retry.") from exc
+
+
 class _DeadlineHTTPS(urllib.request.HTTPSHandler):
     """Interrupt response headers and body together, even when bytes keep arriving."""
 
@@ -147,6 +177,38 @@ class _DeadlineHTTPS(urllib.request.HTTPSHandler):
         handler = self
 
         class Connection(http.client.HTTPSConnection):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._create_connection = self.open_socket
+
+            def open_socket(self, address, timeout, source_address):
+                deadline = min(handler.deadline, time.monotonic() + timeout)
+
+                def remaining():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError("Rendezvous preparation deadline expired.")
+                    return left
+
+                last = OSError("No TCP address for rendezvous connection.")
+                for family, kind, proto, _, destination in _resolve_before(address, deadline):
+                    left = remaining()
+                    try:
+                        sock = socket.socket(family, kind, proto)
+                        try:
+                            sock.settimeout(left)
+                            if source_address:
+                                sock.bind(source_address)
+                            sock.connect(destination)
+                            sock.settimeout(remaining())
+                            return sock
+                        except BaseException:
+                            sock.close()
+                            raise
+                    except OSError as exc:
+                        last = exc
+                raise last
+
             def arm_watchdog(self):
                 sock = self.sock
 
@@ -281,11 +343,66 @@ class MintReplyError(RuntimeError):
         self.status_code = status
 
 
-def mint(*, origin=None, **params) -> dict:
+# A mint that stalls is asked for again after the first time. The second one has the 30 s that a mint always had, so a
+# slow line that got its answer before still gets it.
+MINT_TIMEOUTS = 5.0, 30.0
+
+
+def asked(ttl_s):
+    """Write down that a mint is on its way. Returns what takes the note away once its answer is known.
+
+    The Worker names a lease itself and has no list of them. So a lease whose answer was lost has no name here, and the
+    note is all that anybody can know. Nobody has its tokens either, and it ends by itself at `until`."""
+    now, folder = time.time(), STATE / "asked"
+    path = folder / (secrets.token_hex(8) + ".json")
+    row = {"asked": int(now), "until": int(now + (ttl_s or 43200)), "worker": target()}
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_text(json.dumps(row), encoding="utf-8")
+    except OSError:
+        pass  # The ledger below says it if this folder cannot be written.
+    return lambda: path.unlink(missing_ok=True)
+
+
+def unanswered(worker=None):
+    """The mints without an answer that can still be alive. Older notes go."""
+    rows, folder = [], STATE / "asked"
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+            if row["until"] <= time.time():
+                path.unlink(missing_ok=True)
+            elif worker is None or row["worker"] == worker:
+                rows.append(row)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return rows
+
+
+def mint(*, origin=None, refresh_ttl=None, **params) -> dict:
     """Mint a lease. The returned dict holds both tokens: keep it in memory, never print it."""
     body = {k: v for k, v in params.items() if v is not None}
     t = time.monotonic()
-    code, out = _req("POST", "/v1/lease", body, admin=True, origin=origin)
+    from dot_bridge.upstream import request_deadline
+
+    # Bound the whole response, including a stalled body. Never repeat a
+    # successful POST because of a local journal or receipt error.
+    for attempt, seconds in enumerate(MINT_TIMEOUTS):
+        if attempt and refresh_ttl is not None:
+            body = {**body, "ttl_s": refresh_ttl(seconds)}
+        known = asked(body.get("ttl_s"))
+        try:
+            with request_deadline(time.monotonic() + seconds):
+                code, out = _req("POST", "/v1/lease", body, admin=True, origin=origin)
+            if code < 500:
+                known()  # Made, and then the ledger has it, or refused. A 503 can come after the Worker stored it.
+        except (ConnectionError, TimeoutError, urllib.error.URLError) as exc:
+            cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            if attempt or not isinstance(cause, (ConnectionError, TimeoutError)):
+                raise
+            continue
+        if code != 503:
+            break
     if code != 200 or not isinstance(out, dict):
         raise MintReplyError(code, out)
     out["mint_seconds"] = round(time.monotonic() - t, 3)
@@ -390,6 +507,70 @@ def authenticated_connect(url, **options):
     return RoleConnection(url, **options)
 
 
+async def _edge(url, previous, proxy=True):
+    """On a direct redial change only the TCP destination. Keep TLS and Host bound to the URL."""
+    import asyncio
+    from websockets.asyncio.client import get_proxy
+    from websockets.uri import parse_uri
+
+    if not previous:
+        return {}
+    endpoint = parse_uri(url)
+    if proxy is True:
+        proxy = get_proxy(endpoint)
+    if proxy:
+        return {}
+    addresses = await asyncio.get_running_loop().getaddrinfo(endpoint.host, endpoint.port, type=socket.SOCK_STREAM)
+    for *_, address in addresses:
+        if address[0] != previous[0]:
+            return {"host": address[0], "proxy": None}
+    return {}
+
+
+async def _pair(dial, handshake, wait_paired):
+    """Only the first upgrade is outside the pairing budget. Discard partial handshakes."""
+    import asyncio
+    import ssl
+    from websockets.exceptions import InvalidMessage
+
+    start = time.monotonic()
+    attempt = 0
+    async with asyncio.timeout(None) as budget:
+        while True:
+            try:
+                conn = await dial(None)
+            except Refused as exc:
+                if exc.status < 500 or attempt >= 3:
+                    raise
+                await asyncio.sleep(0.5 * (attempt + 1))
+                attempt += 1
+                continue
+            except InvalidMessage as exc:
+                if budget.when() is None or not isinstance(exc.__cause__, EOFError):
+                    raise
+            except OSError as exc:
+                if budget.when() is None or isinstance(exc, ssl.SSLError):
+                    raise
+            else:
+                opened = time.monotonic() - start
+                if budget.when() is None:
+                    budget.reschedule(asyncio.get_running_loop().time() + wait_paired)
+                try:
+                    await handshake(conn)
+                    return conn, opened
+                except BaseException as exc:
+                    conn.abort()
+                    if not (
+                        isinstance(exc, Closed)
+                        and exc.code in (1006, 1011, 1012, 1013)
+                        or isinstance(exc, ConnectionError)
+                    ):
+                        raise
+            delay = BACKOFF[min(attempt, len(BACKOFF) - 1)]
+            await asyncio.sleep(random.uniform(delay / 2, delay))
+            attempt += 1
+
+
 async def open_leg(url: str, token: str, *, wait_paired: float = 35.0, write_limit: int = 4 << 20):
     """Open one secure WebSocket PC leg and wait for the relay's "paired" frame.
 
@@ -397,17 +578,19 @@ async def open_leg(url: str, token: str, *, wait_paired: float = 35.0, write_lim
     control channel: callers feed "credit:+N" to dbr_credit.add(), stop on "eof", ignore the rest, send only
     after dbr_credit.take(len(frame)), and run heartbeat() beside the leg.
     """
-    import asyncio
+    from websockets.exceptions import InvalidMessage, InvalidStatus
 
     t0 = time.monotonic()
-    urls = [url]  # wss only: a ws:// fallback would send the token in clear
-    last = None
-    # Bisect toggle (2026-12-18): RDV_PROTO=1 omits X-DBR-Proto, so the relay sends this leg no credits and no eof.
+    previous = None
+    opened = False
     hdrs = {"X-DBR-Token": token} if os.environ.get("RDV_PROTO") == "1" else {"X-DBR-Token": token, "X-DBR-Proto": "2"}
-    for u in urls:
+
+    async def dial(resume):
+        nonlocal previous, opened
+        edge, previous = previous, None
         try:
             ws = await authenticated_connect(
-                u,
+                url,
                 additional_headers=hdrs,
                 compression=None,
                 max_size=None,
@@ -416,24 +599,30 @@ async def open_leg(url: str, token: str, *, wait_paired: float = 35.0, write_lim
                 write_limit=write_limit,
                 open_timeout=30,
                 user_agent_header="dbr-rendezvous-client/0.1",
+                **await _edge(url, edge),
             )
-            break
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-    else:
-        raise RuntimeError(f"leg open failed: {type(last).__name__}: {redact(str(last))[:160]}")
-    t_open = time.monotonic() - t0
-    deadline = time.monotonic() + wait_paired
-    ws.dbr_credit = Credit()  # the relay sends the first window just before "paired"
-    while True:
-        m = await asyncio.wait_for(ws.recv(), max(0.1, deadline - time.monotonic()))
-        if isinstance(m, str) and ws.dbr_credit.add(m):
-            continue
-        if m == "paired":
-            break
-        if isinstance(m, bytes):
-            raise RuntimeError("binary frame before pairing")
-    return ws, {"open_s": round(t_open, 3), "paired_s": round(time.monotonic() - t0, 3), "scheme": u.split(":", 1)[0]}
+        except Exception as exc:
+            if opened and isinstance(exc, InvalidStatus) and exc.response.status_code >= 500:
+                raise Refused(exc.response.status_code) from exc
+            if opened and isinstance(exc, (OSError, InvalidMessage)):
+                raise
+            raise RuntimeError(f"leg open failed: {type(exc).__name__}: {redact(str(exc))[:160]}") from exc
+        opened = True
+        previous = ws.remote_address
+        return WsConn(ws)
+
+    async def handshake(conn):
+        conn.ws.dbr_credit = Credit()
+        while True:
+            m = await conn.recv()
+            if isinstance(m, bytes):
+                raise RuntimeError("binary frame before pairing")
+            if m == "paired":
+                return
+            conn.ws.dbr_credit.add(m)
+
+    conn, t_open = await _pair(dial, handshake, wait_paired)
+    return conn.ws, {"open_s": round(t_open, 3), "paired_s": round(time.monotonic() - t0, 3), "scheme": "wss"}
 
 
 async def heartbeat(ws, every: float = 20.0):
@@ -741,8 +930,13 @@ class WsConn:
 def ws_dialer(url: str, token: str, *, write_limit: int = WRITE_LIMIT, proxy=True):
     """Dialer for ResumableLeg: fresh legs, or resume legs with X-DBR-Resume / X-DBR-Rx (headers only)."""
 
+    previous = None
+
     async def dial(resume):
+        nonlocal previous
         from websockets.exceptions import InvalidStatus
+
+        edge, previous = previous if not resume else None, None
 
         hdrs = {"X-DBR-Token": token, "X-DBR-Proto": "3"}
         if resume:
@@ -758,10 +952,11 @@ def ws_dialer(url: str, token: str, *, write_limit: int = WRITE_LIMIT, proxy=Tru
                 write_limit=write_limit,
                 open_timeout=20,
                 user_agent_header="dbr-rendezvous-client/0.3",
-                proxy=proxy,
+                **({"proxy": proxy} | await _edge(url, edge, proxy)),
             )
         except InvalidStatus as e:
             raise Refused(e.response.status_code) from e
+        previous = ws.remote_address
         return WsConn(ws)
 
     return dial
@@ -895,33 +1090,26 @@ class ResumableLeg:
         import asyncio
 
         t0 = time.monotonic()
-        for attempt in range(4):  # a fresh dial retries transient refusals (5xx) briefly; 403/404/412/429 are final
-            try:
-                conn = await self._dial(None)
-                break
-            except Refused as e:
-                if e.status < 500 or attempt == 3:
-                    raise
-                await asyncio.sleep(0.5 * (attempt + 1))
-        t_open = time.monotonic() - t0
-        deadline = time.monotonic() + wait_paired
-        try:
+
+        async def handshake(conn):
+            sid = window = None
+            park = self.park_s
             while True:
-                m = await asyncio.wait_for(conn.recv(), max(0.1, deadline - time.monotonic()))
+                m = await conn.recv()
                 if not isinstance(m, str):
                     await conn.close(1008, "binary before pairing")
                     raise RuntimeError("binary frame before pairing")
                 if m.startswith("sid:"):
-                    self.sid = m[4:]
+                    sid = m[4:]
                 elif m.startswith("win:"):
-                    self.W = int(m[4:])
+                    window = int(m[4:])
                 elif m.startswith("park:"):
-                    self.park_s = int(m[5:]) / 1000
+                    park = int(m[5:]) / 1000
                 elif m in ("paired", "go"):
-                    break
-        except BaseException:
-            conn.abort()  # never leak the socket on a pairing timeout or error
-            raise
+                    self.sid, self.W, self.park_s = sid, window, park
+                    return
+
+        conn, t_open = await _pair(self._dial, handshake, wait_paired)
         if not self.sid or not self.W:
             await conn.close(CODE_ABANDON, "not protocol 3")
             raise RuntimeError("relay did not speak protocol 3 (no sid/win)")

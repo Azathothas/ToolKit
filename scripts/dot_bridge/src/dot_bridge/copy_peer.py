@@ -83,6 +83,14 @@ def certificate():
         return ctx, Path(cert).read_text()
 
 
+def request_window(streams):
+    """(requests under way, pieces of each) for one of these streams: at most 20 MiB for a leg and 44 MiB for all."""
+    if streams == 1:
+        return 4, 5
+    each = 44 // streams
+    return (each, 1) if each % 2 and each < 8 else (2, max(1, each // 2))
+
+
 def relay_channel(stack, cfg, ctx):
     from websockets.exceptions import InvalidStatus
     from websockets.sync.client import ClientConnection, connect
@@ -128,7 +136,11 @@ def relay_channel(stack, cfg, ctx):
                 incoming.write(frame)
 
     run(tls.do_handshake)
-    return Channel(lambda n: run(tls.read, n), lambda b: run(tls.write, b))
+    channel = Channel(lambda n: run(tls.read, n), lambda b: run(tls.write, b))
+    # Each new request after the initial burst acknowledges a completed batch.
+    # Keep TLS and framing inside the Worker's 24 MiB per leg and 48 MiB total.
+    channel.request_window = request_window(cfg["streams"])
+    return channel
 
 
 def sealed(link, ctx):
