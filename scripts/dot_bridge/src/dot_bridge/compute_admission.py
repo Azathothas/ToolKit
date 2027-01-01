@@ -1904,7 +1904,10 @@ def commit_beside_others(manager, worker, before, timer):
         if seen != before["compute"].get("checks_completed_at"):
             wait_for_timer(manager, worker, timer)  # Newer checks need a visit after them, too.
         try:
-            return commit(manager, worker, before)
+            row = commit(manager, worker, before)
+            if row["compute"].get("checks_completed_at") != seen:  # Stored while the last proof ran.
+                row = wait_for_timer(manager, worker, timer) or row
+            return row
         except LeaseRowChanged as exc:
             if isinstance(exc, AdmissionChanged) or attempt == compute_lifecycle.ROW_CHANGE_TRIES:
                 raise

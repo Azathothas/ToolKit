@@ -10373,9 +10373,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `-32600` | `Invalid request` |
 | `-32000` | `Server busy, application failure or policy refusal` |
 
-CLI success returns 0. A refused operation normally returns 1. An error that the command line parser finds returns 2.
-
-A command can refuse a value later. Examples are a bad `--since` or two options that do not fit. It then returns 1. Child processes can return their own status.
+CLI success returns 0. A refused operation normally returns 1. An error that the command line parser finds returns 2. A command can refuse a value later, like a bad `--since`. It then returns 1. Child processes can return their own status.
 
 After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. Run `dot_bridge env gc` for pending cleanup.
 
