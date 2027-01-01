@@ -91,10 +91,10 @@ The winner receives verified setup and workspace files. Running programs, memory
 Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
 
 The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
-Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
+Read the completed replacement report. In JSON, each entry in `machines` gives the previous disk’s handle in `source` and its current alias in `source_name`. Use that handle for SOURCE_HANDLE below. Recover other files with `compute ssh SOURCE_HANDLE` before expiry.
 
 Below 90 minutes at handover, the timer extends once. With 30 minutes left, unresolved work keeps the previous lease paid at each expiry.
-Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
+Use `compute keep SOURCE_HANDLE` to retain it or `compute down SOURCE_HANDLE` to end it now.
 
 With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
 Repeat the original command after interruption, use the reported job wait command, or select the replacement's handle for a fresh batch.
@@ -149,7 +149,7 @@ The source file `/workspace/MOVED-TO-THE-NEW-MACHINE.txt` identifies the winner 
 A login to the previous handle shows the destination and the latest finding.
 After a clean scan, the timer checks again about 15 minutes before expiry.
 
-Changes keep the source for another paid grant. Check `compute list` or `compute status NAME-old` for affected workspace entries.
+Changes keep the source for another paid grant. Check `compute list` or `compute status SOURCE_HANDLE` for affected workspace entries.
 Copy newer work yourself. A write after the final clean check can disappear when the lease expires.
 
 The report lists files that it found only on `NAME-old`, and a copy command when they fit into one archive.
@@ -161,10 +161,7 @@ Back these up yourself. Keep all names for one hard-linked file under a single t
 
 After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
 It refuses while something lies only there: files, stopped containers or late changes. It names the changed entries in `/workspace` and counts other files or containers that do not fit the list.
-
-Copy what you need with the printed commands. Look up the name of the previous machine in `compute list` first.
-If `NAME-old` was taken, it has a number, for example `NAME-old-2`, and `NAME-old` is another machine.
-Then end it with `compute down` and that name.
+Copy what you need with the printed commands and verify the saved files. Check the source handle with `compute status SOURCE_HANDLE`. Then end that machine with `compute down SOURCE_HANDLE --yes`.
 
 After the copy, `--end-old` still refuses, because the files arrive under another name.
 It also refuses when the new machine has ended or lost its disk, because the workspace then exists only on `NAME-old`.
@@ -174,7 +171,7 @@ Before retirement, the bridge verifies the replacement disk and checks the previ
 Edits, commits and deletions on the new machine can continue after handover.
 Login keys that you added count as yours. After two replacements the answer also names an older `NAME-old`.
 
-The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
+The output of finished jobs also stays there. Read it with `compute job log SOURCE_HANDLE JOB`.
 With a replacement open, versions 0.2.1 and 0.2.2 can retire the source while it still holds the only copy.
 Finish the replacement on the initiating PC before using an older version to end either lease.
 Use the current version while you rely on the timer to check `NAME-old`.
@@ -185,7 +182,7 @@ A downgrade can warn about indefinite renewal on machines retained by a previous
 - `dot_bridge compute replace NAME` compares four candidates, copies the workspace with checks and gives your name to the best one.
 - The machine before the replacement stays as `NAME-old` until its lease ends, and `--end-old` ends it at once.
 - After a finished replacement, `compute replace NAME --end-old --yes` ends the kept machine and leases nothing.
-- After that, `--end-old` refuses while something lies only on the old machine: copy it, look up its name in `compute list`, then use `compute down` with that name.
+- After that, `--end-old` refuses while something lies only on the old machine: copy it, then use `compute down SOURCE_HANDLE --yes`.
 - If the new machine ends or loses its disk, `NAME-old` counts as the only copy of the workspace and is not ended unasked.
 - Without sudo, a different owner or access list blocks purchase. The preview names the affected paths.
 - A file that changes during a replacement starts its copy again, and the machine that you already pay for stays in use.

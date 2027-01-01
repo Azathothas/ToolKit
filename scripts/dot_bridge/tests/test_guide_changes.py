@@ -424,3 +424,21 @@ def test_manual_move_single_folder_requires_two_lease_endpoints():
     no_leases = SimpleNamespace(records=lambda **_: {})
     ends = [endpoint(word, no_leases) for word in shlex.split(example)]
     assert [(end.kind, end.host) for end in ends] == [("lease", "dev.dbr"), ("lease", "dev-2.dbr")]
+
+
+def test_retirement_commands_use_the_source_handle_after_an_alias_collision():
+    from dot_bridge import compute_replace_old, compute_session
+
+    rows = {"env-" + "b" * 32: {"compute": {"alias": "dev-old"}}}
+    original = "env-" + "a" * 32
+    alias = compute_replace_old.old_name(rows, {"alias": "dev", "handle": original})
+    rows[original] = {"compute": {"alias": alias}}
+    manager = SimpleNamespace(records=lambda **_: rows, record=lambda handle: rows.get(handle))
+    guide = (docs.BRIDGE / "compute-replace.md").read_text(encoding="utf8")
+    targets = re.findall(r"`compute down (\S+) --yes`", guide.split("**What stays on NAME-old**")[1])
+    assert targets
+    for target in targets:
+        if target == "CANDIDATE":
+            continue
+        lease = target.replace("SOURCE_HANDLE", original).replace("NAME", "dev")
+        assert compute_session.resolve_handle(manager, lease) == original

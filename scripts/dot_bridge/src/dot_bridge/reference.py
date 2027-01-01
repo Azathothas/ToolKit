@@ -3162,7 +3162,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    Run `dot_bridge compute replace NAME --end-old --yes` after checking the new machine.
    Edits, commits and deletions on the new machine do not block retirement.
    This refuses to end the old lease if work remains only there. Stop writers first. A save in the last seconds can escape detection.
-   Use `dot_bridge compute keep NAME-old` if you need more time.
+   If you need more time, run `dot_bridge compute keep SOURCE_HANDLE`. Use the `source` handle from the completed replacement report.
 
    Add `--json` for handles and timings. In MCP, preview with `compute_replace` and set `yes=true` only after review.
 """
