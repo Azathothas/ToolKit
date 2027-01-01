@@ -125,7 +125,7 @@ def load(home, source, *, external_files=None):
         span = next((start for key, start, _, _ in layout.statements if key[: len(keys)] == keys), 0)
         pos = layout.tokens[span].start() if layout.tokens else 0
         line = text.count("\n", 0, pos) + 1
-        raise ValidationError(f"Machine file line {line}, {'.'.join(keys)} — {detail}.")
+        raise ValidationError(f"Machine file line {line}, {'.'.join(keys)} - {detail}.")
 
     def known(table, keys, choices):
         for key in table.keys() - choices.keys():
