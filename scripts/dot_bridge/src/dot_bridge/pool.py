@@ -269,7 +269,7 @@ class Turn:
     placement_reason: str = ""
     _track_work: bool = False
     wait_exclusions: Callable | None = None
-    nothing_ran: Callable | None = None  # Notes on the disk that this turn ended without doing anything.
+    forget: Callable | None = None  # This submission ran nothing, or its answer went out. No payer is bound by it.
 
     @property
     def member(self) -> Member:
@@ -327,6 +327,7 @@ class Turn:
             open_since=0,
             open_clock=None,
             pending=tuple(digest(c) for c in pending),
+            attempt=conv.route.intent.attempt if pending else "",
             replayable=self._replayable and output_items is not None,
             placed_at=time.time()
             if (conv.route.placed_at or self.placement_reason)
@@ -387,7 +388,9 @@ def _restart_once(dispatch):
                 refusal = fallback.answer(exc)
                 if not (back and _portable(req) and options.get("environment", "none") == "none"):
                     if refusal:
-                        raise refusal from exc
+                        # Not its cause: what one payer said would stand in the answer of the other one.
+                        refusal.__suppress_context__ = True
+                        raise refusal
                     raise
                 # Dot can take it. The history is complete, so the conversation goes on there at once.
                 fallback.home = True
@@ -892,9 +895,10 @@ class DotPool:
                     had_intent
                     and not route.intent.codex
                     and route.intent.fingerprint == fingerprint
-                    and not fallback.payer()
+                    and not route.intent.attempt
                 ):
-                    fallback.mark("dot")  # Also for a submission from before the fallback was on.
+                    # A submission from before the fallback was on.
+                    fallback.submit(route.intent.receipt_key, "dot")
             anew = whole and not previous and environment == "none"
             if dropped and anew and not route.intent and conv.prefix in tips:
                 # Only the history is left of this request, so any member can take it.
@@ -1336,7 +1340,7 @@ class DotPool:
                             return "paused" if isinstance(self._closed_member(m), AccountPaused) else None
 
                         reasons = {unpaid(m) for m in config.members}
-                        if None not in reasons and fallback.payer() != "dot" and not fallback.spent():
+                        if None not in reasons and fallback.payer() is None and not fallback.spent():
                             known = {dot_offers(m) for m in config.members}
                             if known != {False}:
                                 refusal = earliest_refusal(shut) if limited or shut else next(iter(off.values()), None)
@@ -1494,6 +1498,7 @@ class DotPool:
                         anew=advancing or dropped or bool(plan and plan.owner and fresh),
                         substitute=choices[member.account].model if member.account in choices else "",
                         effort=choices[member.account].effort if member.account in choices else "",
+                        attempt=(continuing and route.attempt or secrets.token_hex(16)) if fallback else "",
                     )
                     attempt = _attempt(member, req, seed, intent, retry_terminal=anew)
                     attempt.request.first_window = first or None
@@ -1515,11 +1520,10 @@ class DotPool:
                         if self._closed or (deadline is not None and time.monotonic() >= deadline):
                             conv.save(route)
                             raise PoolError()
-                        before = None
                         if fallback:
                             # Before the submission: after a lost connection or a dead gateway the message keeps its payer.
                             try:
-                                before = fallback.mark("codex" if intent.codex else "dot")
+                                fallback.submit(intent.attempt, "codex" if intent.codex else "dot")
                             except PoolError:
                                 conv.save(route)
                                 raise
@@ -1528,7 +1532,7 @@ class DotPool:
                                 exchange = self._submit(submit, reattach, attempt)
                             except BridgeError as exc:
                                 if fallback and nothing_began(exc):
-                                    fallback.unmark(before)
+                                    fallback.refused(intent.attempt)
                                     fallback.give_back()
                                 raise
                         except HistoryTooLarge:
@@ -1687,7 +1691,9 @@ class DotPool:
                         placement_reason=plan.reason if plan else "",
                         _track_work=len(config.members) > 1,
                         wait_exclusions=wait_exclusions if incompatible else None,
-                        nothing_ran=(lambda: fallback.mark("ended")) if fallback and not intent.codex else None,
+                        forget=functools.partial(fallback.forget, intent.attempt or intent.receipt_key)
+                        if fallback
+                        else None,
                     )
                     return
 

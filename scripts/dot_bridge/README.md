@@ -7113,8 +7113,9 @@ A busy place, a missing sign-in, a lost connection or a model that Dot does not 
 Codex uses the requested model if it has it. Otherwise it uses MODEL, and the answer names that model.
 Another open Dot account of the pool always comes first.
 Dot often accepts a message and then ends it with the usage limit. If that turn provably did nothing, the same message
-goes on with Codex. A message that Dot did some work for, or may have, never runs on Codex credits as well. This holds
-for a week in a conversation, and for one hour for an equal message without a conversation.
+goes on with Codex. A message that Dot did some work for, or may have, never runs on Codex credits as well, and the
+other way round. This holds until its finished answer went to the client, and else for a week in a conversation, or
+for one hour for an equal message without a conversation. After its answer the same words are a new message.
 A message that waits for the end of the Dot limit goes on with Codex as soon as a place opens, unless Dot returns
 within a minute.
 

@@ -1779,6 +1779,7 @@ def create_http_server(
         _limit: limit_wait.Wait | None = None
         _turn_exclusions = None
         _turn_did_nothing = None
+        _unproven = False  # An accepted turn of this message may have done something.
         _second_payer = {}
         _may_change_payer = False
         _incompatible_homes = {}
@@ -3912,13 +3913,14 @@ def create_http_server(
         def _other_payer_may_follow(self, req, exc, ex):
             """This accepted turn ended with the Dot limit and provably did nothing, so another payer may take the message.
 
-            The proof is on the disk before the other payer is asked."""
+            Each accepted turn needs its own proof, and the proof is on the disk before the other payer is asked."""
             if (
                 not self._turn_did_nothing
                 or exc.code != dot_limits.WORKER
                 or self._artifact_account is not None
                 or state.bridge.environment_for(req).mode != "none"
                 or not pool._portable(req)
+                or config.hedge_first_output
                 or self._disconnected()
             ):
                 return False
@@ -3971,6 +3973,10 @@ def create_http_server(
                     exc = codex_limits.refusal(dict(retry_after=retry_at or codex_limits._stamp(time.time())))
             if self._router:
                 contexts = self._credit_members(dot_limits)
+            # Asked for each account that took the message, also if another open Dot account goes on with it.
+            if admitted and ended is not None and self._turn_did_nothing and exc.code == dot_limits.WORKER:
+                self._may_change_payer = self._other_payer_may_follow(req, exc, ended) and not self._unproven
+                self._unproven = not self._may_change_payer
             if (
                 admitted
                 and state.dot_pool
@@ -3988,11 +3994,9 @@ def create_http_server(
             ):
                 self._retrying_pool = True
                 raise _RetryPoolMember
-            if admitted and ended is not None and self._other_payer_may_follow(req, exc, ended):
-                self._may_change_payer = True
-                if self._pool_attempts_left and state.second_payer_open():
-                    self._retrying_pool = True
-                    raise _RetryPoolMember
+            if admitted and self._may_change_payer and self._pool_attempts_left and state.second_payer_open():
+                self._retrying_pool = True
+                raise _RetryPoolMember
             # A lost sign-in does not come back by waiting. Its answer says who has to act.
             crossed = exc.code in ("pool_unavailable", "pool_limited") and exc.reason != "owner_signed_out"
             if crossed:
@@ -4027,7 +4031,7 @@ def create_http_server(
             wait.second_payer = bool(
                 config.codex_fallback_model
                 and self._router is state.dot_pool
-                and (not admitted or self._may_change_payer)
+                and not self._unproven
                 and self._artifact_account is None
                 and state.bridge.environment_for(req).mode == "none"
                 and pool._portable(req)
@@ -4304,6 +4308,7 @@ def create_http_server(
             self._codex_quota = self._codex_member = self._codex_ticket = None
             self._turn_exclusions, self._incompatible_homes, self._pinned_home = None, {}, None
             self._turn_did_nothing, self._second_payer, self._may_change_payer = None, {}, False
+            self._unproven = False
             started = time.monotonic()
             # Generation owns the log from here, including errors sent before its finalizer.
             self._local_wire = None
@@ -5390,7 +5395,7 @@ def create_http_server(
                 ) as turn:
                     ex = turn.exchange
                     self._turn_exclusions = turn.wait_exclusions
-                    self._turn_did_nothing = turn.nothing_ran
+                    self._turn_did_nothing = None if self._codex_route() else turn.forget
                     if fallback and fallback.reason:
                         reason = fallback.why()
                         log.update(fallback_from="worker", fallback_reason=reason)
@@ -5975,6 +5980,13 @@ def create_http_server(
                         or ex.error_code == dot_limits.WORKER
                         and (self._continuable(req) or partial_quota and self._portable_worker(req)),
                     )
+                if turn and turn.forget:
+                    answered = ex.handle.status == "completed" and status == 200 and not client_gone
+                    refused = self._codex_route() and ex.error_code in _CODEX_QUOTA_CODES
+                    if answered or refused and not pool_credits.missing_proof(ex, ex.req.receipt):
+                        # The client has its answer, or there is none. The same words again are a new message.
+                        with suppress(BridgeError):
+                            turn.forget()
 
         def _finish_worker_log(
             self,

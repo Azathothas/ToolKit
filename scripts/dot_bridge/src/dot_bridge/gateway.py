@@ -908,14 +908,15 @@ def _pool_credits(settings):
     )
 
 
-def _with_consent(settings, pool, *, named):
+def _with_consent(settings, pool, *, named, before=None):
     """A consent to spend Codex credits holds for the accounts that were members when it was given."""
     if not (settings.allow_codex_credits and (settings.codex_models or settings.codex_fallback_model)):
         return settings
     accounts = tuple(codex_account(m) for m in pool.members)
     if named:
         return replace(settings, codex_accounts=accounts)
-    if not set(accounts) <= set(settings.codex_accounts):
+    # A member that joined the same pool later serves Dot only, so other changes of the settings need no new word.
+    if settings.dot_pool != before and not set(accounts) <= set(settings.codex_accounts):
         raise ValidationError(
             f"Pool {settings.dot_pool} has accounts for which nobody allowed Codex credits. Repeat the command with "
             "--allow-codex-credits to allow them for all its members, or with --no-codex-fallback and --no-codex-models."
@@ -2170,7 +2171,12 @@ def manage(
         settings, notes = gateway_settings(mode, port, environ=settings_env, **options)
         if action == "configure":
             if settings.dot_pool:
-                settings = _with_consent(settings, _managed_pool(home, settings.dot_pool), named=opted_in)
+                before = None
+                with suppress(ValidationError):  # Malformed settings are repaired below, and name no pool.
+                    before = _saved_settings(home).get("dot_pool")
+                settings = _with_consent(
+                    settings, _managed_pool(home, settings.dot_pool), named=opted_in, before=before
+                )
             owner = _read_record(root / "managed.json") if _active(root) else None
             if expected_owner is not None and (not owner or expected_owner != _owner_revision(owner)):
                 raise ValidationError("Gateway ownership changed. Check status before migrating the port.")

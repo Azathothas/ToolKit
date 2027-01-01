@@ -69,6 +69,7 @@ class Intent:
     substitute: str = ""
     effort: str = ""
     codex: bool = False  # A Dot pool went on with Codex credits.
+    attempt: str = ""  # The line of this submission among those that may have run the message.
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class Route:
     open_since: float = 0
     open_clock: dict | None = None
     substituted_for: str = ""
+    attempt: str = ""  # The submission whose turn waits for the results of its calls.
     codex_at: float = 0  # Last use of Codex credits by a conversation of a Dot pool. 0: it is on Dot.
     placed_at: float = 0  # Last successful finish of a conversation placed from an all-account wait.
 
@@ -94,6 +96,7 @@ class Route:
 _LATER_FIELDS = {
     "codex",
     "codex_at",
+    "attempt",
     "anew",
     "open_since",
     "open_clock",

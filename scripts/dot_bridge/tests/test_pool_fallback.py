@@ -252,10 +252,12 @@ def test_a_proven_refusal_takes_only_its_own_mark_away(enabled, tmp_path):
     fallback = Fallback(CODEX_MODEL, lambda codex: None, enabled.shares, 2)
     store = Affinity(tmp_path / "marks")
     fallback.bind(store, "one", 3600)
-    assert fallback.payer() is None and fallback.mark("dot") is None and fallback.payer() == "dot"
-    fallback.unmark(fallback.mark("dot"))
-    assert fallback.payer() == "dot", "an earlier submission keeps its mark"
-    fallback.unmark(None)
+    assert fallback.payer() is None
+    fallback.submit("first", "dot")
+    fallback.submit("second", "dot")
+    fallback.refused("second")
+    assert fallback.payer() == "dot", "an earlier submission keeps its line"
+    fallback.refused("first")
     assert fallback.payer() is None
     store.path.unlink()
     store.path.write_bytes(b"no database" * 100)
@@ -458,7 +460,8 @@ def proof(**change):
     handle = dict(turn_id="t2", session=session, status="failed", upstream_error=cause, first_output_ms=None)
     handle = SimpleNamespace(**(handle | dict(partial_text="", usage={}) | change.get("handle", {})))
     binding = SimpleNamespace(**(dict(calls={}, paused={}) | change.get("binding", {})))
-    receipt = SimpleNamespace(data=dict(turn_id="t2", baseline="t1") | change.get("receipt", {}), events=[])
+    receipt = SimpleNamespace(data=dict(turn_id="t2", baseline="t1") | change.get("receipt", {}))
+    receipt.events = change.get("events", [("response.created", "{}"), ("response.in_progress", "{}")])
     if "slow" in change:
         asb.list_turns = Mock(side_effect=change["slow"])
     exchange = SimpleNamespace(handle=handle, binding=binding, _output_seen=change.get("output", False))
@@ -505,6 +508,9 @@ OLD = dict(id="t1", status="TURN_STATUS_COMPLETED")
         dict(items=[{"userMessage": {}}, {"commandExecution": {}}]),
         dict(items=[{"agentMessage": {"text": ""}}]),
         dict(items=None),
+        dict(items=[]),
+        dict(receipt=dict(rebuilt=True)),
+        dict(events=[("response.output_text.delta", "{}")]),
     ],
     ids=lambda change: " ".join(f"{k}:{v}"[:60] for k, v in change.items()),
 )
@@ -560,16 +566,15 @@ def test_a_gateway_that_dies_between_the_payers_runs_nothing_twice(enabled, monk
         pass
 
     if after == "the proof":
-        mark = pool_credits.Fallback.mark
+        forget = pool_credits.Fallback.forget
 
-        def noted(self, payer):
-            out = mark(self, payer)
-            if payer == "ended" and not died and len(r.turns) == 2:
+        def noted(self, attempt):
+            forget(self, attempt)
+            if not died and len(r.turns) == 2:
                 died.append(True)
                 raise Dead
-            return out
 
-        monkeypatch.setattr(pool_credits.Fallback, "mark", noted)
+        monkeypatch.setattr(pool_credits.Fallback, "forget", noted)
     else:
 
         def lost(thread, text, **kw):
@@ -593,6 +598,88 @@ def test_a_gateway_that_dies_between_the_payers_runs_nothing_twice(enabled, monk
     r.h.post(PATH, dict(body, user="someone"), {})
     assert billed(r, "codex") == (1 if after == "the proof" else billed(r, "codex"))
     assert after == "the proof" or "dot" not in [c for _, c in r.turns[before:]]
+
+
+@pytest.mark.parametrize("first", ["did nothing", "reasoning", "unreadable"])
+def test_each_dot_account_that_took_the_message_needs_its_own_proof(enabled, first):
+    """The first account took the message before the second one. What the second one proves says nothing about it."""
+    r, asb = enabled, enabled.h.asb
+    service_shows(r)
+    items = asb.list_items
+
+    def of_the_first(thread):
+        return asb.added and thread == asb.added[0]["thread"]
+
+    def list_items(thread, turn_id=None, **kw):
+        if first == "reasoning" and of_the_first(thread):
+            return {"items": [{"userMessage": {"content": []}}, {"reasoning": {"summary": []}}]}
+        if first == "unreadable" and of_the_first(thread):
+            raise BridgeError("no answer")
+        return items(thread, turn_id=turn_id, **kw)
+
+    asb.list_items = list_items
+    r.h.post(PATH, dict(model=DOT_MODEL, input="hello", stream=False), {"thread-id": "one"})
+    assert billed(r, "codex") == (first == "did nothing")
+
+
+@pytest.mark.parametrize("before", ["the answer went out", "the answer got lost"])
+def test_the_same_words_later_are_a_new_message_only_after_the_answer(enabled, monkeypatch, before):
+    """No conversation and no id. A later proof must not cover what an earlier submission did."""
+    r = enabled
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1.0)
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 0.5)
+    body = dict(model=DOT_MODEL, input="hello", stream=False)
+    if before == "the answer got lost":
+        send, lost = r.h.asb.add_user_message, []
+
+        def lose(*args, **kwargs):
+            out = send(*args, **kwargs)
+            if not lost:
+                lost.append(True)
+                raise AsbRpcError("no reply", method=RPC_METHODS["ADD_USER_MESSAGE"], status_code=504)
+            return out
+
+        r.h.asb.add_user_message = lose
+    r.h.post(PATH, body, {})
+    assert r.turns == [(r.turns[0][0], "dot")]
+    service_shows(r)
+    r.h.post(PATH, dict(body, user="someone"), {})
+    assert billed(r, "codex") == (before == "the answer went out")
+
+
+def test_the_same_words_after_an_answer_of_codex_go_to_dot_again(enabled):
+    r = enabled
+    restart(r, codex_daily_limit=3)
+    pause(r)
+    body = dict(model=DOT_MODEL, input="ping", stream=False)
+    assert r.h.post(PATH, body, {}).headers["x-dot-bridge-billing"] == "codex"
+    r.shares.resume("a")
+    r.shares.resume("b")
+    for _ in range(3):
+        reply = r.h.post(PATH, body, {})
+        assert reply.status_code == 200 and reply.headers["x-dot-bridge-billing"] == "dot"
+    assert r.shares.fallback_usage(3)["used"] == 1
+
+
+def test_a_lost_message_on_codex_never_runs_on_dot_as_well(enabled, monkeypatch):
+    r = enabled
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1.0)
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 0.5)
+    pause(r)
+    send = r.h.asb.add_user_message
+
+    def lose(*args, **kwargs):
+        send(*args, **kwargs)
+        raise AsbRpcError("no reply", method=RPC_METHODS["ADD_USER_MESSAGE"], status_code=504)
+
+    r.h.asb.add_user_message = lose
+    body = dict(model=DOT_MODEL, input="ping", stream=False)
+    r.h.post(PATH, body, {})
+    r.h.asb.add_user_message = send
+    r.shares.resume("a")
+    r.shares.resume("b")
+    r.h.post(PATH, dict(body, user="someone"), {})
+    assert billed(r, "codex") >= 1 and billed(r, "dot") == 0
 
 
 # --- a message that waits for Dot
@@ -694,6 +781,8 @@ def test_an_open_call_goes_on_after_a_restart_without_a_message_left(enabled, mo
         (200, "RESOURCE_EXHAUSTED", {}, True),
         (200, "RESOURCE_EXHAUSTED", {"turnId": "t"}, False),
         (200, "RESOURCE_EXHAUSTED", {"admissionOutcome": "ADMISSION_OUTCOME_STARTED"}, False),
+        (200, "RESOURCE_EXHAUSTED", {"admissionOutcome": "ADMISSION_OUTCOME_QUEUED"}, False),
+        (200, "RESOURCE_EXHAUSTED", {"response": {"turnId": "t"}}, False),
         (409, None, {}, False),
         (200, "ABORTED", {}, False),
         (503, None, {}, False),
@@ -838,7 +927,9 @@ def test_a_consent_holds_for_the_accounts_it_was_given_for():
     assert gateway._with_consent(given, SimpleNamespace(members=pair[:1]), named=False) == given
     for pool_ in (more, other):
         with pytest.raises(BridgeError, match="nobody allowed"):
-            gateway._with_consent(given, SimpleNamespace(members=pool_), named=False)
+            gateway._with_consent(given, SimpleNamespace(members=pool_), named=False, before="another")
+    # The same pool with a later member: it serves Dot only, and other settings can change.
+    assert gateway._with_consent(given, SimpleNamespace(members=more), named=False, before="pair") == given
     assert len(gateway._with_consent(given, SimpleNamespace(members=more), named=True).codex_accounts) == 3
     argv = gateway.serve_argv(given, Path("root"))
     assert argv[argv.index("--codex-accounts") + 1].count(",") == 1

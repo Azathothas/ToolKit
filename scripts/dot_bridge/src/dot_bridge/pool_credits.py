@@ -140,8 +140,14 @@ def missing_proof(exchange, receipt):
         return "the turn did something"
     # Without the receipt nobody knows the turn that was the last one before.
     saved = receipt.data if receipt else {}
-    if saved.get("turn_id") != turn or saved.get("attempted") or receipt.events:
+    if saved.get("turn_id") != turn:
         return "the receipt is of another turn"
+    if saved.get("attempted") or any(kind not in OPENING for kind, *_ in receipt.events):
+        return "the turn did something"
+    if saved.get("rebuilt"):
+        return "an earlier turn of this message was given up"
+    if getattr(exchange, "_spare_of", None) is not None or getattr(exchange, "raced", False):
+        return "a second turn raced this one"
     try:
         with request_deadline(time.monotonic() + PROOF_S):
             turns = replay.recent_turns(session) or []
@@ -155,15 +161,18 @@ def missing_proof(exchange, receipt):
         raise
     except (BridgeError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return f"the list cannot be read ({type(exc).__name__})"
-    if all(
+    # An empty list does not even show the message, so it can be too early to show the rest.
+    if items and all(
         isinstance(item.get("userMessage"), dict) and not item.keys() - {"userMessage", "id", "turnId", "threadId"}
         for item in items
     ):
         return None
-    return "the turn has items"
+    return "the turn has items" if items else "the list does not show the message"
 
 
 PROOF_S = 10.0
+# Signs of life that a stream sends before the turn did anything.
+OPENING = ("response.created", "response.in_progress")
 
 
 class Fallback:
@@ -259,39 +268,43 @@ class Fallback:
         self.store, self.key, self.hold = store, key, hold
 
     def payer(self):
-        """Who may have run this message: None, `dot` or `codex`. `ended`: Dot took it and provably did nothing."""
+        """Who may have run this message: `dot`, `codex` or None. Each submission that may have done something counts."""
         try:
             with self.store.transaction() as db:
-                self._marks(db)
-                row = db.execute("SELECT payer FROM pool_payers WHERE id=?", (self.key,)).fetchone()
-                return row and row[0]
+                self._submissions(db)
+                found = {row[0] for row in db.execute("SELECT payer FROM pool_submissions WHERE id=?", (self.key,))}
         except BridgeError:
             return "dot"  # Nobody can read it, so nobody else may run it.
+        return "dot" if "dot" in found else "codex" if found else None
 
-    def mark(self, payer):
-        """Written before the submission. Returns what it said before, for `mark` after a proven refusal."""
+    def submit(self, attempt, payer):
+        """Written before the submission. Only `forget` of the same submission takes it away."""
         with self.store.transaction() as db:
-            self._marks(db)
-            row = db.execute("SELECT payer FROM pool_payers WHERE id=?", (self.key,)).fetchone()
-            if payer is None:
-                db.execute("DELETE FROM pool_payers WHERE id=?", (self.key,))
-            else:
-                db.execute(
-                    "INSERT OR REPLACE INTO pool_payers VALUES (?,?,?)", (self.key, time.time() + self.hold, payer)
-                )
-            return row and row[0]
+            self._submissions(db)
+            db.execute(
+                "INSERT OR REPLACE INTO pool_submissions VALUES (?,?,?,?)",
+                (self.key, attempt, time.time() + self.hold, payer),
+            )
 
-    def unmark(self, before):
+    def forget(self, attempt):
+        """This submission provably ran nothing, or its finished answer went to the client."""
+        with self.store.transaction() as db:
+            self._submissions(db)
+            db.execute("DELETE FROM pool_submissions WHERE attempt=?", (attempt,))
+
+    def refused(self, attempt):
         try:
-            self.mark(before)
+            self.forget(attempt)
         except BridgeError:
-            pass  # A mark that stays keeps the message with its payer.
+            pass  # A line that stays keeps the message with its payer.
 
     @staticmethod
-    def _marks(db):
-        db.execute("CREATE TABLE IF NOT EXISTS pool_payers(id TEXT PRIMARY KEY, expires REAL, payer TEXT)")
-        db.execute("CREATE INDEX IF NOT EXISTS pool_payers_expiry ON pool_payers(expires)")
-        db.execute("DELETE FROM pool_payers WHERE expires<=?", (time.time(),))
+    def _submissions(db):
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS pool_submissions(id TEXT, attempt TEXT PRIMARY KEY, expires REAL, payer TEXT)"
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS pool_submissions_id ON pool_submissions(id)")
+        db.execute("DELETE FROM pool_submissions WHERE expires<=?", (time.time(),))
 
 
 UNREADABLE = (BridgeError, sqlite3.Error, TypeError, ValueError, KeyError)

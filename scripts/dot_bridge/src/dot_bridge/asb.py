@@ -772,15 +772,17 @@ def _names_a_turn(raw_body) -> bool:
             raw_body = json.loads(raw_body)
         except ValueError:
             return False
-    parts = [raw_body, raw_body.get("error")] if isinstance(raw_body, dict) else []
-    return any(
-        part.get(key) for part in parts if isinstance(part, dict) for key in ("turnId", "turn_id", "turn")
-    ) or any(
-        str(part.get(key) or "").endswith("_STARTED")
-        for part in parts
-        if isinstance(part, dict)
-        for key in ("admissionOutcome", "admission_outcome")
-    )
+    parts, found = [raw_body], False
+    for _ in range(4):  # The body, its error or response, and what these hold.
+        parts = [part for part in parts if isinstance(part, dict)]
+        found = found or any(part.get(key) for part in parts for key in ("turnId", "turn_id", "turn"))
+        found = found or any(
+            part.get(key) and ADMISSION_OUTCOMES.get(str(part[key])) != "refused"
+            for part in parts
+            for key in ("admissionOutcome", "admission_outcome")
+        )
+        parts = [value for part in parts for value in part.values()]
+    return found
 
 
 def _unwrap_asb_error(
