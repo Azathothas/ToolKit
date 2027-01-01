@@ -300,8 +300,10 @@ def _above(pid, parents):
     """The two processes above this one. A parent is older than its child, else its number has a new owner."""
     import psutil
 
-    found, born = set(), psutil.Process(pid).create_time()
+    child, found, born = pid, set(), psutil.Process(pid).create_time()
     while len(found) < 2 and (pid := parents.get(pid)):
+        if pid == child or pid in found:
+            break
         try:
             older = psutil.Process(pid).create_time()
         except psutil.NoSuchProcess:

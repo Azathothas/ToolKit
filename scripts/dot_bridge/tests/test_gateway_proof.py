@@ -249,3 +249,16 @@ def test_supervisor_rechecks_socket_ownership_after_a_refusal(computer, monkeypa
     with pytest.raises(machine_supervisor.HttpError):
         asyncio.run(gateway.connect())
     assert computer.find() is None
+
+
+def test_a_reused_parent_number_cannot_be_its_own_ancestor(computer, monkeypatch):
+    inspected = []
+    process = psutil.Process
+
+    def inspect(pid):
+        inspected.append(pid)
+        assert len(inspected) <= 3, "walked beyond two parents"
+        return process(pid)
+
+    monkeypatch.setattr(psutil, "Process", inspect)
+    assert machine_link._above(SERVER, {SERVER: SERVER}) == set()
