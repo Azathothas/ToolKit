@@ -25,6 +25,7 @@ from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_replace, retry_sharing_violation
+from .registry import process as bridge_env
 
 LIMIT = 512 * 1024
 MAX_LINE = 4096
@@ -297,6 +298,9 @@ def _ending_amount(row):
 def notify_ending(subject, message):
     """Best effort on the desktop of the signed-in user. No shell interpolation."""
     import subprocess
+
+    if bridge_env.get("DOT_BRIDGE_NO_NOTICES"):
+        return
 
     if os.name == "nt":
         script = """Add-Type -AssemblyName System.Windows.Forms

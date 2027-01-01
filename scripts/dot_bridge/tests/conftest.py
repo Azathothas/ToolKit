@@ -26,6 +26,8 @@ import db_offline_guard  # noqa: E402
 import process_watch  # noqa: E402
 
 os.environ["PYTHONPATH"] = os.pathsep.join([str(OFFLINE_DIR), *[p for p in [os.environ.get("PYTHONPATH")] if p]])
+# No test shows a desktop notice to whoever runs the suite. Child processes inherit this.
+os.environ["DOT_BRIDGE_NO_NOTICES"] = "1"
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -135,6 +137,15 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
     for (owner, name), fn in db_offline_guard.replacements().items():
         monkeypatch.setattr(owner, name, fn)
+
+
+@pytest.fixture(autouse=True)
+def no_desktop_notice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lease of a test that ends soon must not put a notice on the desktop. A test of the notice puts its own in."""
+    from dot_bridge import events
+
+    monkeypatch.setenv("DOT_BRIDGE_NO_NOTICES", "1")
+    monkeypatch.setattr(events, "notify_ending", lambda subject, message: None)
 
 
 @pytest.fixture(autouse=True)
