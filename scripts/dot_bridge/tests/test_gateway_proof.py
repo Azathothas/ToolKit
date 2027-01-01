@@ -204,8 +204,6 @@ def test_a_refused_connection_ends_an_old_proof(computer, monkeypatch):
     now = 100.0
     monkeypatch.setattr(machine_link, "time", SimpleNamespace(monotonic=lambda: now))
     assert computer.find()
-    machine_link.forget_gateway(computer.root)
-    assert computer.find() and computer.looks == 1  # Many requests can fail together.
     now += 1
     computer.listening = False
     assert computer.find()
@@ -274,4 +272,15 @@ def test_replacing_a_file_with_preserved_timestamps_drops_the_proof(computer, re
     os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
     os.replace(replacement, path)
     computer.listening = False
+    assert computer.find() is None
+
+
+def test_a_refusal_during_the_first_half_second_expires_without_another_failure(computer, monkeypatch):
+    now = 50.0
+    monkeypatch.setattr(machine_link, "time", SimpleNamespace(monotonic=lambda: now))
+    assert computer.find()
+    computer.listening = False
+    machine_link.forget_gateway(computer.root)
+    assert computer.find() and computer.looks == 1  # Simultaneous failures still share a lookup.
+    now += machine_link.RECHECK_S
     assert computer.find() is None

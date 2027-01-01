@@ -224,9 +224,9 @@ class Gateway:
                         conn.close()
                 except ValidationError as exc:
                     busy = exc.code == "gateway_busy"
-                    forget_gateway(self.root)
+                    await asyncio.to_thread(forget_gateway, self.root)
                 except (OSError, HTTPException, ValueError):
-                    forget_gateway(self.root)
+                    await asyncio.to_thread(forget_gateway, self.root)
             if time.monotonic() > end:
                 raise HttpError(503, "gateway_unavailable", "The gateway on the PC does not run.")
             if not busy:

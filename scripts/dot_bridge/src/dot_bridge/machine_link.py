@@ -225,7 +225,7 @@ def pool_home(home):
     return (home / ".dot_bridge" / "dot-pools.json").is_file() and not (home / "auth.json").is_file()
 
 
-# The last answers of _listens: record path -> (what was asked, answer, time of the answer). The full look reads the
+# The last answers of _listens: record path -> (what was asked, answer, earliest recheck, expires). The full look reads the
 # tables of the whole PC, and every connection of every worker asks.
 _answers = {}
 _asking = threading.Lock()
@@ -250,10 +250,11 @@ def foreground_gateway(root):
 
 
 def forget_gateway(root):
-    """No connection came about, so the next look is a full one. One that is just made still counts."""
-    for path, (_, _, at) in list(_answers.items()):
-        if path.parent == root and time.monotonic() - at >= RECHECK_S:
-            _answers.pop(path, None)
+    """Coalesce simultaneous refusals but always recheck once the initial interval ends."""
+    with _asking:
+        for path, (asked, answer, recheck, expires) in list(_answers.items()):
+            if path.parent == root and not expires:
+                _answers[path] = asked, answer, recheck, True
 
 
 def _stamp(path):
@@ -285,14 +286,14 @@ def _still_listens(path, row, files):
     question = (row, files, born)
 
     def known():
-        asked, answer, at = _answers.get(path, (None, False, 0))
-        return answer if asked == question and (answer or time.monotonic() - at < RECHECK_S) else None
+        asked, answer, recheck, expires = _answers.get(path, (None, False, 0, True))
+        return answer if asked == question and (not expires or time.monotonic() < recheck) else None
 
     if (answer := known()) is None:
         with _asking:  # Many workers ask at the same time. One looks, and the others take its answer.
             if (answer := known()) is None:
                 answer = _listens(row)
-                _answers[path] = question, answer, time.monotonic()
+                _answers[path] = question, answer, time.monotonic() + RECHECK_S, not answer
     return answer
 
 
