@@ -1496,6 +1496,10 @@ class Receipt:
             else:
                 # Earlier writers did not save the wire options. Complete rendering on the original POST.
                 fence.update(settled_text=answer[1], response_id=saved.get("response_id"))
+        # Status cleanup must preserve the same retry that a direct Attach would allow.
+        # A stop requested by the gateway still has its own reader timeout policy.
+        if phase == "terminal" and not saved.get("pooled") and self.detached() and not saved.get("stop_requested"):
+            fence["unread"] = True
         if reader_timeout or saved.get("reader_timeout"):
             fence["reader_timeout"] = reader_timeout or saved["reader_timeout"]
         if phase == "expired":
@@ -1666,7 +1670,9 @@ def remove_abandoned(root, *, suffix=".lock", age=0):
 
 
 @contextmanager
-def claim(home, key, *, expire=True, recover_missing=False, persist_restored=True, retry_terminal=False):
+def claim(
+    home, key, *, expire=True, recover_missing=False, persist_restored=True, retry_terminal=False, retry_unread=None
+):
     if not key:
         yield None
         return
@@ -1717,13 +1723,13 @@ def claim(home, key, *, expire=True, recover_missing=False, persist_restored=Tru
             # Settled as never submitted, so the request may still run.
             receipt.rejected()
         can_replace = (
-            retry_terminal
-            and receipt.data.get("state") == "retired"
+            receipt.data.get("state") == "retired"
             and receipt.data.get("phase") == "terminal"
             and "settled_text" not in receipt.data
+            and (retry_terminal or retry_unread and receipt.data.get("unread") and retry_unread())
         )
         if can_replace and not recover_missing:
-            # The pool committed a fresh intent, so this receipt now belongs to its new submission.
+            # The caller can start a fresh submission under the same key.
             receipt.rejected()
         if expire and not can_replace and (seconds := receipt.data.get("reader_timeout")):
             raise BridgeError(
@@ -1880,10 +1886,10 @@ def after_same_request(serve, waiting):
 
 
 @contextmanager
-def claim_after_same_request(home, key, waiting):
+def claim_after_same_request(home, key, waiting, *, retry_unread=None):
     """`claim` for a repeat of a request that still runs. It then finds the stored answer."""
     with ExitStack() as held:
-        yield after_same_request(lambda: held.enter_context(claim(home, key)), waiting)
+        yield after_same_request(lambda: held.enter_context(claim(home, key, retry_unread=retry_unread)), waiting)
 
 
 _streams = {}

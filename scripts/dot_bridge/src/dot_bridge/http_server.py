@@ -4572,7 +4572,12 @@ def create_http_server(
                         return
                     waiting = partial(self._await_same_request, req, started, pctx, key, bundle, log)
                     with (
-                        replay.claim_after_same_request(pctx.codex_home, key, waiting) as receipt,
+                        replay.claim_after_same_request(
+                            pctx.codex_home,
+                            key,
+                            waiting,
+                            retry_unread=lambda: environment.mode == "none" and _whole_history(req),
+                        ) as receipt,
                         ExitStack() as exchanges,
                     ):
                         # The claim may have waited for another request to publish.

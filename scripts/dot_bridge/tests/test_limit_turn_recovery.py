@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""An admitted pooled turn loses its reader during a usage limit."""
+"""An admitted turn loses its reader during a usage limit."""
 
 import httpx
 import pytest
@@ -34,6 +34,11 @@ def cut_at_limit(h, client, monkeypatch):
             assert response.status_code == 200
             assert any("partial answer" in line for line in response.iter_lines())
         assert h.log(1)[0]["status"] == 499
+    if not h.server.state.dot_pool:
+        (marker,) = (h.home / ".dot_bridge" / "replay" / "detached").glob("?" * 64)
+        receipt = replay.Receipt(marker.parent.parent / (marker.read_text() + ".json"))
+        assert receipt.detached()
+        return h.service.running()[0], h.home, receipt
     (intent,) = intents(h).values()
     home = next(m.profile.codex_home for m in h.members if m.account == intent["account"])
     receipt = replay.Receipt(home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json"))
@@ -169,3 +174,26 @@ def test_disconnect_while_pool_waits_for_the_limit(h, monkeypatch):
     assert client.post()["id"] == answer["id"]
     assert client.say().post()["output_text"] == "finished after 0"
     assert h.where() == ["a", "b", "b"]
+
+
+@pytest.mark.parametrize("settled", ["attach", "status", "resolve"])
+@pytest.mark.parametrize("restart", [False, True])
+def test_direct_limit_repeat(h, monkeypatch, settled, restart):
+    h.config.pop("dot_pool")
+    h.restart()
+    assert not h.server.state.dot_pool
+    client = Client(h).say()
+    turn, home, receipt = cut_at_limit(h, client, monkeypatch)
+    turn["row"]["status"] = INTERRUPTED
+    if settled == "resolve":
+        replay.resolve(home, receipt.reference(), h.asb)
+    if settled == "status":
+        assert replay.status(home, h.asb)["retired"] == 1
+    if restart:
+        h.restart()
+    answer = client.post()
+    assert answer and answer["output_text"] == "finished after 0", (client.failures, client.message)
+    assert client.post()["id"] == answer["id"]
+    assert len(h.asb.added) == 2
+    assert client.say().post()["output_text"] == "finished after 0"
+    assert len(h.asb.added) == 3
