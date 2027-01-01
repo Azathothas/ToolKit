@@ -21,6 +21,7 @@ from .windows_console import NO_WINDOW
 from .fileio import _ensure_private_dir, atomic_write_bytes
 
 EXE = "podssh.exe" if os.name == "nt" else "podssh"
+DOWNLOAD_SECONDS = 600
 KEEP_S = 24 * 3600
 VERSION = re.compile(r"[0-9][\w.-]{0,63}-[a-f0-9]{64}")
 
@@ -62,27 +63,46 @@ class DownloadDeadline(TimeoutError):
 
 
 def download(url):
-    deadline = time.monotonic() + 600
+    import asyncio
 
-    def check_time():
-        if time.monotonic() >= deadline:
-            raise DownloadDeadline
-
+    deadline = time.monotonic() + DOWNLOAD_SECONDS
     told = _TOLD.get() or Telling()
-    # The release page sends each download on to another host. The checksum decides, not the host.
-    with httpx.stream("GET", url, timeout=15, follow_redirects=True) as response:
-        response.raise_for_status()
-        size = response.headers.get("content-length", "")
-        large = f" ({int(size) / 1e6:.0f} MB)" if size.isdecimal() else ""
-        told.say(f"Downloading podssh{large}, the SSH client for leased machines. This happens once for each version.")
-        data = bytearray()
-        for chunk in response.iter_bytes():
-            check_time()
-            data.extend(chunk)
-            if len(data) > 128 << 20:
-                raise ValueError("Oversized SSH client")
-        check_time()
-        return bytes(data)
+
+    async def fetch():
+        try:
+            async with (
+                asyncio.timeout(max(0, deadline - time.monotonic())),
+                httpx.AsyncClient(timeout=15, follow_redirects=True) as client,
+                client.stream("GET", url) as response,
+            ):
+                response.raise_for_status()
+                size = response.headers.get("content-length", "")
+                large = f" ({int(size) / 1e6:.0f} MB)" if size.isdecimal() else ""
+                told.say(
+                    f"Downloading podssh{large}, the SSH client for leased machines. This happens once for each version."
+                )
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if time.monotonic() >= deadline:
+                        raise DownloadDeadline
+                    data.extend(chunk)
+                    if len(data) > 128 << 20:
+                        raise ValueError("Oversized SSH client")
+                if time.monotonic() >= deadline:
+                    raise DownloadDeadline
+                return bytes(data)
+        except TimeoutError as exc:
+            raise DownloadDeadline from exc
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(fetch())
+    # The synchronous installer is also callable from an event loop.
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        return worker.submit(asyncio.run, fetch()).result()
 
 
 def forget_old(root, folder):

@@ -113,7 +113,7 @@ def test_private_install_lock(tmp_path, monkeypatch, mask):
 def server(monkeypatch):
     """Its answer goes through the real download."""
     import threading
-    from contextlib import contextmanager
+    from contextlib import asynccontextmanager
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     data = b"x" * 3_000_000
@@ -131,6 +131,14 @@ def server(monkeypatch):
                 self.end_headers()
                 return
             asked.append(self.path)
+            if self.path == "/headers":
+                self.connection.sendall(b"HTTP/1.1 200 OK\r\nX-Incomplete: ")
+                self.connection.settimeout(3)
+                try:
+                    self.connection.recv(1)  # Cancellation closes the connection before the headers complete.
+                except TimeoutError:
+                    self.connection.sendall(b"done\r\nContent-Length: 0\r\n\r\n")
+                return
             self.send_response(200 if self.path == "/podssh" else 503)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -141,16 +149,16 @@ def server(monkeypatch):
     pin["PinnedSha256"] = hashlib.sha256(data).hexdigest()
     with ThreadingHTTPServer(("127.0.0.1", 0), Answer) as service:
         threading.Thread(target=service.serve_forever, daemon=True).start()
-        stream = package.httpx.stream
+        stream = package.httpx.AsyncClient.stream
 
-        @contextmanager
-        def local(method, url, **kwargs):  # The pin needs https. The words do not depend on it.
-            with stream(
-                method, url.replace("https://invalid", f"http://127.0.0.1:{service.server_port}"), **kwargs
+        @asynccontextmanager
+        async def local(client, method, url, **kwargs):  # The pin needs https. The words do not depend on it.
+            async with stream(
+                client, method, url.replace("https://invalid", f"http://127.0.0.1:{service.server_port}"), **kwargs
             ) as answer:
                 yield answer
 
-        monkeypatch.setattr(package.httpx, "stream", local)
+        monkeypatch.setattr(package.httpx.AsyncClient, "stream", local)
         monkeypatch.setattr(package, "download", fetch)
         yield pin, asked
         service.shutdown()
@@ -291,18 +299,35 @@ def test_trickle_releases_install_lock(tmp_path, server, monkeypatch):
 
     clock = [0]
     monkeypatch.setattr(package, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 0))
-    original = package.httpx.Response.iter_bytes
+    original = package.httpx.Response.aiter_bytes
 
-    def slowly(response, *args, **kwargs):
-        for chunk in original(response, *args, **kwargs):
+    async def slowly(response, *args, **kwargs):
+        async for chunk in original(response, *args, **kwargs):
             for byte in chunk:
                 clock[0] += 1
                 yield bytes([byte])
 
     with monkeypatch.context() as patch:
-        patch.setattr(package.httpx.Response, "iter_bytes", slowly)
+        patch.setattr(package.httpx.Response, "aiter_bytes", slowly)
         with package.telling() as told:
             assert package.install(tmp_path) is None
         assert "10 minutes" in told.reason
         assert clock[0] == 600
     assert package.install(tmp_path).exists()
+
+
+def test_download_deadline_while_receiving_headers(server, monkeypatch):
+    pin, asked = server
+    monkeypatch.setattr(package, "DOWNLOAD_SECONDS", 1)
+    with pytest.raises(package.DownloadDeadline):
+        package.download(pin["url"].replace("/podssh", "/headers"))
+    assert asked == ["/headers"]
+
+
+def test_download_from_running_event_loop(tmp_path, server):
+    import asyncio
+
+    async def install():
+        return package.install(tmp_path)
+
+    assert asyncio.run(install()).is_file()
