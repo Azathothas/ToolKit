@@ -40,7 +40,7 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "e7e809b42c2ed4e9238e701c53076323b67e49f83e482ea3e52bafaceaa8f194"  # PinnedSha256
+KIT_DIGEST = "fe6e59462804f829992f724a05a62809fef4a1ae2fa5a4713c8eed8fc85a15a3"  # PinnedSha256
 STAGE_DIGEST = "16d694ba0c2db56da475724c55ee3bafe2cc3376f079ce69e9c8c6cfc43b8d60"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
@@ -90,20 +90,36 @@ KIT_OLDER_EXIT = 77
 
 
 def route_settings(home, args):
-    from .podssh_login import settings
-
-    profile = settings(home)
     via = getattr(args, "via", None)
     if not via and getattr(args, "net", None) == "passt":
         via = "out"  # The command line wins over a saved way, and passt has only this one.
-    via = via or environment_route() or profile.get("guest_via", "out")
-    fallback = getattr(args, "guest_fallback", profile.get("guest_fallback", True))
-    if getattr(args, "no_fallback", False):
-        fallback = False
+    via = via or environment_route()
+    fallback = False if getattr(args, "no_fallback", False) else getattr(args, "guest_fallback", None)
+    if not via or fallback is None:
+        profile = saved_route(home)
+        via = via or profile.get("guest_via", "out")
+        fallback = profile.get("guest_fallback", True) if fallback is None else fallback
     require(type(fallback) is bool, "Invalid guest_fallback in config.toml. Use true or false.")
     require(via in ("warp", "out"), "Invalid guest_via in config.toml. Choose warp or out.")
     require(getattr(args, "net", None) != "passt" or via != "warp", "WARP needs podnet. Omit --net passt.")
     return {"via": via, "fallback": fallback}
+
+
+def saved_route(home):
+    """[dot_bridge.compute] of the profile. A file that nobody can read may ask for WARP without fallback, so a guest
+    never starts on the readable way because of it."""
+    from .podssh_login import read_settings
+
+    try:
+        return read_settings(home)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise BridgeError(
+            f"Cannot read {home / 'config.toml'} ({type(exc).__name__}), which can hold guest_via and guest_fallback. "
+            "Repair the file, or give both --via and --no-fallback.",
+            code="invalid_input",
+        ) from exc
 
 
 def route_option(cfg=None):

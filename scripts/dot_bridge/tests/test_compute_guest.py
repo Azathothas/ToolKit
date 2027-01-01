@@ -348,3 +348,21 @@ def test_the_command_line_wins_over_the_saved_way_for_passt(tmp_path, monkeypatc
     assert guest.route_settings(tmp_path, SimpleNamespace(net="passt"))["via"] == "out"
     with pytest.raises(BridgeError, match="WARP needs podnet"):
         guest.route_settings(tmp_path, SimpleNamespace(net="passt", via="warp"))
+
+
+@pytest.mark.parametrize("fault", ["damaged", "busy"])
+def test_an_unreadable_config_never_opens_the_readable_way(tmp_path, monkeypatch, fault):
+    """It can hold guest_via and guest_fallback. The guest would run without them, and nobody would hear of it."""
+    from dot_bridge import fileio
+
+    path = tmp_path / "config.toml"
+    path.write_text('[dot_bridge.compute]\nguest_via="warp"\nguest_fallback=false\n' + "[" * (fault == "damaged"))
+    if fault == "busy":
+        monkeypatch.setattr(fileio, "read_shared", Mock(side_effect=PermissionError(13, "busy")))
+    for given in ({}, {"via": "warp"}, {"no_fallback": True}):
+        with pytest.raises(BridgeError) as refused:
+            guest.route_settings(tmp_path, SimpleNamespace(**given))
+        assert str(path) in str(refused.value) and refused.value.code == "invalid_input"
+    for given in ({"via": "warp", "no_fallback": True}, {"via": "warp", "guest_fallback": False}):
+        found = guest.route_settings(tmp_path, SimpleNamespace(**given))
+        assert found == {"via": "warp", "fallback": False}  # Nothing is left to read, for example for a replacement.
