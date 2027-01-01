@@ -371,12 +371,12 @@ def no_promise(home, worker, row, grant, now, lead, living=None):
     return None
 
 
-def pause_window(home, worker, row, grant, now, living=None):
+def pause_window(home, worker, row, grant, now, living=None, setting=None):
     """For a kept lease: when it ends if the PC goes off now, and the least time left or why there is none."""
     until = promised(row)
     if row.get("state") != "running" or until is None or min(until, grant) <= service_time(now):
         return {}
-    lead = keep_lead(row["compute"]["keep"], home)
+    lead = row["compute"]["keep"].get("lead_seconds") or (setting or profile_lead(home))[0] or KEEP_LEAD_S
     why = no_promise(home, worker, row, grant, now, lead, living)
     return {"ends_if_pc_off_at": utc(grant), **({"least_left_reason": why} if why else {"least_left_seconds": lead})}
 
@@ -1719,7 +1719,7 @@ def reap_running(manager, worker, *, dry_run):
         return True
 
 
-def projection(home, worker, row, *, launcher=None, timer_state=None, holder_profile=None, living=None):
+def projection(home, worker, row, *, launcher=None, timer_state=None, holder_profile=None, living=None, setting=None):
     from .compute_admission import unfinished
     from .compute_maintenance import held, publication_notice
     from .compute_platform import shown_routes
@@ -1769,7 +1769,8 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out.update(row_lifetime(row, member["grant"], now))
         out["lifetime"] = lifetime_text(row, deadline, now)
         if (until := promised(row)) is not None and until > service_time(now):
-            out.update(pause_window(home, worker, row, member["grant"], now, living))
+            setting = setting or profile_lead(home)
+            out.update(pause_window(home, worker, row, member["grant"], now, living, setting))
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
         if warning := expiry_warning(row, deadline, now, worker):
             out["warning"] = warning
@@ -1778,7 +1779,7 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out["age_seconds"] = max(0, int(now - row["create_at"]))
         if isinstance(since := compute_machine.platform_start(row), (int, float)):
             out["platform_up_seconds"] = max(0, int(now - since))
-    if "ttl_seconds" in member and (text := profile_lead(home)[1]):
+    if "ttl_seconds" in member and (text := (setting or profile_lead(home))[1]):
         out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
     if quiet_deadline(member) > service_time(now):
         out["quiet_until"] = utc(member["quiet_until"])

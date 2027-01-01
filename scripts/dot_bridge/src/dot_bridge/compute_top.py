@@ -92,11 +92,11 @@ def workers_on(home):
         return None
 
 
-def machine(home, profile, handle, row, now, workers=None):
+def machine(home, profile, handle, row, now, workers=None, setting=None):
     """One machine for the answer. Every key is always there, and null is a value that nobody knows."""
     from .compute_guest import runs_old_kernel
 
-    lease = projection(home, handle, row)
+    lease = projection(home, handle, row, setting=setting)
     seen = lease["machine"] or {}
     name = lease["name"] or handle
     age = seen.get("observed_seconds_ago")
@@ -169,7 +169,7 @@ def machine(home, profile, handle, row, now, workers=None):
     }
 
 
-def profile_machines(place, profile, now):
+def profile_machines(place, profile, now, warnings=None):
     from .env_access import Environments
 
     machines = []
@@ -187,11 +187,17 @@ def profile_machines(place, profile, now):
     except Exception as exc:  # noqa: BLE001
         rows, unread = {}, {"leases": getattr(exc, "code", type(exc).__name__)}
     workers = workers_on(place) if rows else {}
+    from .compute_lifecycle import profile_lead
+
+    setting = profile_lead(place) if rows else None  # Once for all its leases.
+    if warnings is not None and setting and setting[1]:
+        warnings.append(f"{profile}: {setting[1]}")
     for handle, row in rows.items():
         if not isinstance(row.get("compute"), dict) or row["compute"].get("class") != "dot_draft":
             continue
         try:
-            one = machine(place, profile, handle, row, now, None if workers is None else workers.get(handle, 0))
+            count = None if workers is None else workers.get(handle, 0)
+            one = machine(place, profile, handle, row, now, count, setting)
             table({"machines": [one], "errors": {}})  # A damaged value shows here and costs only this lease.
             machines.append(one)
         except Exception as exc:  # noqa: BLE001
@@ -201,17 +207,15 @@ def profile_machines(place, profile, now):
 
 def look(home, *, only=False):
     """The answer of `compute top`: all machines, and the profiles whose records could not be read."""
-    from .compute_lifecycle import pause_summary, profile_lead
+    from .compute_lifecycle import pause_summary
 
     now, machines, errors, warnings = time.time(), [], {}, []
     for place, profile in homes(home).items():
         if only and place != home:
             continue
-        rows, unread = profile_machines(place, profile, now)
+        rows, unread = profile_machines(place, profile, now, warnings)
         machines.extend(rows)
         errors.update(unread)
-        if rows and (text := profile_lead(place)[1]):
-            warnings.append(f"{profile}: {text}")
     machines.sort(key=lambda m: (m["profile"], m["name"] or "~", m["handle"]))
     out = {"schema": SCHEMA, "at": utc(now), "machines": machines, "errors": errors, **pause_summary(machines)}
     return {**out, "setting_warnings": warnings} if warnings else out
