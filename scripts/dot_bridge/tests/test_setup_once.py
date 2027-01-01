@@ -227,6 +227,24 @@ def test_a_lost_first_request_that_comes_late_starts_nothing(cloud, machine, cut
 
 
 @LINUX
+@pytest.mark.parametrize("retry_second", [False, True])
+def test_a_late_first_start_after_a_different_setup(cloud, machine, cut_before_start, retry_second):
+    handle = cloud.lease("box")
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "first", b"echo first >> count")
+    [late] = cut_before_start
+    if retry_second:
+        cut_before_start.clear()
+        with pytest.raises(Gone):
+            setup(cloud.manager, handle, "second", b"echo second >> count")
+    assert setup(cloud.manager, handle, "second", b"echo second >> count")["exit_code"] == 0
+    with pytest.raises(BridgeError) as refused:
+        late()
+    assert refused.value.code == "request_used"
+    assert (machine.home / "count").read_text() == "second\n"
+
+
+@LINUX
 @pytest.mark.parametrize("disk", ["another", "no mark", "in the record"])
 def test_a_setup_never_starts_by_itself_on_a_disk_that_can_be_another(
     cloud, machine, setup_transport, cut_before_start, disk

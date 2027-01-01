@@ -799,6 +799,19 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             and (once_on is None or retry_failed or prior.get("result", {}).get("state") == "not_started")
         ):
             attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
+        current = attempts[digest]
+        if current is not prior:
+            # Capture older attempts under the lease record lock. Keep the list across a lost dispatch.
+            supersedes = [
+                other["request_id"]
+                for key, other in attempts.items()
+                if key != digest
+                and other.get("request_id")
+                and other.get("phase") != "received"
+                and "result" not in other
+            ]
+            if supersedes:
+                current["supersedes"] = supersedes
         if limit and attempts[digest]["phase"] == "prepared":
             attempts[digest].update(phase="prepared_with_timeout", timeout_s=limit)
 
@@ -843,6 +856,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         current = member["setup_requests"][digest]
         if current["request_id"] == request:
             current["phase"] = "received"
+            current.pop("supersedes", None)
 
     def question():
         job, code = ask(manager, lease, "setup_request", request_id=request)
@@ -856,6 +870,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
 
     again = {"expected_history": attempt.get("history")}
+    if attempt.get("supersedes"):
+        again["supersedes"] = attempt["supersedes"]
     if once_on is not None:
         again.update(expected_disk=once_on, require_disk=True)
     try:

@@ -493,9 +493,11 @@ def setup_history(spec):
         return load(path)
 
 
-def reserve_request(directory, request):
+def reserve_request(directory, request, supersedes=()):
     """Keep a receipt after job history expires. The caller holds the start lock."""
-    if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
+    if not isinstance(supersedes, (list, tuple)) or not all(
+        isinstance(item, str) and re.fullmatch("[0-9a-f]{32}", item) for item in (request, *supersedes)
+    ):
         raise Refused("invalid_request_id", "Use a start request ID of 32 lowercase hexadecimal digits.")
     try:
         (directory / request).touch(mode=0o600, exist_ok=False)
@@ -504,6 +506,9 @@ def reserve_request(directory, request):
             "request_used",
             f"Start request {request} was already received. Inspect the retained runs with dot_bridge compute job list --json.",
         ) from None
+    for older in supersedes:
+        with suppress(FileExistsError):
+            (directory / older).touch(mode=0o600, exist_ok=False)
     sync_directory(directory)
 
 
@@ -596,7 +601,7 @@ def start_job(spec, program=None):
                 pinned = Path(f"/proc/self/fd/{fd}")
                 if "expected_history" in spec and load(pinned / ".history").get("history") != spec["expected_history"]:
                     raise Refused("setup_history_changed", "The original job history is missing or has moved.")
-                reserve_request(pinned, spec["request_id"])
+                reserve_request(pinned, spec["request_id"], spec.get("supersedes", ()))
             finally:
                 os.close(fd)
         job = root / name
