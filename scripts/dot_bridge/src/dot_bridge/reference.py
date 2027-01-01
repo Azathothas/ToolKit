@@ -3665,10 +3665,14 @@ the machine ends with its files. Copies already saved to this PC survive. Before
 the service grants at most 6 hours from renewal. Use `dot_bridge compute save NAME` before a longer absence.
 
 While this PC is on and renewal succeeds, the timer normally keeps at least 3 hours left, within one timer visit.
+The reports promise this only while it holds and otherwise say why not, for example a keep that ends before the
+grant, a failed renewal or no running timer.
 A timed keep stops renewing once the grant covers its requested end. The keep and status reports show the current
 grant end and renewal lead. Top and doctor show the earliest end. Set `keep_lead = "5h"` under
 `[dot_bridge.compute]` in the profile's `config.toml`, or use `dot_bridge compute keep NAME --renew-below 5h`
-to override it for one lease. Use a duration from `30m` through `330m`.
+to override it for one lease. Use one number with one unit from `30m` through `330m`. A later `keep` keeps the
+lead of the lease until `--off`. A wrong `keep_lead` in the file is not used: 3 hours apply, and status, top and
+doctor show a warning. `extend --all` lists an ending, replaced or expired lease as skipped.
 
 ### Lease expiry warnings
 
