@@ -1902,7 +1902,7 @@ def commit_beside_others(manager, worker, before, timer):
     for attempt in range(1, compute_lifecycle.ROW_CHANGE_TRIES + 1):
         seen = (manager.record(worker) or before)["compute"].get("checks_completed_at")
         if seen != before["compute"].get("checks_completed_at"):
-            wait_for_timer(manager, worker, timer)  # The newer checks of the other process need a visit after them, too.
+            wait_for_timer(manager, worker, timer)  # Newer checks need a visit after them, too.
         try:
             return commit(manager, worker, before)
         except LeaseRowChanged as exc:
