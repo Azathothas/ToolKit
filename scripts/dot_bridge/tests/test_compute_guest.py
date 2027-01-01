@@ -230,7 +230,11 @@ def test_via_warp_restart_records_engine_and_way(monkeypatch, network, route):
     guest.command(
         manager, SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, size=None, ram_percent=None)
     )
-    assert (member["guest_net"], member["guest_engine"]) == ("warp", "router")
+    from dot_bridge.compute_replace_candidates import guest_options
+
+    # The network of the guest stays podnet. The way it takes is `guest_route`.
+    assert (member["guest_net"], member["guest_engine"]) == ("podnet", "router")
+    assert member["guest_route"]["way"] == "warp" and guest_options(member)["via"] == "warp"
 
 
 def test_via_choice(tmp_path, monkeypatch):

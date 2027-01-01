@@ -965,3 +965,26 @@ def test_timer_route_read_is_bounded_on_the_machine(tmp_path, monkeypatch):
     ready.write_text(json.dumps(state))
     guest.refresh_route(manager, HANDLE, row)
     assert member["guest_route"]["way"] == "out"
+
+
+def test_a_strict_guest_on_warp_is_drilled_as_strict(lease, monkeypatch):  # noqa: F811
+    seen = []
+
+    def remote(manager, worker, row, route, argv, check=True, **kwargs):
+        seen.append(argv)
+        return nothing_works(manager, worker, row, route, argv, check, **kwargs)
+
+    strict_guest = {"persistent": True, "via": "warp", "fallback": False}
+    row = admitted_row(lease, guest_options=strict_guest, guest_node=dict(NODE), guest_net="podnet")
+    row["compute"].update(guest_route={"way": "warp", "since": 1}, admission="certifying")
+    monkeypatch.setattr(guest, "execute", lambda *a: "{}")
+    monkeypatch.setattr(admission, "remote", remote)
+    monkeypatch.setattr(admission, "clock_check", lambda sample: None)
+    monkeypatch.setattr(admission, "proof", Mock())
+    monkeypatch.setattr(admission, "certify", Mock())
+    monkeypatch.setattr(node, "enroll", Mock())
+    monkeypatch.setattr(admission.subprocess, "run", Mock())
+    lease.m._store(HANDLE, row)
+    admission.certification(lease.m, HANDLE, row)
+    drills = [argv for argv in seen if argv[:3] == ["sh", "-s", "--"]]
+    assert drills and drills[0][-1] == "strict"
