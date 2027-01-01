@@ -844,6 +844,19 @@ def test_collector_compacts_each_module_in_one_parse(monkeypatch, tmp_path):
     parse(program)
 
 
+def test_collector_goes_through_the_program_without_its_bare_names(monkeypatch):
+    import ast
+
+    walk, slow, fast = ast.walk, [], []
+    nodes_of = compute_save.nodes_of
+    monkeypatch.setattr(ast, "walk", lambda tree: pytest.fail("the slow walk"))
+    monkeypatch.setattr(compute_save, "nodes_of", lambda tree: (fast.append(1) or node for node in nodes_of(tree)))
+    found = compute_save.collector()
+    monkeypatch.setattr(compute_save, "nodes_of", lambda tree: (slow.append(1) or node for node in walk(tree)))
+    assert compute_save.collector() == found
+    assert len(fast) < len(slow) / 2
+
+
 def test_collector_compacts_indentation_without_serializing_syntax_trees(monkeypatch):
     import ast
 

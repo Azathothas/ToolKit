@@ -312,11 +312,29 @@ def go_on(manager, lease, directory, rows, retiring, *, skip_copy=False, credent
 NOT_FOR_A_SAVE = {"search_source", "tool_source", "source_of", "tool_folder", "of_a_tool", "pip_files", "tool_file"}
 
 
+# Most nodes of a program are names and operators. They hold no text and no block.
+_BARE = (ast.Name, ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.alias, ast.Pass)
+
+
+def nodes_of(tree):
+    """`ast.walk` without the bare nodes, in no promised order: each save goes through the whole program."""
+    left = [tree]
+    while left:
+        node = left.pop()
+        yield node
+        for name in node._fields:
+            value = getattr(node, name, None)
+            if type(value) is list:
+                left += [item for item in value if isinstance(item, ast.AST) and not isinstance(item, _BARE)]
+            elif isinstance(value, ast.AST) and not isinstance(value, _BARE):
+                left.append(value)
+
+
 def program_of(module):
     """The text of a program for the machine without its comments: a command of Windows has a limit."""
     text = Path(module.__file__).read_text(encoding="utf-8")
     drop, keep, continuation = set(), set(), set()
-    for node in ast.walk(ast.parse(text)):
+    for node in nodes_of(ast.parse(text)):
         if isinstance(node, ast.FunctionDef) and node.name in NOT_FOR_A_SAVE:
             first = min([node.lineno, *(mark.lineno for mark in node.decorator_list)])
             drop.update(range(first, node.end_lineno + 1))
