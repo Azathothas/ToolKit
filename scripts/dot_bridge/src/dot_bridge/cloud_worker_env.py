@@ -50,6 +50,7 @@ from typing import Any
 import httpx
 from filelock import Timeout
 
+from . import wire
 from .cache import remember
 from .profile_locks import FileLock
 from .profile_paths import make_directory
@@ -3570,7 +3571,9 @@ def bootstrap(
     mode = "reuse" if install_script is None else "install"
     if install_script is None:
         spec = asb.unary(
-            "EnvironmentService/ReadEnvironmentSpec", {"environment_id": env_id}, timeout=min(60.0, remaining())
+            wire.table("asb.methods")["READ_ENVIRONMENT_SPEC"],
+            {"environment_id": env_id},
+            timeout=min(60.0, remaining()),
         )
         spec = _field(spec, "spec") if isinstance(_field(spec, "spec"), dict) else {}
         install_script = _field(spec, "install_script")

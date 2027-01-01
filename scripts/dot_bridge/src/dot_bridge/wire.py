@@ -91,6 +91,18 @@ def _check_prefix(value: Any) -> str | None:
     return None if isinstance(value, str) and _PREFIX_RE.match(value) else "a /package. prefix ending in '.'"
 
 
+def _check_running_phase(value: Any) -> str | None:
+    if value == "PHASE_DELETED":
+        return "a running phase distinct from PHASE_DELETED"
+    return _check_name(value)
+
+
+def _check_field_path(value: Any) -> str | None:
+    if isinstance(value, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)*", value):
+        return None
+    return "a dot-separated field path inside spec"
+
+
 def _check_header(value: Any) -> str | None:
     return None if isinstance(value, str) and _HEADER_RE.match(value) else "an HTTP header token"
 
@@ -178,6 +190,8 @@ ASB_METHODS: dict[str, str] = {
     "FORK": "ThreadService/Fork",
     "UPDATE_CONFIG": "ThreadService/UpdateConfig",
     "UPDATE_THREAD_SETTINGS": "ThreadService/UpdateThreadSettings",
+    "READ_ENVIRONMENT_SPEC": "EnvironmentService/ReadEnvironmentSpec",
+    "RESUME_MANAGED_ENVIRONMENT": "EnvironmentService/ResumeManagedEnvironment",
     "EXECUTE_COMMAND": "EnvironmentService/ExecuteCommand",
     "READ_FILE": "EnvironmentService/ReadFile",
     "WRITE_FILE": "EnvironmentService/WriteFile",
@@ -209,6 +223,9 @@ TURN_STATUS_CLASSES = frozenset({"completed", "interrupted", "failed", "in_progr
 
 _SPECS: dict[str, _Spec] = {
     "asb.base_url": _Spec("scalar", "https://codex-cloud-backend.chatgpt.com/grpc", _check_url),
+    "asb.lease_end_path": _Spec("scalar", "leaseExpiresAt", _check_field_path),
+    "asb.lease_running_phase": _Spec("scalar", "PHASE_RUNNING", _check_running_phase),
+    "asb.lease_state_path": _Spec("scalar", "phase", _check_field_path),
     "asb.method_prefix": _Spec("scalar", ASB_METHOD_PREFIX, _check_prefix),
     "asb.methods": _Spec("fixed", ASB_METHODS, _check_rpc),
     "asb.originator": _Spec("scalar", "Codex Desktop", _check_text),

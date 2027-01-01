@@ -1810,17 +1810,11 @@ class AsbClient:
     def _headers(self, *, accept: str = "application/json") -> tuple[dict[str, str], str]:
         self._pin.check(self.auth.read(refresh_if_expired=False))
         creds = self._pin.check(self.auth.read(refresh_if_expired=True))
-        names = wire.table("asb.headers")
-        headers: dict[str, str] = {
-            "Authorization": f"Bearer {creds.access_token}",
-            names["account_id"]: creds.account_id,
-            names["product_sku"]: str(wire.value("asb.product_sku")),
-            names["originator"]: self.originator,
-            "User-Agent": self.user_agent,
-            "Content-Type": "application/json",
-            "Accept": accept,
-            "Accept-Encoding": "identity",
-        }
+        settings = wire.active()
+        names = settings.value("asb.headers")
+        headers = asb_headers(settings, self.user_agent, self.originator, accept)
+        headers["Authorization"] = f"Bearer {creds.access_token}"
+        headers[names["account_id"]] = creds.account_id
         if creds.claims.chatgpt_account_is_fedramp:
             headers[names["fedramp"]] = "true"
         return headers, creds.access_token
@@ -5302,3 +5296,41 @@ class AsbTurnDriver:
             self._status = TURN_AWAITING_TOOLS
             self._last_tool_at = self._clock()
         self._emit(TurnEvent(type="tool_call", tool_call=call))
+
+
+def asb_headers(settings, user_agent, originator, accept):
+    names = settings.value("asb.headers")
+    return {
+        names["product_sku"]: settings.value("asb.product_sku"),
+        names["originator"]: originator,
+        "User-Agent": user_agent,
+        "Content-Type": "application/json",
+        "Accept": accept,
+        "Accept-Encoding": "identity",
+    }
+
+
+def keeper_tables(user_agent: str) -> list[dict]:
+    """Project the measured and optional replacement ASB contracts, without credentials."""
+    current = wire.active()
+    if current.error:
+        raise wire.WireError(current.error)
+    tables = []
+    for settings in (current, wire.DEFAULT_WIRE):
+        get = settings.value
+        methods = get("asb.methods")
+        generation = dict(
+            base_url=get("asb.base_url"),
+            prefix=get("asb.method_prefix"),
+            read=methods["READ_ENVIRONMENT_SPEC"],
+            resume=methods["RESUME_MANAGED_ENVIRONMENT"],
+            headers=asb_headers(settings, user_agent, get("asb.originator"), "application/json"),
+            account_header=get("asb.headers")["account_id"],
+            fedramp_header=get("asb.headers")["fedramp"],
+            end_path=["spec", *get("asb.lease_end_path").split(".")],
+            running_phase=get("asb.lease_running_phase"),
+            state_path=["spec", *get("asb.lease_state_path").split(".")],
+        )
+        if generation not in tables:
+            tables.append(generation)
+    return tables

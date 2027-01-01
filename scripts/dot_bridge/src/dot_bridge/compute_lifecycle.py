@@ -15,6 +15,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from . import wire
 from . import compute_machine, compute_switch
 from .compute_draft import (
     check_row,
@@ -207,7 +208,7 @@ def lifetime(allocated, ttl, grant, now, *, requested=None):
 def machine_spec(manager, row):
     """The service's specification of this machine. It holds the installer that the machine was made with."""
     env = row["environment_id"]
-    reply = manager.asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
+    reply = manager.asb.unary(wire.table("asb.methods")["READ_ENVIRONMENT_SPEC"], {"environment_id": env}, timeout=20)
     spec = field(reply, "spec")
     # The request names the environment. The reply carries no environment id in the sampled responses
     # (MEASURED 2026-12-18); if one is present it must match. A draft's spec names its own source config and
@@ -222,8 +223,14 @@ def machine_spec(manager, row):
     return spec
 
 
+def spec_grant(spec):
+    for part in wire.value("asb.lease_end_path").split("."):
+        spec = field(spec, re.sub(r"(?<!^)(?=[A-Z])", "_", part).lower())
+    return timestamp(spec)
+
+
 def grant_deadline(manager, row):
-    return timestamp(field(machine_spec(manager, row), "lease_expires_at"))
+    return spec_grant(machine_spec(manager, row))
 
 
 def checkpoint_margin(row):
@@ -679,7 +686,9 @@ def ask_to_renew(manager, row, grant):
     nor the machine is one of the moment (RenewalRefused): the lease goes on, and the next try decides."""
     try:
         manager.asb.unary(
-            "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
+            wire.table("asb.methods")["RESUME_MANAGED_ENVIRONMENT"],
+            {"environment_id": row["environment_id"]},
+            timeout=20,
         )
     except AsbRpcError as exc:
         rpc = str(exc.rpc_code or "").upper()

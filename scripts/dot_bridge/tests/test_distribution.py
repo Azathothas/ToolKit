@@ -71,6 +71,11 @@ def test_wheel_without_checkout(tmp_path):
     } <= {f.name for f in files}
     (sdist,) = tmp_path.glob("*.tar.gz")
     with zipfile.ZipFile(wheel) as archive, tarfile.open(sdist) as tar:
+        keeper = "dot_bridge/data/cloud_worker/keeper/"
+        assert [name for name in archive.namelist() if name.startswith(keeper)] == [keeper + "keeper.sha256"]
+        (metadata,) = (name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+        needs = [line for line in archive.read(metadata).decode().splitlines() if "cryptography" in line]
+        assert not needs  # Only the sealing of a keeper needs it, and no installation can use that yet.
         cert = "dot_bridge/guest_kit/isrg-root-x1.crt"
         assert archive.read(cert) == (ROOT / "src" / cert).read_bytes()
         for file in files:

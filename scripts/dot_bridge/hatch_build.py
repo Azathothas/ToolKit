@@ -71,6 +71,7 @@ class ResourceHook(BuildHookInterface):
             "start-skill.md",
             "lease-sshd.py",
             "lease-sshd.conf",
+            "keeper/keeper.sha256",  # The compiled files (10 MB) stay out: nothing installed uses them.
             "relay/main.go",
             "relay/session.go",
             "relay/session.go.gz.b64",
