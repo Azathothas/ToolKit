@@ -1479,3 +1479,14 @@ def test_direct_environment_keeps_refusal_headers(lease, monkeypatch, body_failu
             target.service.read_file(target.env_id, "/workspace/file")
     assert caught.value.status_code == 403
     _assert_sample(lease, True)
+
+
+def test_the_replacement_of_a_lost_guest_keeps_its_way_and_its_ban_on_fallback(leaving):
+    from dot_bridge.compute_replace_candidates import guest_options
+    from dot_bridge.compute_replace_lost import template
+
+    leaving.row["compute"]["guest_options"] = {"net": "podnet", "via": "warp", "fallback": False}
+    leaving.m._store(HANDLE, leaving.row)
+    assert leaving.reap()[1] == 0
+    asked = guest_options(template(leaving.m, HANDLE))  # What the start of the fresh lease asks for.
+    assert (asked["via"], asked["fallback"]) == ("warp", False)
