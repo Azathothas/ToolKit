@@ -540,8 +540,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             from .compute_draft import other_build
             from .compute_lifecycle import projection
 
-            item.update(
-                compute=projection(
+            view = read(
+                "record " + handle,
+                lambda handle=handle, lease=lease: projection(
                     home,
                     handle,
                     lease,
@@ -556,8 +557,13 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                     off=off,
                     clone_lookup=clone_lookup,
                 ),
-                profile=profile or "current",
+                None,
             )
+            item["profile"] = profile or "current"
+            if view is not None:
+                item["compute"] = view
+            else:  # A damaged value costs only the facts of this lease, not the list of all others.
+                item["reason"] = "A value in the record of this lease could not be read."
             if other_build(lease):
                 command = None
                 item.update(action_argv=None, reason="Made by another build of dot_bridge. Manage it with that build.")

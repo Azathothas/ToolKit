@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: 0BSD
+import json
 import os
 from types import SimpleNamespace
 
 import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_top import facts
 
 from dot_bridge import cloud_slots, owned_compute, worker_plane
 from dot_bridge.container_lock import ContainerLock, compute_root, _hash
@@ -486,3 +489,23 @@ def test_a_listing_of_configurations_finishes_a_release_without_a_request(tmp_pa
     monkeypatch.setattr(worker_plane.EnvService, "status", lambda *a, **kw: pytest.fail("asked the service"))
     reconcile(manager, slot.dir.parent, ask=False)
     assert slot.holder() == held
+
+
+def test_a_damaged_value_costs_only_its_own_lease(lease, capsys):  # noqa: F811
+    """`compute list` ended with the bare name of the missing key, for all leases of the profile."""
+    from dot_bridge import cli
+
+    m, other = lease.m, "env-" + "2" * 32
+    row = facts(m)
+    damaged = json.loads(json.dumps(row))
+    damaged["compute"].update(alias="damaged", generation=other)
+    del damaged["compute"]["machine"]["disk_used_bytes"]
+    m._store(other, damaged)
+    for words in ([], ["--json"]):
+        code = cli.main(["--codex-home", str(m.home), "compute", "list", "--offline", *words])
+        said = capsys.readouterr()
+        assert code == 1 and "dev" in said.out
+    report = json.loads(said.out)
+    rows = {r["name"]: r for r in report["resources"] if r["kind"] == "lease"}
+    assert rows[HANDLE]["compute"]["name"] == "dev" and "compute" not in rows[other]
+    assert "could not be read" in rows[other]["reason"] and "record " + other in report["errors"]
