@@ -20,6 +20,7 @@ REMOTE_PROGRAMS = {
     "compute_clone_activate",
     "compute_clone_link",
     "compute_clone_packages",
+    "compute_spec_guest",  # Runs on the lease. Reads only the folder that job_remote gave its job.
     "copy_files",  # Bundled for a standalone endpoint. Reads its system and profile state locations.
     "env_docker_guest",
     "job_remote",

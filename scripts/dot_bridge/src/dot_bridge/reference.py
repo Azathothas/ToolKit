@@ -133,8 +133,8 @@ After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The serv
 Doctor checks approved drafts at 30-second intervals. Explicit garbage collection can check sooner.
 After a change of sign-in, `dot_bridge compute list` and doctor name the reservations left behind under `previous_reservations`. The new sign-in cannot verify them.
 When admission finds a dead worker or session, it checks for a deleted container. Process exit and elapsed time alone never return a durable slot.
-Online listings, doctor and configuration deletion return a reservation when the service confirms deletion. Offline views leave it alone.
-If the service cannot confirm its state, run `dot_bridge compute reservations`, then `dot_bridge compute reservations --release REF`. Check the holder and verify the container is gone before repeating with `--yes`. This releases only that local claim.
+`dot_bridge compute list`, doctor and the deletion of a configuration return a reservation when the service confirms deletion. Offline views leave it alone.
+If the service cannot confirm its state, run `dot_bridge compute reservations`, then `dot_bridge compute reservations --release REF`. Check the holder and verify the container is gone before repeating with `--yes`. This releases only that local claim. A lease record that cannot be read keeps its slot and is named under `errors`.
 Run `dot_bridge compute list --json` to see the verified holder, profile, acquisition time and owner liveness. Unknown means the evidence is missing or ambiguous.
 Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspection alone cannot release it."""
 
@@ -3029,7 +3029,7 @@ rules = "Keep release artifacts under /workspace/outputs"
 and whether the source or an included file has changed. `dot_bridge compute apply dev --dry-run`
 checks the guest and skips user shell proofs. Ordinary apply executes those proofs. Use only machine files you trust. Run
 `dot_bridge compute apply dev` to apply the verified inputs or the saved copy if the source is absent.
-Recover a reusable TOML definition with `dot_bridge compute spec show dev --file > recovered.toml` while the
+Print a reusable TOML definition with `dot_bridge compute spec show dev --file`, and redirect it to a file, while the
 profile still has the lease record. Included files travel as base64 in each file table and receive the same input checks.
 After editing a file, review its inputs and select it again with `dot_bridge compute apply dev --spec build.toml`. Select one part with `dot_bridge compute apply dev --only "step smoke"`.
 Guest commands have a 30-minute default deadline. A step or repository can set `timeout` for its setup and proof.

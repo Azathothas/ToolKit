@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=eeb7d39e60174ca2751ae0239b4c19ff7132b262eacdaca82c5279ad6e6427fa -->
+<!-- bridge-sha256: PinnedSha256=a122a8e35f745aa45e0631c69cf818b62435fc49c3439b00155b8dc09e60cfe1 -->
 
 # dot-bridge-operator
 
@@ -3040,6 +3040,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/setup-cloud.json` | `Setup and client` | `install_mcp` | `Cloud setup stamp` |
 | `D/setup-cloud.lock` | `Setup and client` | `install_mcp` | `Background setup serialization` |
 | `D/setup.lock` | `Setup and client` | `install_mcp` | `Configuration updates` |
+| `D/specs/{name}.toml` | `Workers and cloud` | `compute_spec` | `Named machine file for compute up and apply.` |
 | `D/stop-{instance}` | `Managed gateway, remote plan and logs` | `gateway` | `Stop signal` |
 | `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
 | `D/tailnet/left/{handle}.json` | `Tailnet` | `direct_tailnet` | `A node that tailnet reap still has to delete` |

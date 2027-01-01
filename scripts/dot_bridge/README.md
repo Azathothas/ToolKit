@@ -1459,6 +1459,11 @@ After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The serv
 
 
 Doctor checks approved drafts at 30-second intervals. Explicit garbage collection can check sooner.
+After a change of sign-in, `dot_bridge compute list` and doctor name the reservations left behind under `previous_reservations`. The new sign-in cannot verify them.
+When admission finds a dead worker or session, it checks for a deleted container. Process exit and elapsed time alone never return a durable slot.
+`dot_bridge compute list`, doctor and the deletion of a configuration return a reservation when the service confirms deletion. Offline views leave it alone.
+If the service cannot confirm its state, run `dot_bridge compute reservations`, then `dot_bridge compute reservations --release REF`. Check the holder and verify the container is gone before repeating with `--yes`. This releases only that local claim. A lease record that cannot be read keeps its slot and is named under `errors`.
+Run `dot_bridge compute list --json` to see the verified holder, profile, acquisition time and owner liveness. Unknown means the evidence is missing or ambiguous.
 Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspection alone cannot release it.
 
 ### Tailnet (opt-in)
@@ -3030,6 +3035,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--persistent-tailnet` | `at most one in group 1` | `Require persistent tagged UML enrollment.` |
 | `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `--usable` | `optional` | `Return when a verified guest SSH route is usable. Remaining checks continue on this PC.` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--direct-tailnet` | `optional` | `Let the container reach your tailnet over direct UDP, through a node that the service runs beside it. Faster than its own Tailscale, but the whole internet of the container then depends on that node.` |
 | `--ttl TTL` | `optional, default 2h` | `Lifetime to ask the service for, from allocation, for example 90m. The timer renews the service grant up to then. The lease ends with the last grant, which can be later.` |
@@ -3047,12 +3053,82 @@ dot_bridge compute up dev --ttl 2h --json
 | `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
 | `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
+| `--spec FILE` | `optional` | `Allocate and configure from a machine file or saved name.` |
+| `--dry-run` | `optional` | `Show machine-file parts before allocation.` |
 | `--download-url HTTPS_URL` | `optional` | `Measure the first 1 MB of an HTTPS object. On up, use with --count.` |
 | `--probe-url HTTPS_URL` | `optional, repeatable` | `Choose an HTTPS endpoint without credentials, query or fragment. Repeat for up to four endpoints. On up, use with --count.` |
 
 A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. 
 
 The outcome can be unknown. Then inspect the lease. Do this before you change the script for a new run.
+
+### compute apply
+
+`Check and apply a lease's machine file.`
+
+```sh
+dot_bridge compute apply dev --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `handle` |
+| `--spec FILE` | `optional` | `Use a different machine file.` |
+| `--only PART` | `optional` | `Select a part or a group such as repo.` |
+| `--dry-run` | `optional` | `Inspect the lease without applying changes.` |
+
+### compute spec
+
+`Inspect machine files.`
+
+```sh
+dot_bridge compute spec list
+```
+
+### compute spec check
+
+`Validate a machine file and its local inputs.`
+
+```sh
+dot_bridge compute spec check build.toml
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `FILE\|NAME` | `required` | `Machine file or saved name.` |
+
+### compute spec list
+
+`List named machine files in this profile.`
+
+```sh
+dot_bridge compute spec list
+```
+
+### compute spec show
+
+`Show the lease's saved machine file and whether its source differs.`
+
+```sh
+dot_bridge compute spec show dev
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--file` | `optional` | `Print a reusable machine file with its saved inputs.` |
+| `NAME` | `required` | `The name or the handle of a compute lease.` |
+
+### compute spec from
+
+`Export a running lease as TOML.`
+
+```sh
+dot_bridge compute spec from dev
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `The name or the handle of a compute lease.` |
 
 ### compute replace
 
@@ -3067,6 +3143,8 @@ dot_bridge compute replace dev --json
 | `--dry-run` | `optional` | `Preview name transfers, group notifications and access blockers.` |
 | `--yes` | `optional` | `Authorize paid candidates and the reviewed handover.` |
 | `--end-old` | `optional` | `End the old lease after final checks. A file saved in the last seconds can be lost.` |
+| `--setup FILE` | `optional` | `Run this script on the copied candidate before moving the name.` |
+| `--setup-timeout DURATION` | `optional` | `Limit replacement setup, for example 10m.` |
 | `[NAME]` | `choose one in group 1` | `The name or the handle of a compute lease.` |
 | `--unfit` | `choose one in group 1` | `Replace the leases currently measured as unfit.` |
 | `--trial PROGRAM` | `optional` | `Run this workspace-relative executable on the candidate and require exit zero.` |
@@ -3199,6 +3277,19 @@ A lease list can answer `busy`. Another command may be storing the first lease t
 This profile inventory reads local journals and checks live bindings. Offline coverage skips configurations and live checks. Expect partial status even when local reads succeed.
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
+
+### compute reservations
+
+`Inspect local reservations and release one whose container cannot be checked.`
+
+```sh
+dot_bridge compute reservations --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--release REF` | `optional` | `Show this exact reservation and how to confirm release.` |
+| `--yes` | `optional` | `Confirm the container is gone and return only its local slot.` |
 
 ### compute assign
 
@@ -7534,7 +7625,8 @@ If enrollment returns HTTP 403, ask the operator. The operator checks tag owners
 R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH steps.
 
 1. Check `dot_bridge compute list --json`. On an occupied slot, read `holder.handle`, `holder.profile` and
-   `holder.kind`. Leave an unverified holder alone.
+   `holder.kind`. Leave an unverified holder alone. Check `acquired_at` and `owner_liveness` before using the
+   reported `inspect_command`. To review a previous sign-in, run `dot_bridge compute reservations` in the holder's profile.
    - Use a separate lease per subagent when draft slots permit.
    - Otherwise the subagents share one guest. Give each a separate tmux window and output directory.
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
@@ -8044,6 +8136,88 @@ the last 200 logs read. Concurrent readers update offsets under `job-cursors.loc
 If the saved offset is unreadable, damaged or past the end of the log, stderr says so and the log starts at byte zero.
 If another program holds the file, the bridge tries for about two seconds after it has printed the log. Then stderr says that the offset was not saved, and the next read can repeat text.
 
+### Machine files
+
+Save this as `build.toml` to install one package.
+
+```toml
+version = 1
+[system]
+packages = ["ripgrep"]
+```
+
+Check it with `dot_bridge compute spec check build.toml`. Preview the new lease with
+`dot_bridge compute up dev --spec build.toml --dry-run`, then omit `--dry-run` to allocate.
+A bare name selects a TOML file in the profile's `.dot_bridge/specs/` directory.
+`dot_bridge compute spec list` lists those names. Explicit allocation flags win over the file.
+An existing `--setup` script runs before the machine-file job.
+
+This example also configures a checkout. Replace the example remote and supply a local
+`project.env` with ordinary settings alongside the TOML file.
+
+```toml
+version = 1
+
+[machine]
+size = "4v24g53d"
+ttl = "2h"
+
+[system]
+packages = ["git", "ripgrep"]
+limits = { nofile = 65536 }
+
+[git]
+name = "Project contributors"
+email = "dev@example.invalid"
+
+[[file]]
+from = "project.env"
+to = "/workspace/project.env"
+mode = "0640"
+
+[[repo]]
+url = "https://example.invalid/project.git"
+path = "/workspace/project"
+ref = "main"
+hooks = ".githooks"
+setup = "make bootstrap"
+proof = "test -f .bootstrap-complete"
+
+[[step]]
+name = "smoke"
+cwd = "/workspace/project"
+run = "make smoke && touch /workspace/smoke-passed"
+proof = "test -f /workspace/smoke-passed"
+timeout = "5m"
+
+[note]
+purpose = "Build and test the project"
+rules = "Keep release artifacts under /workspace/outputs"
+```
+
+`dot_bridge compute spec show dev` shows the saved definition, the explicit allocation options
+and whether the source or an included file has changed. `dot_bridge compute apply dev --dry-run`
+checks the guest and skips user shell proofs. Ordinary apply executes those proofs. Use only machine files you trust. Run
+`dot_bridge compute apply dev` to apply the verified inputs or the saved copy if the source is absent.
+Print a reusable TOML definition with `dot_bridge compute spec show dev --file`, and redirect it to a file, while the
+profile still has the lease record. Included files travel as base64 in each file table and receive the same input checks.
+After editing a file, review its inputs and select it again with `dot_bridge compute apply dev --spec build.toml`. Select one part with `dot_bridge compute apply dev --only "step smoke"`.
+Guest commands have a 30-minute default deadline. A step or repository can set `timeout` for its setup and proof.
+The keeper verifies machine input through an unnamed file before starting. A disconnect leaves no staging directory.
+The keeper continues after a disconnect. Lines over 64 KiB are omitted from the job log.
+A service that outlives setup writes redacted output to service-output.log in its job directory. To choose a different log, use
+`nohup ./server </dev/null >server.log 2>&1 &`. A failed part leaves the lease available and exits 1.
+For a step without a proof, the guest remembers successful completion of that definition.
+Give a step an observable proof if its command can be interrupted after its effects take place.
+
+Shebang scripts with a CRLF interpreter line are deployed with Unix line endings. Other files retain their bytes.
+When apply replaces a guest file it keeps the displaced version at `NAME.before-dot-bridge`, adding a number if needed.
+Replacing an existing file requires Linux atomic rename exchange support on the destination filesystem.
+Guest paths resolve from `/workspace`. The README at `/workspace/MACHINE.md` preserves an existing file.
+`dot_bridge compute spec from dev` prints reusable TOML. Redirect it to a file to keep the result.
+Comments identify observations the exporter could not make. Allocation options describe a new
+lease. Use a new name to change its allocation. Version 1 reserves secrets and replacement carry paths.
+
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
@@ -8222,6 +8396,10 @@ $names = ($reply | ConvertFrom-Json).given_out
    A direct tailnet connection or a group membership change also blocks replacement.
    A silent source, an incompatible lease timer or an unverified setup can also stop the purchase.
    Guests need login-time exchange recovery. The bridge checks tailnet access before purchase.
+
+   To run a local setup script after copying the workspace and before the trial and name transfer, add
+   `--setup FILE` and optionally `--setup-timeout 10m`. A failed setup leaves the name on the source.
+   Resume with the reported command after correcting a confirmed failure. A new replacement runs setup only when requested.
 
    Run `dot_bridge compute replace NAME --yes` to start four candidates of the same kind.
    The bridge measures them and keeps the best qualifying machine. If none qualifies, the original keeps its name.
@@ -8575,6 +8753,11 @@ else is reported and never refuses: `advice` in status has one line for each par
 and tool_checks has each program, with `attested` for the one from the image. Attach needs tmux in the guest and
 says so when it is missing.
 
+For the first verified SSH login, run `dot_bridge compute up dev --usable`. The command returns the handle and
+the certified route while a process on this PC finishes admission. An ordinary start waits for READY.
+`compute status` shows `usable_seconds` and `ready_seconds` from allocation. A later failed check appears in
+status, in the machine state in `compute top`, and as a `lease.checks_failed` event.
+
 **What a guest brings.** Ubuntu with git, Docker, Podman, Python 3, Node.js, a C and C++ compiler, make, curl, jq, rsync and
 tmux. It has no `rg`, `gh`, `uv`, Codex or Claude Code. `sudo apt-get install -y ripgrep gh` adds the first two. Programs
 stay on its disk until the lease ends. To set up each new machine the same way, keep one script on the PC:
@@ -8585,6 +8768,19 @@ dot_bridge compute up dev --setup ./setup-tools.sh
 
 When the lease is ready, the bridge runs the script as the job `setup`. It uses the `#!` interpreter of the script, or `sh`.
 It shows the output and waits for the exit code. If the script fails on a single lease, the command exits with 1 and keeps the lease.
+
+To run a program on this PC when a lease is admitted or a replacement completes, configure the program and
+its arguments in the profile’s `config.toml`.
+
+```toml
+[dot_bridge.compute]
+after_up = ["lease-notify", "up"]
+after_replace = ["lease-notify", "replace"]
+```
+
+Each program reads one JSON line containing `name`, `old_handle` (null for a start), `new_handle`, `profile`,
+`group`, and `ways` (the verified route names). Use an executable that accepts stdin directly. Each hook has
+60 seconds. A failure adds a warning to the answer and the lease status. The lease stays available.
 
 When you recover a run, the bridge can report its saved exit code even after the machine removes the output.
 Use `dot_bridge compute up --resume LEASE --setup FILE` for one lease or `dot_bridge compute up --continue LIST` for a fleet.
@@ -8682,6 +8878,7 @@ This guest does not trust the proxy certificate. With `--via out`, `--no-fallbac
 
 Set `guest_fallback = false` in the same table to disable fallback for new guests.
 A guest without fallback that runs is not ended when its way fails. Its status says offline, and its router is tried again.
+While its router is down the supervisor spaces retries farther apart with a random delay. Between retries it checks the configured proxy every 10 to 15 seconds. A TCP connection starts another attempt immediately.
 A guest on the QEMU kernel cannot take a new router, so it restarts with it.
 
 If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
@@ -8776,7 +8973,8 @@ to override it for one lease.
 
 Use one number with one unit from `30m` through `330m`. A later `keep` keeps the
 lead of the lease until `--off`. A wrong `keep_lead` in the file is not used: 3 hours apply, and status, top and
-doctor show a warning. `extend --all` lists an ending, replaced or expired lease as skipped.
+doctor show a warning. If the stored end of a keep is damaged, the lease is renewed until `--off`, and status and top
+name the repair. `extend --all` lists an ending, replaced or expired lease as skipped.
 
 ### Lease expiry warnings
 
@@ -8959,8 +9157,7 @@ The group door accepts up to 64 connections per lease. `ControlMaster` of OpenSS
 Both login tries share 12 seconds. If neither answers, ssh names the slower way through this PC:
 `scp -3 box1.dbr:FILE box2.dbr:FILE`, with the names of `compute ssh-config`. That needs no group and no relay.
 
-The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
-check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
+The first `compute up` registers a check in the user's scheduler and reports registration at the end. The check uses a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
@@ -9918,6 +10115,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/setup-cloud.json` | `Setup and client` | `install_mcp` | `Cloud setup stamp` |
 | `D/setup-cloud.lock` | `Setup and client` | `install_mcp` | `Background setup serialization` |
 | `D/setup.lock` | `Setup and client` | `install_mcp` | `Configuration updates` |
+| `D/specs/{name}.toml` | `Workers and cloud` | `compute_spec` | `Named machine file for compute up and apply.` |
 | `D/stop-{instance}` | `Managed gateway, remote plan and logs` | `gateway` | `Stop signal` |
 | `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
 | `D/tailnet/left/{handle}.json` | `Tailnet` | `direct_tailnet` | `A node that tailnet reap still has to delete` |
