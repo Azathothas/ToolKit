@@ -191,6 +191,21 @@ def test_a_client_that_takes_every_pipe_with_it(session, tmp_path):
     assert server.wait(60) == 1 and time.monotonic() - began < 60
 
 
+def test_a_repeated_refusal_is_one_line_in_the_log(tmp_path, caplog):
+    """The row with the count at the end wrote the same line a second time."""
+    from dot_bridge import analytics
+
+    d = McpDispatcher(resolve_profile(codex_home=tmp_path))
+    call = dict(CALL, params={"name": "worker_send", "arguments": {"name": "gone", "message": "x"}})
+    try:
+        idents = {d.handle_message(call)["result"]["structuredContent"]["correlation_id"] for _ in range(3)}
+        analytics.flush_refusals()
+    finally:
+        d.close()
+    assert len(idents) == 1  # One incident. The JSON-RPC id tells the calls apart.
+    assert sum("worker failure" in r.getMessage() for r in caplog.records if r.levelname == "WARNING") == 1
+
+
 def test_a_gateway_that_is_not_ready_names_a_step(remote):
     client, _, _ = remote
     answer = client.get("/readyz")
