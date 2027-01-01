@@ -53,10 +53,10 @@ def test_a_file_tool_that_is_off_says_so_in_the_list_and_in_its_answer(server, t
     shown, usual = listing(off, http), listing(on, http)
     assert shown.keys() == usual.keys()
     for name, tool in shown.items():
-        marked = tool["description"].startswith("Switched off")
+        marked = tool["description"].startswith("Disabled (")
         assert marked == (name in TRANSFERS[tool_set]), name
         assert not marked or cause in tool["description"]
-        assert not usual[name]["description"].startswith("Switched off")
+        assert not usual[name]["description"].startswith("Disabled (")
     arguments = {
         "dot_upload_file": dict(path="a"),
         "dot_download_file": dict(file_id="a", dest_path="b"),
@@ -130,9 +130,9 @@ def test_the_number_of_names_is_in_the_schema(server, http):
     names = listing(d, http)["worker_wait"]["inputSchema"]["properties"]["names"]
     assert (names["minItems"], names["maxItems"]) == (1, 32)
     for wrong in ([], ["a"] * 33):
-        answer, failed = call(d, "worker_wait", http, names=wrong, timeout=0)
+        answer, failed = call(d, "worker_wait", http, names=wrong)
         assert failed and "1 to 32" in answer["error"]
-    assert call(d, "worker_wait", http, names=["a"] * 32, timeout=0)[0]["code"] == "unknown_id"
+    assert call(d, "worker_wait", http, names=["a"] * 32)[0]["code"] == "unknown_id"
 
 
 @pytest.mark.parametrize(

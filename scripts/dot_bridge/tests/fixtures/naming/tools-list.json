@@ -204,7 +204,7 @@
     },
     {
       "name": "dot_upload_file",
-      "description": "Switched off (--disable-file-tools).",
+      "description": "Disabled (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -240,7 +240,7 @@
     },
     {
       "name": "dot_download_file",
-      "description": "Switched off (--disable-file-tools).",
+      "description": "Disabled (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1874,7 +1874,7 @@
     },
     {
       "name": "env_push",
-      "description": "Switched off (--disable-file-tools).",
+      "description": "Disabled (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1913,7 +1913,7 @@
     },
     {
       "name": "env_pull",
-      "description": "Switched off (--disable-file-tools).",
+      "description": "Disabled (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2342,7 +2342,7 @@
     },
     {
       "name": "compute_push",
-      "description": "Switched off (--disable-file-tools).",
+      "description": "Disabled (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2389,7 +2389,7 @@
     },
     {
       "name": "compute_pull",
-      "description": "Switched off (--disable-file-tools).",
+      "description": "Disabled (--disable-file-tools).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2996,7 +2996,7 @@
           },
           "last_completed": {
             "type": "boolean",
-            "description": "Latest finished turn."
+            "description": "Last finished turn."
           },
           "last_successful": {
             "type": "boolean"
@@ -3024,7 +3024,7 @@
           },
           "save_to": {
             "type": "string",
-            "description": "New file. With offset or limit: that page."
+            "description": "New file. With offset or limit only that page."
           },
           "root_index": {
             "type": "integer"

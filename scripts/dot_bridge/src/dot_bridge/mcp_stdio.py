@@ -125,7 +125,7 @@ FILE_TOOLS = frozenset({"dot_upload_file", "dot_download_file", "compute_push", 
 
 
 def files_off(http: bool) -> str:
-    """The option that decides. Over stdio the folder is the working directory unless it is switched off."""
+    """The option that decides. Over stdio the folder is the working directory unless they are disabled."""
     return "no --allowed-file-root" if http else "--disable-file-tools"
 
 
@@ -450,7 +450,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
             continue
         description = spec.description
         if not workspace and spec.name in FILE_TOOLS:
-            description = f"Switched off ({files_off(http)})."
+            description = f"Disabled ({files_off(http)})."
         properties = spec.properties
         if http and spec.name in ("worker_spawn", "dot_project_run", "dot_project_fanout"):
             properties = dict(properties)
@@ -1506,7 +1506,7 @@ class McpDispatcher:
                 else "Start it without that option."
             )
             raise ValidationError(
-                f"{tool_name} is switched off on this server ({files_off(http)}). {recovery}",
+                f"{tool_name} is disabled on this server ({files_off(http)}). {recovery}",
                 code="file_tools_disabled",
             )
         return self.allowed_file_root

@@ -1201,8 +1201,8 @@ def mcp_text(spec, owner=None):
         "`DOT_BRIDGE_PODMAN=1` lets supervision run tests.",
         "`--allowed-file-root DIR` is the folder of the tools that move files: `dot_upload_file`, `dot_download_file`, "
         "`compute_push`, `compute_pull`, `env_push` and `env_pull`. Over stdio it is the working directory by default, "
-        "and `--disable-file-tools` switches them off. A gateway has them only with the option. A server without them "
-        "lists them with the description `Switched off` and refuses a call with `file_tools_disabled`. "
+        "and `--disable-file-tools` disables them. A gateway has them only with the option. A server without them "
+        "lists them with the description `Disabled` and refuses a call with `file_tools_disabled`. "
         "`bridge_capabilities` shows the folder in `file_tools`, and `compute_list` in `file_root` with the tool set "
         "`compute`.",
         "In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. "
