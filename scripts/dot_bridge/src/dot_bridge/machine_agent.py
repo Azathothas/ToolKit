@@ -294,7 +294,7 @@ def select_client(root, chosen=None):
                 break
             seen.add(real)
             version = verified_client_version(root, candidate)
-            if version:
+            if version is not None:
                 return str(candidate), True, version
             first = (str(candidate), True, None)
             break
@@ -309,14 +309,19 @@ def find_client(root, chosen=None):
 
 
 def client_version(path):
+    """The version, None for a program that names none, or "" for one that did not answer in time.
+
+    A machine where many workers start at once can be that slow. This says nothing against its client."""
     try:
         done = subprocess.run(
-            [path, "--version"], capture_output=True, text=True, errors="replace", timeout=5, stdin=subprocess.DEVNULL
+            [path, "--version"], capture_output=True, text=True, errors="replace", timeout=20, stdin=subprocess.DEVNULL
         )
         # One whole line, also of a preview such as 0.178.0-alpha.3. Another program can print a notice beside it.
         number = r"\d{1,9}(?:\.\d{1,9}){2,3}(?:[-+][0-9A-Za-z][0-9A-Za-z.+-]{0,63})?"
         found = re.search(rf"(?m)^[ \t]*codex(?:-cli)?[ \t]+({number})[ \t\r]*$", done.stdout)
         return found[1] if done.returncode == 0 and found else None
+    except subprocess.TimeoutExpired:
+        return ""
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -336,7 +341,7 @@ def verified_client_version(root, path):
         if version and stamp() == before:
             with contextlib.suppress(OSError):
                 write(receipt, json.dumps(dict(file=before, version=version)))
-            return version
+        return version
     except OSError:
         pass
     return None
@@ -347,7 +352,7 @@ def require_client(root, chosen=None):
     if not complete:
         missing = [COMPANION] if path else [CLIENT, COMPANION]
         raise Refusal("machine_client_missing", "Missing on the machine: " + ", ".join(missing) + ".", missing=missing)
-    if not version:
+    if version is None:
         message = f"The version of {path} could not be verified."
         if chosen:
             message += " Remove the explicit --client choice to use the private client."
@@ -1643,7 +1648,7 @@ def op_check(request):
         python=platform.python_version(),
         architecture=platform.machine(),
         client=path,
-        client_version=version,
+        client_version=version or None,
         companion=complete,
         gateway=ok,
         gateway_reason=reason,

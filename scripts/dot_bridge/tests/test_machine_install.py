@@ -80,6 +80,26 @@ def test_worker_checks_version_before_using_client(tmp_path, monkeypatch):
         agent.require_client(root, str(choices[0]))
 
 
+@pytest.mark.parametrize("chosen", [False, True])
+def test_a_client_that_answers_late_is_still_the_client(tmp_path, monkeypatch, chosen):
+    """Twenty workers that start at once make a machine slow. That was taken for a broken client: the start was refused,
+    or the whole client was downloaded again."""
+    path = tmp_path / "bin" / agent.CLIENT
+    path.parent.mkdir()
+    for name in (agent.CLIENT, agent.COMPANION):
+        path.with_name(name).write_text("#!/bin/sh\n")
+        path.with_name(name).chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", str(path.parent))
+
+    def late(argv, **options):
+        raise agent.subprocess.TimeoutExpired(argv, options["timeout"])
+
+    monkeypatch.setattr(agent.subprocess, "run", late)
+    assert agent.require_client(tmp_path / "root", str(path) if chosen else None) == str(path)
+    assert not (tmp_path / "root/client-version.json").exists()
+
+
 @pytest.mark.parametrize("selected", [None, "/chosen/client"])
 def test_worker_prepares_private_release_only_for_discovery(tmp_path, monkeypatch, selected):
     from dot_bridge import machines
