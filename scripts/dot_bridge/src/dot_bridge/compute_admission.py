@@ -2200,8 +2200,20 @@ def joining_options(options, enrollment, earlier_key):
     return persistent, not persistent
 
 
-def validate_options(args, worker):
+def validate_options(args, worker, *, resumed=False):
     enrollment = getattr(args, "persistent_tailnet", None)
+    # A fleet or a replacement that goes on brings the options of its own start with it.
+    if resumed and not (getattr(args, "fleet", None) or getattr(args, "replacement_id", None)):
+        given = ["--via"] if getattr(args, "via", None) else []
+        if getattr(args, "no_fallback", False):
+            given.append("--no-fallback")
+        if given:
+            raise BridgeError(
+                f"{' and '.join(given)} cannot go with --resume: a lease keeps the route of its start. Use "
+                "dot_bridge compute guest restart NAME to start its guest again, or take a new lease with "
+                "dot_bridge compute up NAME and these options.",
+                code="invalid_input",
+            )
     if getattr(args, "plain", True):
         flags = [
             "--" + k.replace("_", "-")
@@ -2229,6 +2241,7 @@ def validate_options(args, worker):
 
 def launched(manager, args):
     worker = args.resume
+    resumed = worker is not None  # By the caller. A repeated setup command finds its lease further down.
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
         try:
             worker = compute_session.resolve_handle(manager, worker)
@@ -2270,7 +2283,7 @@ def launched(manager, args):
             group = asked_group(manager.home, group)
         if group and alias and worker is None:
             free_label(manager.home, group, alias)
-        enrollment, adding = validate_options(args, worker)
+        enrollment, adding = validate_options(args, worker, resumed=resumed)
         if worker and (prior := manager.record(worker)) is not None and "compute" not in prior:
             out.update(
                 reason="not_compute_lease",
