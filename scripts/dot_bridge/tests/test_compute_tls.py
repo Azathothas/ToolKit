@@ -232,3 +232,15 @@ def test_a_plain_machine_is_checked_against_the_certificate_of_its_own_proxy():
     assert "'/usr/local/share/ca-certificates/environment-proxy-ca.crt'" in plain
     guest = tls.source({"guest_options": {"net": "podnet"}})
     assert "'/usr/local/share/ca-certificates/compute-proxy.crt'" in guest
+
+
+@pytest.mark.parametrize("option", [["--via", "warp"], ["--no-fallback"], ["--via", "warp", "--no-fallback"]])
+def test_a_resume_refuses_a_route_that_it_would_not_take(tmp_path, option):
+    from dot_bridge import compute_admission, cli
+    from test_lease_names import recorder
+
+    manager = recorder(tmp_path)
+    args = cli._build_parser().parse_args(["compute", "up", "--resume", "env-" + "a" * 32, *option])
+    out, code = compute_admission.launch(manager, args)
+    assert code and out["state"] == "refused" and not manager.requests
+    assert "--resume" in out["detail"] and "compute guest" in out["detail"] and "new lease" in out["detail"]
