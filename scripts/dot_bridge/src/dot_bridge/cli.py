@@ -3586,6 +3586,13 @@ def supervised_serve():
         _SUPERVISED.reset(token)
 
 
+def tell_listening(host, port, **more):
+    """One line on stdout for the program that started this server, above all when --port 0 chose the port."""
+    url = f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+    sys.stdout.write(json.dumps({"status": "listening", "url": url, "host": host, "port": port, **more}) + "\n")
+    sys.stdout.flush()
+
+
 def _no_folder(path) -> str | None:
     place = Path(path).expanduser()
     return None if place.is_dir() else "is no folder" if place.exists() else "does not exist"
@@ -4602,6 +4609,8 @@ def main(argv: list[str] | None = None) -> int:
                     stack.callback(stopped)
                 sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
                 sys.stderr.flush()
+                if args.as_json:
+                    tell_listening(cfg.host, server.server_port)
                 try:
                     gateway_restart.serve(server)
                 except KeyboardInterrupt:

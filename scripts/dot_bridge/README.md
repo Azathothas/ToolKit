@@ -144,6 +144,7 @@ With `--json`, a refused command prints one JSON object on stdout. Decide by its
 - `compute list` with `status: partial` still shows what it could read. Its `code` is the cause of the missing part, for example `auth_error`, and `errors` names the sources.
 - `--json` behind `--` belongs to the command that you run on the other machine.
 - `events --json` writes one event on each line. A refused argument is one line with `code` on stdout. An expired cursor or an unreadable journal leaves stdout empty and puts `code` on stderr.
+- `serve --json` prints one line on stdout when it listens, with `url` and `port`. With `--port 0` that is the port it chose. A graceful restart prints it again.
 - `--help` prints text, also with `--json`.
 
 The MCP server answers in two forms.
@@ -151,6 +152,7 @@ The MCP server answers in two forms.
 - A wrong argument, a refusal and a failed call are a tool result with `isError: true`. `structuredContent.code` is stable. That includes a missing argument.
 - A request that is no valid call is a JSON-RPC error: `-32600` for a wrong version or an `id` that is no string or integer, `-32601` for an unknown method and `-32602` for an unknown tool, a wrong field of `initialize` or a cursor. Every list comes whole, so no cursor is valid.
 - The server also answers a request before `initialize`, a second `initialize`, a request without `jsonrpc` and `arguments: null`. Tools that need an MCP session over HTTP refuse without one.
+- `correlation_id` names an incident in the logs. The same refusal within a minute keeps the same one, so match answers by the JSON-RPC `id`.
 - A stdio server exits with 0 when its input ends and with 1 when its client no longer reads. It writes one line to stderr either way.
 
 ---
@@ -960,7 +962,7 @@ Worker and subagent requests use each model's advertised `max_context_window`, w
 
 | Route | Behavior |
 | --- | --- |
-| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or revoked credentials, and expired ones without refresh, return 503 with reasons. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
+| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or revoked credentials, and expired ones without refresh, return 503 with reasons, `code` and `next`. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
 | `GET /healthz` | Unauthenticated liveness. Returns `{"status": "ok"}`. |
 | `POST /mcp` | Streamable-HTTP MCP JSON-RPC, sharing the stdio dispatcher |
 | `DELETE /mcp` | Send `Mcp-Session-Id` with the same principal. Success returns 202. An unknown or expired session returns 404. |

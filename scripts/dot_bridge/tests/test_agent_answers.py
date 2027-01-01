@@ -288,3 +288,32 @@ def test_a_wrong_folder_for_files_stops_no_server(tmp_path):
     first, last = done.stderr.splitlines()
     assert done.returncode == 0 and "is no folder. The file tools refuse until it is a folder." in first
     assert last == "MCP server closed: standard input reached EOF."
+
+
+@pytest.mark.parametrize("more", [[], ["--force-plane", "echo"]])
+def test_a_server_tells_its_port_as_json(tmp_path, more):
+    """With --port 0 a program had to read a sentence on stderr, and the two servers had different ones."""
+    import signal
+    import urllib.request
+
+    (tmp_path / "token").write_text("made-up-for-this-test")
+    (tmp_path / "home/codex").mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DOT_BRIDGE_", "CG_PROFILE", "CODEX_"))}
+    env.update(HOME=str(tmp_path / "home"), USERPROFILE=str(tmp_path / "home"), CODEX_HOME=str(tmp_path / "home/codex"))
+    words = ["serve", "--json", "--port", "0", "--token-file", str(tmp_path / "token"), *more]
+    server = subprocess.Popen(
+        [sys.executable, "-m", "dot_bridge", *words], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env
+    )
+    try:
+        said = json.loads(server.stdout.readline())
+        assert said["status"] == "listening" and said["url"].endswith(f":{said['port']}") and said["port"] > 0
+        ask = urllib.request.Request(said["url"] + "/healthz", headers={"Authorization": "Bearer made-up-for-this-test"})
+        with urllib.request.urlopen(ask, timeout=20) as answer:
+            assert answer.status == 200
+    finally:
+        server.terminate() if os.name == "nt" else server.send_signal(signal.SIGINT)
+        try:
+            server.wait(30)
+        finally:
+            server.kill()
+            server.stdout.close()
