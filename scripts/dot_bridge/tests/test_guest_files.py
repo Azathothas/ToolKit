@@ -633,3 +633,32 @@ def test_full_supervisor_queue_still_counts_as_running(machine, monkeypatch, pro
         else:
             guest.control(f.m, HANDLE, f.row, "up")
             assert f.actions() == [("up", OLD_KERNEL)]
+
+
+@linux
+def test_a_retried_fetch_can_overlap_the_lost_reply(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    from threading import Event
+
+    first, release = Event(), Event()
+    digest, sources = sha(KERNEL), {sha(KERNEL): "test-release"}
+
+    def download(url, target):
+        target.write_bytes(KERNEL)
+        if not first.is_set():
+            first.set()
+            assert release.wait(10)
+
+    monkeypatch.setattr(release_cache, "fetch_release", download)
+    with ThreadPoolExecutor(2) as pool:
+        earlier = pool.submit(release_cache.fetch_missing, tmp_path, sources, [digest])
+        assert first.wait(10)
+        retry = pool.submit(release_cache.fetch_missing, tmp_path, sources, [digest])
+        try:
+            retry.result(timeout=1)
+        except TimeoutError:
+            pass  # A retry may wait for the first transfer to finish.
+        finally:
+            release.set()
+        assert earlier.result()["bytes"] == retry.result()["bytes"] == len(KERNEL)
+    assert (tmp_path / "fetched" / digest).read_bytes() == KERNEL

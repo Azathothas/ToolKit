@@ -434,14 +434,18 @@ def wanted(manifest):
 
 def fetch_missing(root, missing, keep):
     """Before the start of a guest whose image is older than the kit: what the cache of the image does not hold."""
+    import fcntl
     import time
 
     folder, began, size = root / "fetched", time.monotonic(), 0
-    for path in folder.iterdir() if folder.is_dir() else ():
-        if path.name not in keep:
-            path.unlink()  # Of an earlier kit, or of a fetch that was cut off.
-    for digest, url in missing.items():
-        size += obtain(url, digest, folder).stat().st_size
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with os.fdopen(os.open(root / "fetch.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for path in folder.iterdir():
+            if path.name not in keep:
+                path.unlink()  # Of an earlier kit, or of a fetch that was cut off.
+        for digest, url in missing.items():
+            size += obtain(url, digest, folder).stat().st_size
     return {"bytes": size, "seconds": round(time.monotonic() - began, 1)}
 
 
@@ -452,9 +456,16 @@ def serve(argv):
         os.execv("/usr/bin/curl", ["curl", *argv])
     digest = index[argv[-1]]
     file = Path("/releases") / digest
-    if not file.is_file():  # The image is older than the kit.
-        file = obtain(argv[-1], digest, Path("/workspace/lease/fetched"))
-    with file.open("rb") as src:
+    if file.is_file():
+        source = file.open("rb")
+    else:  # A concurrent retry can prune the lease cache. Open its verified file while holding the same lock.
+        import fcntl
+
+        root = Path("/workspace/lease")
+        with os.fdopen(os.open(root / "fetch.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            source = obtain(argv[-1], digest, root / "fetched").open("rb")
+    with source as src:
         if hashlib.file_digest(src, "sha256").hexdigest() != digest:
             raise ValueError("damaged cached guest release")
         src.seek(0)

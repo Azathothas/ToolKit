@@ -45,6 +45,7 @@ KIT_DIGEST = "fe6e59462804f829992f724a05a62809fef4a1ae2fa5a4713c8eed8fc85a15a3" 
 STAGE_DIGEST = "16d694ba0c2db56da475724c55ee3bafe2cc3376f079ce69e9c8c6cfc43b8d60"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "e7e809b42c2ed4e9238e701c53076323b67e49f83e482ea3e52bafaceaa8f194",  # PinnedSha256, e3b40b21
     "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314",  # PinnedSha256, release 0.2.3 and 0.2.4
     "4b9af05e97e9911565961117e510f26c14e855bc369eae6c15de346f8db588d1",  # PinnedSha256, 1c8386aa
     "5a89bedce941823ac33ad2e52a8802247733c2587464bc0f32eedf6d6471a9fd",  # PinnedSha256, 02daa794
