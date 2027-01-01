@@ -2,6 +2,7 @@
 """Conversations of one client have the same long instructions. A gateway keeps them once."""
 
 import gc
+import threading
 
 from provider_harness import Harness
 
@@ -16,7 +17,9 @@ def test_conversations_share_their_instructions(tmp_path):
         state = gateway.server.bridge.state(gateway.dispatcher.profile_ctx, gateway.bundle)
         expired = state.store.known()[0]
         clock = state.store.clock
-        state.store.clock = lambda: 1
+        # The gateway can still save the last conversation in its own thread. Only this save may get the old time.
+        me = threading.get_ident()
+        state.store.clock = lambda: 1 if threading.get_ident() == me else clock()
         state.store.save(expired, required=True)
         state.store.clock = clock
         assert gateway.server.bridge.sweep_all() == 1
