@@ -177,17 +177,6 @@ def survey(root, exclude=(), *, whole=True):
                 why.append(("lists", "has an access list or extended attributes"))
         except OSError:
             pass  # The file system knows none, or the entry is gone.
-        if sys.platform == "linux" and (folder or stat.S_ISREG(info.st_mode)):
-            try:
-                fd = inspection_fd(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                try:
-                    check_flags(path, fd)
-                finally:
-                    os.close(fd)
-            except Unmovable as exc:
-                why.append(("flags", exc.why))
-            except OSError:
-                why.append(("flags", "could not be checked for chattr flags. Check it with lsattr -d"))
         foreign = not elevated and (info.st_uid, info.st_gid) != me
         if foreign:
             # A program of its own user, such as a database in a container, needs its owner. Root's files mostly do not.
@@ -205,6 +194,18 @@ def survey(root, exclude=(), *, whole=True):
             why.append(("unreadable", "cannot be read"))
         elif folder and (path.parent == root if whole else path == root) and not os.access(path, os.W_OK):
             why.append(("fixed", "is a read-only folder directly in /workspace, which cannot be put in place"))
+        # The owner and access checks already explain entries that cannot be opened.
+        if not why and sys.platform == "linux" and hasattr(os, "O_NOFOLLOW") and not link:
+            try:
+                fd = inspection_fd(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                try:
+                    check_flags(path, fd)
+                finally:
+                    os.close(fd)
+            except Unmovable as exc:
+                why.append(("flags", exc.why))
+            except OSError:
+                why.append(("flags", "could not be checked for chattr flags. Check it with lsattr -d"))
         if why:
             count += 1
             if not inside or any(kind not in ("owner", "service") for kind, _ in why):
