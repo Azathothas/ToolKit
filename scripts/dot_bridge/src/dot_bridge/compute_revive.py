@@ -162,10 +162,14 @@ def entry(home, worker, *, strict=False):
         return {}
 
 
-def entries(home):
+def entries(home, *, strict=False):
     try:
         return sorted(path.name for path in folder(home).iterdir() if _HANDLE.fullmatch(path.name))
-    except OSError:
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        if strict:
+            raise BridgeError("Cannot read pending lease checks. Check access to the ended lease directory.") from exc
         return []
 
 

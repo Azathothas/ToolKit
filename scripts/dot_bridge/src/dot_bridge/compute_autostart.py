@@ -81,7 +81,7 @@ def ended(home):
     """Machines whose lease ended, as long as the timer still has to look at them."""
     from .compute_revive import entries
 
-    return entries(home)
+    return entries(home, strict=True)
 
 
 class Leases:

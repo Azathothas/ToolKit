@@ -810,7 +810,10 @@ class Visits:
 
         if self.home is None:
             return False
-        names = compute_revive.entries(self.home)
+        try:
+            names = compute_revive.entries(self.home, strict=True)
+        except BridgeError:
+            return True  # Only a successful scan can confirm the timer is idle.
         for worker in self.ended.keys() - names:
             if not self.ended[worker].is_alive():
                 del self.ended[worker]
@@ -1194,7 +1197,7 @@ def look_again(home):
     try:
         from .compute_revive import entries
 
-        left = Visits(lambda: Environments(home, None, None)).leases() or entries(home)
+        left = Visits(lambda: Environments(home, None, None)).leases() or entries(home, strict=True)
     except BridgeError:
         left = True  # Nobody knows. A new timer looks for itself.
     if left:

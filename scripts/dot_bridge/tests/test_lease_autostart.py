@@ -556,3 +556,26 @@ def test_doctor_one_tls_advisory_for_two_readable_leases(desk, capsys):
     cli.main(["--codex-home", str(desk.home), "doctor", "--local-only", "--json"])
     notes = json.loads(capsys.readouterr().out)["advisories"]
     assert len([line for line in notes if "2 leased" in line and "--via warp" in line]) == 1
+
+
+def test_unreadable_ended_directory_keeps_the_last_registration(desk, monkeypatch):
+    import errno
+    from dot_bridge import compute_revive
+    from dot_bridge.errors import BridgeError
+
+    assert compute_autostart.register(desk.home, desk.say) == compute_autostart.ON
+    desk.store({})
+    pending = compute_revive.folder(desk.home)
+    pending.mkdir()
+    (pending / HANDLE).write_text("{}")
+    scan = Path.iterdir
+
+    def unreadable(path):
+        if path == pending:
+            raise OSError(errno.EIO, "unreadable directory")
+        return scan(path)
+
+    monkeypatch.setattr(Path, "iterdir", unreadable)
+    with pytest.raises(BridgeError):
+        compute_autostart.settle(desk.home)
+    assert desk.entries
