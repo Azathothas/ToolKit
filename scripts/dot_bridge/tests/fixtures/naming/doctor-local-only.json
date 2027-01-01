@@ -446,6 +446,7 @@
       "healthy": false
     }
   },
+  "profile_permissions": [],
   "worker_source_discovery": {
     "source": "cache",
     "state": "missing",
