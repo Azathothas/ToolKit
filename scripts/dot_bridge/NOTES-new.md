@@ -20,6 +20,7 @@ This is a small release of repairs for 0.2.5. Coming from 0.2.4 or earlier? Read
 
 - `install-mcp` said "Claude entry verification failed" although the entry was right. Claude Code had only written settings of its own beside it.
 - The check now compares our entry only, and that no other server was lost. A wrong or switched-off entry is still refused.
+- On Windows, a linked settings file is accepted with the built-in Administrator account too. Before, it said the file was not yours.
 
 ### Installing and updating
 
