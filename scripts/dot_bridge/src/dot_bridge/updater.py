@@ -1055,8 +1055,8 @@ def older_images_line(home, launcher):
         return None
     if not found:
         return None
-    argv = [launcher, "--codex-home", home, "configuration", "update", "--compute-configuration", found["names"][0]]
-    return older_images_text(found, _display_command(list(map(str, argv)))["action"])
+    argv = [launcher, "--codex-home", home, "configuration", "update", "--compute-configuration"]
+    return older_images_text(found, lambda name: _display_command([*map(str, argv), name])["action"])
 
 
 def old_kernels_line(home):

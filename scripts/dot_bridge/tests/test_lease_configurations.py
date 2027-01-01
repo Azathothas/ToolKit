@@ -95,6 +95,21 @@ def test_up_takes_the_first_configuration_without_a_lease(account):
     assert account.starts == [f"{BASE} 2", f"{BASE} 3", f"{BASE} 10"]
 
 
+def test_an_image_with_the_setup_of_an_earlier_version_comes_last(account):
+    """Seen live on 1 January: a start and a replacement took the first one and were refused, with others free."""
+    account.publish(BASE, f"{BASE} 2", f"{BASE} 3")
+    path = account.home / ".dot_bridge/cloud-readiness.json"
+    saved = json.loads(path.read_text())
+    now = hashlib.sha256(cwe.build_spec().install_script.encode()).hexdigest()
+    for name, recipe in ((BASE, "0" * 64), (f"{BASE} 2", "0" * 64), (f"{BASE} 3", now)):
+        saved["publications"][account.names[name]]["recipe"] = recipe
+    path.write_text(json.dumps(saved))
+    account.up()
+    account.lease(f"{BASE} 3")
+    account.up()  # Nothing else is free: its own refusal says how to make it current.
+    assert account.starts == [f"{BASE} 3", BASE]
+
+
 def test_an_expired_lease_does_not_hold_its_configuration(account):
     account.publish(BASE, f"{BASE} 2")
     account.lease(BASE, grant=-5)

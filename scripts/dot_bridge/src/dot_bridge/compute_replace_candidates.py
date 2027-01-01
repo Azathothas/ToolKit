@@ -322,8 +322,9 @@ def admit(manager, item, save, say=lambda text: None, *, source=None):
             if not handle and report.get("reason") in {"compute_slot_held", "cloud_env_busy", "cloud_env_capacity"}:
                 item["outcome"] = "no_capacity"
                 return
+            why = report.get("detail") or report.get("reason") or "no reason given"
             raise BridgeError(
-                f"Admission of {name} was not confirmed. Resume the replacement to check it.",
+                f"Admission of {name} was not confirmed: {why.rstrip('.')}. Resume the replacement to check it.",
                 code=report.get("reason") or "allocation_refused",
             )
         disk = disk_mark(manager.record(handle)["compute"])[1]

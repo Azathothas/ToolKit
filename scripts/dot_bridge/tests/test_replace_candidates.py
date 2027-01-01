@@ -201,6 +201,20 @@ def test_the_four_candidates_start_side_by_side(monkeypatch):
     assert receipts[-1] == {n: "env-" + n for n in names}
 
 
+def test_a_refused_start_of_a_candidate_says_why(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as candidates
+    from dot_bridge.errors import BridgeError
+
+    refusal = dict(reason="environment_unverified", detail="Stale or foreign compute publication: make it again.")
+    monkeypatch.setattr(candidates.compute_admission, "launch", lambda manager, args: (refusal, 1))
+    m = SimpleNamespace(records=lambda: {}, record=lambda h: dict(compute={"ttl_seconds": 3600}))
+    item = dict(handle="old", id="op", names=["a"], candidates={}, deadline=10**10)
+    with pytest.raises(BridgeError, match="Stale or foreign compute publication: make it again. Resume") as refused:
+        candidates.admit(m, item, lambda: None)
+    assert refused.value.code == "environment_unverified"
+
+
 def test_a_lost_candidate_stops_the_batch_before_the_other_starts(monkeypatch):
     from types import SimpleNamespace
     from dot_bridge import compute_replace_candidates as candidates

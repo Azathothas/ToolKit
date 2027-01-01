@@ -8534,6 +8534,7 @@ The bridge fetches what the image does not hold, usually about 48 MB, and says s
 If the fetch fails, the guest does not start, and the message names the file and the command.
 Only the lease timer then starts a guest that ran before with its earlier files. The next start tries the fetch again.
 `configuration verify` says what a start on the image fetches, and `configuration list` counts such images.
+A start on an image with the setup of an earlier version is refused. `compute up` takes it only if no other one is free.
 
 A running lease keeps its snapshot, guest kit and router. If its slot is occupied, the bake reports busy.
 After the lease ends, verify again and run the offered update. New leases use the published snapshot.

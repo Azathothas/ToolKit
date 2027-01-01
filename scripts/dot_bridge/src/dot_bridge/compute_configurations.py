@@ -117,11 +117,25 @@ def free(manager, names, blocked, *, root=None):
     return found
 
 
+def current_setup():
+    return hashlib.sha256(build_spec().install_script.encode()).hexdigest()
+
+
+def of_earlier_setup(receipt, now=None):
+    """Whether a start on this published image is refused, because its setup is that of another version."""
+    return receipt.get("recipe") not in (None, now or current_setup())
+
+
 def candidates(manager, default, blocked):
-    """The free configurations of this profile, or the default one, whose own refusal then says what is wrong."""
+    """The free configurations of this profile, or the default one, whose own refusal then says what is wrong. One
+    with the setup of an earlier version is refused, so it comes only if no other one is free."""
     try:
         names = published(manager)
-        return free(manager, names, blocked) or [default], len(names)
+        found = free(manager, names, blocked)
+        receipts = _pending_record(manager.home / ".dot_bridge" / "cloud-readiness.json")["publications"]
+        now = current_setup() if found else None
+        ready = [name for name in found if not of_earlier_setup(receipts[names[name]], now)]
+        return ready or found or [default], len(names)
     except Exception:  # noqa: BLE001 - the start itself reports what is wrong with the profile or its account
         return [default], 0
 

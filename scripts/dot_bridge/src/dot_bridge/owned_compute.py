@@ -329,18 +329,13 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         older = {row["name"]: row["guest_image"] for row in rows if "guest_image" in row}
         images = {}
         if older:
-            from .compute_guest_bake import older_images_text
+            from .compute_guest_bake import count_older, older_images_text
 
-            names = sorted(older, key=lambda name: (len(name), name))
-            argv = [launcher, "--codex-home", str(home), "configuration", "update", "--compute-configuration", names[0]]
-            found = dict(
-                count=len(older),
-                published=len(receipts_here),
-                names=names,
-                start_fetches_mb=max(seen["start_fetches_mb"] for seen in older.values()),
-            )
-            images = {"older_images": {**found, "update_argv": argv}}
-            summary += " " + older_images_text(found, _display_command(argv)["action"])
+            found = count_older(older, len(receipts_here))
+            argv = [launcher, "--codex-home", str(home), "configuration", "update", "--compute-configuration"]
+            first = (found["refused"] or found["names"])[0]
+            images = {"older_images": {**found, "update_argv": [*argv, first]}}
+            summary += " " + older_images_text(found, lambda name: _display_command([*argv, name])["action"])
         return dict(
             status="partial" if errors else "complete",
             summary=summary,

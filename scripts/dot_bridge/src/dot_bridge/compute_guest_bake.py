@@ -89,6 +89,12 @@ class Program:
 
         return wanted(packaged_inputs()["kit.pin"].decode("ascii"))
 
+    @cached_property
+    def setup(self):
+        from .compute_configurations import current_setup
+
+        return current_setup()
+
 
 def older_image(record, program=None):
     """What a start on this published image does beside the usual, or None if the image has the files of this program.
@@ -96,7 +102,11 @@ def older_image(record, program=None):
     `program`: one `Program` for many images."""
     if not record.get("guest_inbox_core"):
         return None  # Of a build before the guest. Its own check refuses it.
+    from .compute_configurations import of_earlier_setup
+
     program = program or Program()
+    if of_earlier_setup(record, program.setup):
+        return {"state": "refused", "start_fetches": [], "start_fetches_mb": 0}
     pins, held = program.pins, record.get("guest_files")
     if isinstance(held, dict) and [held.get(n) for n in ("setup.sh", "kit.pin")] == [
         pins["PIN_SETUP_SH"],
@@ -118,33 +128,41 @@ def older_text(seen):
 
 
 def older_images(home):
-    """{"count", "published", "names", "fetches_mb"} of the compute images that this profile published, or None."""
+    """count_older() of the compute images that this profile published, or None."""
     from .cloud_worker_env import _pending_record
 
     receipts = _pending_record(home / ".dot_bridge" / "cloud-readiness.json").get("publications")
     rows = [r for r in receipts.values() if isinstance(r, dict)] if isinstance(receipts, dict) else []
     rows = [r for r in rows if compute_config_name(r.get("name"))]
     program = Program()
-    older = {r["name"]: seen for r in rows if (seen := older_image(r, program))}
+    return count_older({r["name"]: seen for r in rows if (seen := older_image(r, program))}, len(rows))
+
+
+def count_older(older, published):
+    """{"count", "published", "names", "refused", "start_fetches_mb"}. The names in `refused` need a new image first."""
     if not older:
         return None
+    names = sorted(older, key=lambda name: (len(name), name))
+    works = [name for name in names if older[name]["state"] == "older"]
     return {
-        "count": len(older),
-        "published": len(rows),
-        "names": sorted(older, key=lambda name: (len(name), name)),
+        "count": len(works),
+        "published": published,
+        "names": works,
+        "refused": [name for name in names if name not in works],
         "start_fetches_mb": max(seen["start_fetches_mb"] for seen in older.values()),
     }
 
 
 def older_images_text(found, command):
-    """One sentence for the list and for the end of an update, and the command for one image."""
-    more = (
-        f", and a start on one fetches about {found['start_fetches_mb']} MB more" if found["start_fetches_mb"] else ""
-    )
-    return (
-        f"{found['count']} of {found['published']} published images are older than this program. They work{more}. "
-        f"This makes one current: {command}"
-    )
+    """One or two sentences for the list and for the end of an update, and the command for one image: command(name)."""
+    told, of = [], f"of {found['published']} published images"
+    if found["count"]:
+        more = f", and a start on one fetches about {found['start_fetches_mb']} MB more"
+        more = more if found["start_fetches_mb"] else ""
+        told.append(f"{found['count']} {of} are older than this program. They work{more}.")
+    if refused := found["refused"]:
+        told.append(f"{len(refused)} {of} have the setup of an earlier version. A start on them is refused.")
+    return " ".join([*told, f"This makes one current: {command((refused or found['names'])[0])}"])
 
 
 def inputs(folder=None):

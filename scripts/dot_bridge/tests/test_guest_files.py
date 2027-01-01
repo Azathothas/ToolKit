@@ -525,6 +525,15 @@ def test_an_update_names_the_older_images_once(account, program, capsys):
     line = updater.older_images_line(account.home, "dot_bridge")
     assert line.startswith("1 of 1 published images are older than this program. They work") and "49 MB" in line
     assert "configuration update --compute-configuration" in line and "\n" not in line
+    path = account.home / ".dot_bridge/cloud-readiness.json"
+    saved = json.loads(path.read_text())
+    row = next(iter(saved["publications"].values()))
+    saved["publications"]["other"] = {**row, "config": "other", "name": f"{NAME} 7", "recipe": "0" * 64}
+    path.write_text(json.dumps(saved))
+    line = updater.older_images_line(account.home, "dot_bridge")
+    assert "1 of 2 published images are older than this program. They work" in line
+    assert "1 of 2 published images have the setup of an earlier version. A start on them is refused." in line
+    assert f"{NAME} 7" in line.rpartition("--compute-configuration")[2]
     held = {"setup.sh": sha(program.own["setup.sh"]), "kit.pin": sha(program.own["kit.pin"]), "releases": []}
     account.publish(guest_files=held)
     assert updater.older_images_line(account.home, "dot_bridge") is None
