@@ -741,3 +741,16 @@ def test_pid_reassigned_during_membership_scan_is_never_signalled(monkeypatch):
     monkeypatch.setattr(share_door, "strike", lambda *target: sent.append(target))
     assert share_door.end(lambda: next(selections, set())) == (0, set())
     assert sent == []
+
+
+def test_cleanup_requires_a_process_handle_for_signals(monkeypatch):
+    import errno
+
+    def unavailable(pid):
+        raise OSError(errno.ENOSYS, "pidfd_open")
+
+    monkeypatch.setattr(share_door.os, "pidfd_open", unavailable)
+    monkeypatch.setattr(share_door, "birth", lambda pid: "1")
+    monkeypatch.setattr(share_door.os, "kill", lambda *args: pytest.fail("signal by number"))
+    with pytest.raises(OSError, match="pidfd"):
+        share_door.strike(100, "1", signal.SIGTERM)

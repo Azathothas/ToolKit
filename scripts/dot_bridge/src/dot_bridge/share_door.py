@@ -220,9 +220,7 @@ def strike(pid, born, number):
     except OSError as exc:
         if exc.errno != errno.ENOSYS:
             raise
-        if birth(pid) == born:  # A system without such handles. The time between these two lines is all that is left.
-            os.kill(pid, number)
-        return
+        raise OSError(errno.ENOSYS, "No pidfd support. No signal sent. Retry on a kernel with pidfd support.") from exc
     try:
         if birth(pid) == born:
             signal.pidfd_send_signal(handle, number)
