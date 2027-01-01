@@ -313,7 +313,7 @@ def quick_status(argv):
 
 
 def first_setup(home):
-    """Nobody named a home, and the default one does not exist: the command that makes it. Else nothing."""
+    """Give the setup command for an absent profile home."""
     if home.is_dir():
         return {}
     from .post_install import sign_in_step
@@ -334,6 +334,7 @@ def run_status(args):
             codex_home=args.codex_home,
             profile=args.profile,
             config_path=args.cg_config,
+            require_existing_codex_home=False,
         ).codex_home
     except (BridgeError, OSError, ValueError) as exc:
         error = str(exc) if isinstance(exc, BridgeError) else "Cannot select the profile. Run dot_bridge profiles."

@@ -19,11 +19,11 @@ def test_missing_selected_home(tmp_path, monkeypatch, capsys, command, via_env):
     rc = run([*flags, *command, "--json"])
     captured = capsys.readouterr()
     result = json.loads(captured.out)
-    assert not captured.err
+    assert rc == 0 and not captured.err
+    assert str(home) in result["next_command"]
     if command == ["status"]:
-        assert rc != 0 and str(home) in result["error"]
+        assert result["status"] == "partial" and not result["live"]
     else:
-        assert rc == 0
         assert result["targets"] and all(target["count"] == 0 for target in result["targets"].values())
     assert not home.exists()
 
