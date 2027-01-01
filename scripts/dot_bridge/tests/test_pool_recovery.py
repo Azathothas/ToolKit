@@ -1037,7 +1037,10 @@ def test_receipt_of_a_live_writer_proves_nothing(h, monkeypatch, recorded):
         leave.set()
         threads[0].join()
     if recorded:
-        assert client.post() is None and not h.asb.added
+        # Check the new receipt before its recovery grace expires, even if the client was descheduled.
+        with monkeypatch.context() as m:
+            m.setattr(replay, "MAX_UNCERTAIN_S", float("inf"))
+            assert client.post() is None and not h.asb.added
     assert client.work() == "finished after 1"
     assert len(h.asb.added) == 1 and not intents(h)
 
