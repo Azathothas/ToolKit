@@ -198,6 +198,7 @@ def profile_machines(place, profile, now, warnings=None):
         from .compute_lifecycle import profile_lead
         from .compute_maintenance import living, waiting_launcher
         from .compute_record import env_names
+        from .compute_switch import is_off
         from .install_mcp import launcher_command
 
         setting = profile_lead(place)  # Once for all its leases, as all of these.
@@ -209,6 +210,8 @@ def profile_machines(place, profile, now, warnings=None):
             setting=setting,
             names=env_names(place),
             waiting=cache(waiting_launcher),
+            folder=str(place.resolve()),
+            off=is_off(place),
         )
     if warnings is not None and setting and setting[1]:
         warnings.append(f"{profile}: {setting[1]}")

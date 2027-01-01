@@ -64,10 +64,10 @@ class RenewalPrecondition(BridgeError):
     """A local deadline guard prevented renewal."""
 
 
-def result(home, worker=None, *, state="observed", reason="lease_observed", launcher=None):
+def result(home, worker=None, *, state="observed", reason="lease_observed", launcher=None, profile=None):
     from .install_mcp import launcher_command
 
-    profile = str(home.resolve())
+    profile = profile or str(home.resolve())
     prefix = [launcher or launcher_command(), "--codex-home", profile, "compute"]
     return {
         "schema": "compute/1",
@@ -1798,10 +1798,13 @@ def projection(
     setting=None,
     names=None,
     waiting=None,
+    folder=None,
+    off=None,
 ):
     """One lease for a report. What is the same for all leases of the home can be given: a list reads it once.
 
-    `names`: `env_names`. A file that is not among them is not looked for."""
+    `names`: `env_names`. A file that is not among them is not looked for. `folder`: the resolved home as text. `off`:
+    whether the connections are switched off."""
     from .compute_admission import unfinished
     from .compute_maintenance import held, publication_notice, waiting_launcher
     from .compute_platform import shown_routes
@@ -1810,7 +1813,7 @@ def projection(
     from .slot_holders import holder as slot_holder
     from .slot_holders import lease_holds_slot
 
-    out = result(home, worker, launcher=launcher)
+    out = result(home, worker, launcher=launcher, profile=folder)
     if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
         out["holder"] = slot_holder(home, worker, "draft", profile=holder_profile)
     if other_build(row):
@@ -1923,7 +1926,7 @@ def projection(
         from .compute_admission import replaced_error
 
         out["warning"] = " ".join(filter(None, (str(replaced_error(member)), out.get("warning"))))
-    if compute_switch.is_off(home):
+    if compute_switch.is_off(home) if off is None else off:
         out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
     if row.get("state") == "running" and (message := publication_notice(row, waiting=waiting or waiting_launcher)):
         out["timer_publication"] = message

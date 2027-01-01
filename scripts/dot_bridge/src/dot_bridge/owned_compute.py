@@ -467,10 +467,12 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     profile = holder_profile(home) if leases else None
     from .compute_lifecycle import profile_lead
     from .compute_maintenance import living, waiting_launcher
+    from .compute_switch import is_off
 
     # Once for all leases: no lease asks again for what is the same for each of them.
     runs, waiting = living(home), cache(waiting_launcher)
     setting, names = (profile_lead(home), env_names(home)) if leases else (None, None)
+    folder, off = str(home.resolve()), is_off(home)
     for handle, lease in leases.items():
         state = lease.get("state") or "unverified"
         command = ["env", "stop", "--worker", handle]
@@ -517,6 +519,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                     setting=setting,
                     names=names,
                     waiting=waiting,
+                    folder=folder,
+                    off=off,
                 ),
                 profile=profile or "current",
             )

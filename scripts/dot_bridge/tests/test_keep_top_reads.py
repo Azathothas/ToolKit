@@ -126,7 +126,8 @@ def twenty(tmp_path, monkeypatch):
     def counted(real):
         def call(path, *args, **options):
             name = os.path.basename(path) if isinstance(path, (str, os.PathLike)) else ""
-            seen[name if name == "config.toml" else os.path.splitext(name)[1]] += 1
+            stem, kind = os.path.splitext(name)
+            seen[kind if stem.startswith("env-") else name] += 1
             return real(path, *args, **options)
 
         return call
@@ -152,9 +153,8 @@ def shown(home):
 @pytest.mark.parametrize("report", [listed, shown])
 def test_a_list_looks_for_no_file_of_each_lease(twenty, report):
     assert list(report(twenty.home)) == twenty.names
-    assert twenty.seen["config.toml"] <= 1
-    assert twenty.seen[".renewal-warning"] == 0
-    assert twenty.seen[".work"] <= 1  # The note of the timer, whose version decides what it keeps.
+    assert twenty.seen["config.toml"] <= 1 and twenty.seen["connections-off"] <= 1
+    assert twenty.seen[".renewal-warning"] == twenty.seen[".work"] == 0
 
 
 def test_the_list_still_shows_the_files_of_one_lease(twenty, monkeypatch):
