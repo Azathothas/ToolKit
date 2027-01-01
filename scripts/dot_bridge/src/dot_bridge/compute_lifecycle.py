@@ -288,9 +288,12 @@ def profile_lead(home):
 
 
 def chosen_lead(keep, home=None, setting=None):
-    """The lead that the user chose for this lease or its profile, or None. `setting`: `profile_lead`, if known."""
-    if "lead_seconds" in keep:
-        return keep["lead_seconds"]
+    """The lead that the user chose for this lease or its profile, or None. `setting`: `profile_lead`, if known.
+
+    A record is a file that anything can have written: a value that no command stores does not count."""
+    own = keep.get("lead_seconds")
+    if type(own) in (int, float) and 1800 <= own <= 19800:
+        return int(own)
     return (setting or profile_lead(home))[0] if home is not None else None
 
 
@@ -456,7 +459,10 @@ def renewal_due(row, grant, now, ahead=0, home=None):
         requested = max(requested, kept_until(row))
         # The dedicated thread keeps running during repairs. Allow a minute for paced
         # starts without adding the entire repair budget to a five-hour lead.
-        chosen = chosen_lead(member["keep"], home)
+        try:
+            chosen = chosen_lead(member["keep"], home)
+        except Exception:  # noqa: BLE001 - nothing that is read from a file may stop a renewal
+            chosen = None
         lead = max(lead, (chosen or KEEP_LEAD_S) + min(ahead, KEEP_QUEUE_S))
         if chosen is None:
             lead = max(lead, max(own, QUIET_LEAD_S) + ahead)  # Never later than before there was a setting.
@@ -1167,8 +1173,8 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None, 
             require(row.get("state") == "running" and "ttl_seconds" in member, "The lease is being retired.")
             require(off or not another_machine(member), "Cannot renew a replaced machine.")
             before = member.get("keep") or {}
-            if not request.get("off") and not before.get("off") and "lead_seconds" in before:
-                request = {"lead_seconds": before["lead_seconds"], **request}  # A lead that is given now wins.
+            if not request.get("off") and not before.get("off") and (lead := chosen_lead(before)) is not None:
+                request = {"lead_seconds": lead, **request}  # A lead that is given now wins.
             member["keep"] = request
             manager._store(worker, row)
         timer = ensure(manager.home)
