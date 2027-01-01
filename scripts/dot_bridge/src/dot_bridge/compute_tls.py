@@ -45,8 +45,9 @@ def record(member, way, failures=(), *, cause=None, running=False):
     """`running`: the guest goes on although it has no network."""
     previous = member.get("guest_route", {})
     if previous.get("way") == way:
-        if running and not previous.get("running"):
-            member["guest_route"] = {**previous, "running": True}
+        if bool(previous.get("running")) != running:
+            rest = {key: value for key, value in previous.items() if key != "running"}
+            member["guest_route"] = {**rest, **({"running": True} if running else {})}
         return
     cause = cause or next(
         (item.get("detail") for item in failures if isinstance(item, dict) and item.get("route") == wish(member)), None

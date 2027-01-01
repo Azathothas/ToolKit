@@ -244,3 +244,14 @@ def test_a_resume_refuses_a_route_that_it_would_not_take(tmp_path, option):
     out, code = compute_admission.launch(manager, args)
     assert code and out["state"] == "refused" and not manager.requests
     assert "--resume" in out["detail"] and "compute guest" in out["detail"] and "new lease" in out["detail"]
+
+
+def test_an_offline_guest_that_is_gone_is_no_longer_said_to_run():
+    member = {"guest_options": {"net": "podnet", "via": "warp", "fallback": False}}
+    tls.record(member, "offline", running=True)
+    since = member["guest_route"]["since"]
+    assert "keeps running" in tls.warning(member, "dev")
+    tls.record(member, "offline", running=False)
+    assert "running" not in member["guest_route"] and member["guest_route"]["since"] == since
+    text = tls.warning(member, "dev")
+    assert "keeps running" not in text and "compute guest restart dev" in text
