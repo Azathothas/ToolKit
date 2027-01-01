@@ -253,3 +253,38 @@ def test_a_preview_that_went_well_has_no_code():
     assert "code" not in with_codes(dict(row), 0, "reap")
     assert "code" not in with_codes({"state": "observed", "results": [dict(row)]}, 0, "reap")["results"][0]
     assert with_codes(dict(row), 1, "reap")["code"] == "would_recheck"
+
+
+# --- options of the servers ---
+
+
+@pytest.mark.parametrize(
+    "line, code, said",
+    [
+        ("mcp --max-wait-seconds 0", "validation_error", "--max-wait-seconds must be from 1 to 120, not 0."),
+        ("mcp --max-result-chars 100001", "validation_error", "--max-result-chars must be from 1 to 100000, not 100001."),
+        ("mcp --result-root @file", "result_file_refused", "--result-root: @file is no folder. Name an existing folder."),
+        ("mcp --result-root @file-no", "result_file_refused", "--result-root: @file-no does not exist."),
+        ("serve --token-file @folder", "validation_error", "The token file is a folder: "),
+        ("mcp --profiles nobody", "validation_error", "dot_bridge profiles lists them."),
+        ("profiles --config @file-no", "validation_error", "Correct --config or CG_PROFILES_CONFIG"),
+    ],
+)
+def test_a_server_that_cannot_start_names_its_option(tmp_path, line, code, said):
+    (tmp_path / "file").write_text("x")
+    place = {"@file": str(tmp_path / "file"), "@folder": str(tmp_path)}
+    for word, path in place.items():
+        line, said = line.replace(word, path), said.replace(word, path)
+    done = launch(tmp_path, *line.split(), "--json")
+    answer = json.loads(done.stdout)
+    assert done.returncode == 1 and answer["code"] == code and said in answer["error"]
+    assert answer["next"]["command"].startswith("dot_bridge ")
+
+
+def test_a_wrong_folder_for_files_stops_no_server(tmp_path):
+    """It started up to 0.2.5, too, and workers need no folder. Now it says what will not work."""
+    (tmp_path / "file").write_text("x")
+    done = launch(tmp_path, "mcp", "--allowed-file-root", str(tmp_path / "file"))
+    first, last = done.stderr.splitlines()
+    assert done.returncode == 0 and "is no folder. The file tools refuse until it is a folder." in first
+    assert last == "MCP server closed: standard input reached EOF."

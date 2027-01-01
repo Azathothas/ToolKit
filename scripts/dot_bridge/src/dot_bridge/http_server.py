@@ -760,6 +760,8 @@ def parse_token_specs(specs: list[str], *, already_hashed: bool = False) -> tupl
 def load_token_file(path: str | Path) -> tuple[TokenPrincipal, ...]:
     """Read newline-delimited token specs (raw, PROFILE=TOKEN, or sha256:HEX) from a file."""
     file_path = Path(path).expanduser().resolve()
+    if file_path.is_dir():
+        raise ValidationError(f"The token file is a folder: {file_path}. Name the file with the token in it.")
     if not file_path.is_file():
         raise ValidationError(f"Token file not found: {file_path}. See 'Your first gateway' in the README.")
     lines = file_path.read_text(encoding="utf-8-sig").splitlines()

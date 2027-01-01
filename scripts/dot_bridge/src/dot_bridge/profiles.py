@@ -126,7 +126,10 @@ def discover_profiles(
     seen_default = False
 
     if require_config_exists and not cfg_path.is_file():
-        raise ValidationError(f"Configured cg_profile file does not exist: {cfg_path}")
+        raise ValidationError(
+            f"Configured cg_profile file does not exist: {cfg_path}. "
+            "Correct --config or CG_PROFILES_CONFIG, or leave it out to use ~/.cg_profiles.json."
+        )
 
     if cfg_path.is_file():
         try:
@@ -708,7 +711,9 @@ def selected_profiles(ctx: ProfileContext, names: str) -> dict[str, ProfileConte
         name = item.strip()
         profile = index.get(name.casefold())
         if not profile or name.casefold() == "auto":
-            raise ValidationError(f"Expected a configured profile name in --profiles, got {name!r}.")
+            raise ValidationError(
+                f"Expected a configured profile name in --profiles, got {name!r}. dot_bridge profiles lists them."
+            )
         home = profile.codex_home.resolve()
         if home in homes:
             raise ValidationError("Each --profiles entry must have a distinct Codex home.")

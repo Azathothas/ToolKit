@@ -79,6 +79,8 @@ def test_the_folder_for_uploads_is_shown_before_a_path_is_chosen(server, tmp_pat
         "state": "off",
         "reason": "--disable-file-tools",
     }
+    wrong = call(server(tool_set="full", allowed_file_root=tmp_path / "no"), "bridge_capabilities")[0]["file_tools"]
+    assert wrong["state"] == "off" and "names no folder" in wrong["reason"] and wrong["root"].endswith("no")
     assert "file_tools" not in call(server(), "bridge_capabilities")[0]  # This set has none.
     # The set compute has no bridge_capabilities.
     assert call(server(tool_set="compute", allowed_file_root=tmp_path), "compute_list", offline=True)[0][

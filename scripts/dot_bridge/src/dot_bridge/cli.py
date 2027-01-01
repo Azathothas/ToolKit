@@ -72,7 +72,7 @@ from .install_mcp import (
     validate_worker_effort,
     validate_worker_model,
 )
-from .mcp_stdio import McpDispatcher, run_stdio_server
+from .mcp_stdio import MAX_RESULT_CHARS, McpDispatcher, run_stdio_server
 from .profiles import ProfileContext, discover_profiles, resolve_profile, selected_profiles
 from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
 from .registry import process as bridge_env
@@ -2191,7 +2191,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         help=f"Bridge limit for worker_wait: accept 1 to {WAIT_CAP_LIMIT_S} seconds, cap each wait at "
         f"{DEFAULT_WAIT_S}.",
     )
-    p_mcp.add_argument("--max-result-chars", type=int, default=6000)
+    p_mcp.add_argument(
+        "--max-result-chars",
+        type=int,
+        default=6000,
+        help=f"Characters of one worker_result page, 1 to {MAX_RESULT_CHARS} (default: 6000).",
+    )
     p_mcp.add_argument(
         "--allow-workspace-write",
         action="store_true",
@@ -3581,6 +3586,28 @@ def supervised_serve():
         _SUPERVISED.reset(token)
 
 
+def _no_folder(path) -> str | None:
+    place = Path(path).expanduser()
+    return None if place.is_dir() else "is no folder" if place.exists() else "does not exist"
+
+
+def _result_root(option, path):
+    """Checked here, where its option has a name. The server looks again before each use."""
+    from .result_files import ResultFileError
+
+    if path and (why := _no_folder(path)):
+        raise ResultFileError(f"{option}: {path} {why}. Name an existing folder.")
+    return Path(path) if path else None
+
+
+def _file_root(path):
+    """A server with a wrong folder for files still does everything else, so it says so and starts."""
+    if why := _no_folder(path):
+        sys.stderr.write(f"dot_bridge: --allowed-file-root: {path} {why}. The file tools refuse until it is a folder.\n")
+        sys.stderr.flush()
+    return Path(path)
+
+
 def refuse_line(parser, argv, exc):
     """The one answer to a command line with --json that the parser refused, for every command and entry point."""
     if getattr(parser, "compute_request", False):
@@ -4366,7 +4393,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.disable_file_tools:
                 file_root = None
             elif args.allowed_file_root:
-                file_root = Path(args.allowed_file_root)
+                file_root = _file_root(args.allowed_file_root)
             else:
                 file_root = Path.cwd()
             profiles = selected_profiles(pctx, args.profiles) if args.profiles is not None else None
@@ -4385,7 +4412,7 @@ def main(argv: list[str] | None = None) -> int:
                     enable_destructive_tools=not args.disable_destructive_tools,
                     allow_danger_sandbox=args.allow_danger_sandbox,
                     allow_codex_credits=args.allow_codex_credits,
-                    result_root=Path(args.result_root) if args.result_root else Path.cwd(),
+                    result_root=_result_root("--result-root", args.result_root) or Path.cwd(),
                     default_effort=args.default_effort,
                     default_model=args.default_model,
                     fork_seed=args.fork_seed,
@@ -4446,7 +4473,7 @@ def main(argv: list[str] | None = None) -> int:
                 worker_default = None
 
             # HTTP gateway disables file tools and destructive tools by default unless explicitly opted in.
-            serve_file_root = Path(args.allowed_file_root) if args.allowed_file_root else None
+            serve_file_root = _file_root(args.allowed_file_root) if args.allowed_file_root else None
             force_plane = "room" if args.dots_only else args.force_plane
             if not 1 <= int(args.max_body_mib) <= 256:
                 raise ValidationError("--max-body-mib must be between 1 and 256.")
@@ -4524,7 +4551,7 @@ def main(argv: list[str] | None = None) -> int:
                     allow_danger_sandbox=args.allow_danger_sandbox,
                     allow_codex_credits=args.allow_codex_credits,
                     tool_set=args.mcp_tool_set,
-                    result_root=Path(args.mcp_result_root) if args.mcp_result_root else None,
+                    result_root=_result_root("--mcp-result-root", args.mcp_result_root),
                     default_effort=worker_default,
                     codex_default_effort=args.default_effort.strip().lower() if args.default_effort else None,
                     default_model=args.default_model,

@@ -86,6 +86,7 @@ from .ws import DotsWsClient, wait_for_dot_reply
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+MAX_RESULT_CHARS = 100_000
 STDIO_WORKERS = 16
 STDIO_WAIT_WORKERS = 8
 
@@ -614,8 +615,12 @@ class McpDispatcher:
         codex_default_effort: str | None = None,
         fork_seed: str | None = None,
     ) -> None:
-        if not 1 <= max_wait_seconds <= agent_spec.WAIT_CAP_LIMIT_S or not 1 <= max_result_chars <= 100000:
-            raise ValidationError("Expected max_wait_seconds 1..120 and max_result_chars 1..100000.")
+        for option, value, most in (
+            ("--max-wait-seconds", max_wait_seconds, agent_spec.WAIT_CAP_LIMIT_S),
+            ("--max-result-chars", max_result_chars, MAX_RESULT_CHARS),
+        ):
+            if not 1 <= value <= most:
+                raise ValidationError(f"{option} must be from 1 to {most}, not {value}.")
         route_context = profile_ctx
         self.profiles = profiles or {}
         self._max_wait = min(max_wait_seconds, agent_spec.DEFAULT_WAIT_S)
@@ -1512,7 +1517,10 @@ class McpDispatcher:
         """Where a path of an upload has to be. A client of a gateway gets no path of that computer."""
         if self.allowed_file_root is None:
             return {"state": "off", "reason": files_off(http)}
-        return {"state": "on", **({} if http else {"root": str(self.allowed_file_root)})}
+        root = {} if http else {"root": str(self.allowed_file_root)}
+        if not self.allowed_file_root.is_dir():
+            return {"state": "off", "reason": "--allowed-file-root names no folder", **root}
+        return {"state": "on", **root}
 
     def _env_tools(self, ro: dict[str, Any], destructive: dict[str, Any]) -> list[ToolSpec]:
         from dataclasses import replace
