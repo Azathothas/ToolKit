@@ -1911,3 +1911,17 @@ def test_an_ended_job_keeps_no_pipe_in_its_folder(machine):
     machine.sh("read -r _; echo out; echo err >&2; test -p /dev/stdout", name="done")
     assert machine.ended("done")["exit_code"] == 0 and sorted(machine.text("done").split()) == ["err", "out"]
     assert not any(path.is_fifo() for path in machine.folder("done").iterdir())
+
+
+@LINUX
+def test_nested_job_keeper_has_an_independent_environment(machine):
+    inherited = "1" * 32
+    machine.env["DOT_BRIDGE_JOB_RUN"] = inherited
+    job = machine.sh("exec sleep 60", name="inner")
+    try:
+        assert job["state"] == "running"
+        meta = json.loads((machine.folder("inner") / "job.json").read_bytes())
+        environ = Path(f"/proc/{meta['keeper']}/environ").read_bytes().split(b"\0")
+        assert f"DOT_BRIDGE_JOB_RUN={inherited}".encode() not in environ
+    finally:
+        machine("stop", name="inner")

@@ -780,9 +780,9 @@ def stop(spec, job, found):
     else:
         with suppress(OSError):  # Older keepers can only see a newly created stop marker.
             (job / "stop").touch(mode=0o600)
+    unverified = False
     for number, wait in ((signal.SIGTERM, STOP_S), (signal.SIGKILL, 5)):
         lost = found["state"] == "lost" and meta["boot"] == boot()
-        unverified = False
         if runs(meta["pid"], meta["pid_birth"]):
             if owns_job_group(job, meta):
                 sent = not runs(meta["pid"], meta["pid_birth"]) or group(meta["pid"], number)
@@ -790,8 +790,8 @@ def stop(spec, job, found):
                     with suppress(OSError):  # The whole group is of root.
                         code = "import os, sys; os.killpg(int(sys.argv[1]), int(sys.argv[2]))"
                         as_root(sys.executable, "-IB", "-c", code, str(meta["pid"]), str(int(number)))
-            elif lost and meta.get("process_mark"):
-                unverified = True  # Its leader cleared the mark. Other descendants may still carry it.
+            elif unverified or lost and marked_processes(meta):
+                unverified = True  # Its leader cleared the mark. Others of this run still carry it.
             else:
                 raise Refused(
                     "still_runs", "Cannot verify process group ownership. Inspect the machine's process list."
@@ -859,6 +859,10 @@ def page(spec, job, found):
 
 def main():
     verb, spec = sys.argv[1], json.loads(base64.b64decode(sys.argv[2]))
+    if verb == "start" and "DOT_BRIDGE_JOB_RUN" in os.environ:
+        # /proc exposes the initial environment even after unsetenv. Give the new keeper a clean exec.
+        del os.environ["DOT_BRIDGE_JOB_RUN"]
+        os.execv(sys.executable, Path("/proc/self/cmdline").read_bytes().rstrip(b"\0").split(b"\0"))
     try:
         recover_exchange()
         if verb == "follow":
