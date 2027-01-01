@@ -569,6 +569,12 @@ def proof(manager, worker, row, *, running=False, ending=None, renewing=False):
         )
     else:
         require(identity(status.get("phase")), "Missing original environment phase.")
+        # A renewal brings even a deleted machine back. This read comes right before it and costs no request more.
+        require(
+            not renewing or status["phase"] != "deleting",
+            "The service is deleting the machine of this lease.",
+            "machine_deleted",
+        )
         if status["phase"] == "deleted":
             # Onboarding may time out after status has already confirmed deletion.
             record_deleted(manager, worker, row)

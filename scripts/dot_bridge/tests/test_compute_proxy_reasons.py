@@ -91,6 +91,7 @@ NEEDS_SOMEBODY = {
     "admission_incomplete": "Compute lease is unavailable.",
     "machine_deleted": """
         Compute draft is unavailable: the service reports the machine as *
+        The service is deleting the machine of this lease.
         The service deleted the machine of this lease.""",
     "lease_ending": "Lease is nearing expiry*",
     "guest_kit_changed": "Guest kit operation failed. *",
