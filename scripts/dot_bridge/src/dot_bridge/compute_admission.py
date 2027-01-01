@@ -2580,8 +2580,11 @@ def launched(manager, args):
                 return fenced(manager, worker), 1
         publish_names(manager)
         out = derive(manager, worker, row)
-        refuses = None
-        if "guest_options" in row["compute"] and not session_admitted(row["compute"]):
+        refuses, member = None, row["compute"]
+        needed = [key for key in core_names(member) if key != "R8"]
+        done = [member.get("checks", {}).get(key, {}).get("ok") for key in needed]
+        if "guest_options" in member and member.get("admission") != "admitted" and all(done):
+            # Only the timer is missing. Another check that failed is the news, and its words stay.
             refuses = compute_maintenance.in_the_way(manager.home, out.get("name") or worker)
         if refuses:
             out.update(detail=refuses[0], next_argv=refuses[1], cause="lease_timer_incompatible")

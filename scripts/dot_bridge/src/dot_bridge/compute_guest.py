@@ -43,6 +43,8 @@ FILES = (
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
 KIT_DIGEST = "3bce217c29c7297335ec2acd9f9666de4d72f804740841bf73d1bbf3c4b45ee0"  # PinnedSha256
 STAGE_DIGEST = "7f484187ca42eb156b988a63a54c2b76aaf879d7c25a014fc3dc166aa3e1d5b3"  # PinnedSha256
+# The first release whose programs know this kit. After a change of the kit it is the next one.
+KIT_SINCE = (0, 2, 5)
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
     "e7e809b42c2ed4e9238e701c53076323b67e49f83e482ea3e52bafaceaa8f194",  # PinnedSha256, e3b40b21

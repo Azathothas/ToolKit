@@ -10,6 +10,7 @@ starts the new program. If that one does not come, the old one goes on.
 """
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -435,13 +436,22 @@ def may_look_after(owner, home, *, guest=True):
     return not guest and held_original(owner, home)  # It does not know the kit of a guest and refuses the machine.
 
 
+def before_our_kit(owner):
+    """This timer is of a release that does not know the kit of our guests, so it refuses each of them. Any other one
+    looks after them, also that of a newer release or of another installation."""
+    from .compute_guest import KIT_SINCE
+
+    version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(owner.get("version")))
+    return bool(version) and tuple(map(int, version.groups())) < KIT_SINCE
+
+
 def in_the_way(home, name):
     """(why no visit of the timer that runs can end the start of a guest, the command that stops it), or None."""
     from .compute_session import command_text
     from .install_mcp import launcher_command
 
     owner = holder(timer_lock(home).lock_file)
-    if not owner or owner.get("action") != "lease timer" or may_look_after(owner, home):
+    if not owner or owner.get("action") != "lease timer" or not before_our_kit(owner):
         return None
     argv = [launcher_command(), "--codex-home", str(home.resolve()), "compute", "autostart", "stop"]
     return (
@@ -479,7 +489,7 @@ def before_purchase(home, say, *, guest=True, resumed=None):
         owner = holder(lock.lock_file)
         if owner and owner.get("action") != "lease timer":
             owner = None
-        if owner and may_look_after(owner, home, guest=guest):
+        if owner and (may_look_after(owner, home, guest=guest) or resumed and not before_our_kit(owner)):
             return
         foreign = bool(owner) and timer_place(owner, home) == "elsewhere"
         held = bool(owner) or alive(home)

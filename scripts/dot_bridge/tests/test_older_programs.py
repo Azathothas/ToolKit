@@ -5,6 +5,7 @@ later version, take that for a refusal, delete the proof and the tickets and rai
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -216,8 +217,56 @@ def old_timer(running_guest, monkeypatch):
     for name in ("HAND_OVER_S", "SUCCESSOR_S", "PASS_S"):
         monkeypatch.setattr(compute_maintenance, name, 0)
     lock = compute_maintenance.timer_lock(f.m.home)
-    with lock, compute_record.noted(lock.lock_file, "lease timer", schema=2, version="0.2.4", build="old"):
-        yield f
+    f.timer = dict(schema=2, version="0.2.4", build="old")
+    with lock:
+        f.held = lambda: compute_record.noted(lock.lock_file, "lease timer", **f.timer)
+        with f.held():
+            yield f
+
+
+def refused_visit(manager, worker, timer):
+    row = manager.record(worker)
+    visit_of_024(row)
+    manager._store(worker, row)
+    return row
+
+
+@pytest.mark.parametrize("version", ["0.2.5", "0.2.9"])
+def test_a_timer_that_knows_the_kit_is_waited_for_whoever_started_it(old_timer, monkeypatch, version):
+    """Of another installation, or of a newer release than an app that is still open."""
+    old_timer.timer["version"] = version
+
+    def tick(manager, worker, timer):
+        row = manager.record(worker)
+        row["compute"]["timer"] = {"last_tick": admission.time.time()}
+        manager._store(worker, row)
+        return row
+
+    monkeypatch.setattr(admission, "wait_for_timer", tick)
+    with old_timer.held():
+        out, code = old_timer.up()
+    assert code == 0 and out["state"] == "ready" and old_timer.passes == 1, out
+
+
+@pytest.mark.parametrize("version", ["0.2.4", "0.2.5"])
+def test_a_check_that_failed_is_not_hidden_behind_the_timer(old_timer, monkeypatch, version):
+    old_timer.timer["version"] = version
+    monkeypatch.setattr(compute_maintenance, "before_purchase", lambda *a, **k: None)
+    monkeypatch.setattr(admission, "wait_for_timer", refused_visit)
+    old_timer.broken = 9  # No pass of the portal is good.
+    with old_timer.held():
+        out, code = old_timer.up()
+    assert code == 1 and "R2" in out["detail"] and out.get("cause") != "lease_timer_incompatible", out
+    assert "autostart stop" not in out["detail"]
+
+
+def test_the_first_release_with_our_kit_is_named(tmp_path):
+    """After a change of the kit, KIT_SINCE is the next release. Else a start trusts a timer that refuses its guest."""
+    name = "src/dot_bridge/compute_guest.py"
+    for tag in ("dot-bridge-v0.2.3", "dot-bridge-v0.2.4", "dot-bridge-v0.2.5"):
+        text = (history.unpack(tmp_path / tag, tag, name) / name).read_text(encoding="utf8")
+        known = re.search(r'^KIT_DIGEST = "(\w+)"', text, re.M)[1] == guest.KIT_DIGEST
+        assert known is (tuple(map(int, tag.rpartition("v")[2].split("."))) >= guest.KIT_SINCE), tag
 
 
 def test_up_resume_beside_an_older_timer_names_it_before_it_checks_anything(old_timer):
@@ -230,14 +279,8 @@ def test_up_resume_beside_an_older_timer_names_it_before_it_checks_anything(old_
 def test_a_start_that_an_older_timer_refuses_says_who_and_what_to_do(old_timer, monkeypatch):
     """That timer came while the checks ran, so the look before them found none (seen live on 1 January)."""
 
-    def refused(manager, worker, timer):
-        row = manager.record(worker)
-        visit_of_024(row)
-        manager._store(worker, row)
-        return row
-
     monkeypatch.setattr(compute_maintenance, "before_purchase", lambda *a, **k: None)
-    monkeypatch.setattr(admission, "wait_for_timer", refused)
+    monkeypatch.setattr(admission, "wait_for_timer", refused_visit)
     out, code = old_timer.up()
     assert code == 1 and out["cause"] == "lease_timer_incompatible", out
     assert f"(process {os.getpid()}) runs dot_bridge 0.2.4" in out["detail"] and "autostart stop" in out["detail"]
@@ -286,8 +329,9 @@ def test_the_kit_that_this_pc_wrote_down_is_no_changed_guest(tmp_path):
     assert verify(tmp_path, {**noted, "kit": "unconfirmed"}).returncode == UNCONFIRMED
     for other in ({**noted, "kit": "b" * 64}, {**noted, "files": ["guest_up.py"]}, {**noted, "files": ["gone"]}, {}):
         assert verify(tmp_path, other).returncode == guest.KIT_CHANGED_EXIT, other
-    escaped = {**noted, "files": ["../kit/guest_up.py", "one_more_file.py"]}
-    assert verify(tmp_path, escaped).returncode == guest.KIT_CHANGED_EXIT
+    names = {"../kit/guest_up.py": NEWER_FILES["guest_up.py"]}  # Right in every other way, but outside its folder.
+    escaped = guest.kit_digest({name: hashlib.sha256(body).hexdigest() for name, body in names.items()})
+    assert verify(tmp_path, {"kit": escaped, "files": list(names)}).returncode == guest.KIT_CHANGED_EXIT
     known = guest.kit_digest({"guest_up.py": hashlib.sha256(NEWER_FILES["guest_up.py"]).hexdigest()})
     assert verify(tmp_path, {"kit": "unconfirmed", "files": []}, kits=(known,)).returncode == 0
 
@@ -391,6 +435,61 @@ def test_a_machine_of_a_newer_version_that_ended_gives_its_name_free(lease):  # 
     assert lease.m.record(HANDLE)  # An open app leaves it alone.
     env_access.free_ended(lease.m, only=HANDLE)
     assert lease.m.record(HANDLE) is None
+
+
+def test_the_machine_is_asked_with_what_this_pc_wrote_down(running_guest):
+    """Else the check on the machine cannot tell a newer kit from a changed guest."""
+    of_newer(running_guest)
+    with pytest.raises(BridgeError):
+        guest.control(running_guest.m, HANDLE, running_guest.m.record(HANDLE), "ident")
+    asked = next(json.loads(argv[5]) for argv in running_guest.asked if argv[3:4] == [guest.VERIFY])
+    assert asked["noted"] == {"kit": "e" * 64, "files": ["guest_up.py", "one_more_file.py"]}
+
+
+@pytest.mark.parametrize("newer", [True, False])
+def test_staging_writes_down_the_kit_and_its_files(running_guest, monkeypatch, newer):
+    monkeypatch.setattr(guest, "look_at_image", lambda *a, **k: ("f" * 64, None))
+    monkeypatch.setattr(guest, "packed_kit", lambda *a: "kit")
+    running_guest.m.service.execute.side_effect = lambda *a, **k: {"exit_code": 0, "stdout": "f" * 64 + " " + "c" * 64}
+    guest.stage_inputs(running_guest.m, HANDLE, running_guest.m.record(HANDLE), "podnet")
+    member = running_guest.member
+    assert member["guest_kit"] == "c" * 64 and member["guest_kit_files"] == list(guest.FILES)
+    row = running_guest.m.record(HANDLE)
+    row["compute"]["guest_kit"] = "e" * 64 if newer else guest.PREVIOUS_KITS[0]
+    running_guest.m.service.execute.side_effect = lambda *a, **k: {"exit_code": 76, "stdout": "", "stderr": "unknown"}
+    with pytest.raises(BridgeError) as refused:
+        guest.stage_inputs(running_guest.m, HANDLE, row, "podnet")
+    wanted = "guest_kit_of_another_version" if newer else "guest_kit_changed"
+    assert refused.value.details["reason"] == wanted
+
+
+def test_an_app_still_ends_a_machine_that_its_owner_ends(running_guest):
+    """`down` leaves a request if it cannot store the state. Any program that sees it goes on with the end."""
+    of_newer(running_guest)
+    assert running_guest.m._of_another_version(HANDLE)
+    running_guest.m._stop_request(HANDLE).touch()
+    assert not running_guest.m._of_another_version(HANDLE)
+
+
+@pytest.mark.parametrize("ours_first", [True, False])
+def test_the_note_of_a_refusal_survives_two_writers(lease, ours_first):  # noqa: F811
+    """A visit has the record for minutes and stores it over what others wrote."""
+    from test_compute_routes import admitted_row
+
+    def noted(row, revision):
+        row["compute"]["admission_revision"] = revision
+        row["compute"]["refusal"] = {"revision": revision, "reason": f"r{revision}", "at": float(revision)}
+
+    row = admitted_row(lease)
+    noted(row, 1)
+    lease.m._store(HANDLE, row)
+    slow, quick = lease.m.record(HANDLE), lease.m.record(HANDLE)
+    noted(quick, 2 if ours_first else 3)
+    lease.m._store(HANDLE, quick)
+    noted(slow, 3 if ours_first else 2)
+    lease.m._store(HANDLE, slow)
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved["refusal"]["revision"] == saved["admission_revision"] == 3
 
 
 def test_known_kits_belong_to_no_newer_version():
