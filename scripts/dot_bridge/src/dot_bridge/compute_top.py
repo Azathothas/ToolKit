@@ -96,9 +96,7 @@ def machine(home, profile, handle, row, now, workers=None, **shared):
     """One machine for the answer. Every key is always there, and null is a value that nobody knows.
 
     `shared`: what `projection` takes, read once for all machines of the profile."""
-    from .compute_guest import old_kernel
-
-    kernel_old, kernel_started_old = old_kernel(row)
+    kernel_old, kernel_started_old = compute_machine.old_kernel(row)
     lease = projection(home, handle, row, **shared)
     seen = lease["machine"] or {}
     name = lease["name"] or handle
@@ -302,9 +300,7 @@ def table(answer):
         if isinstance(who := row.get("assigned_to"), str) and who.isprintable() and len(who) <= 80:
             told.append(f"Assigned to {who}.")
         lines += [f"{row['name'] or row['handle']}: {text}" for text in told]
-    from .compute_guest import old_kernel_lines
-
-    lines += old_kernel_lines(
+    lines += compute_machine.old_kernel_lines(
         (m["name"] or m["handle"], (m.get("kernel_old", False), m.get("kernel_started_old"))) for m in machines
     )
     if pause := answer.get("before_pause"):

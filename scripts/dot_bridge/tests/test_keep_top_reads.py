@@ -238,3 +238,20 @@ def test_a_copied_record_keeps_every_kind_of_value():
     found["c"]["d"].append(2)
     found["e"][1].append(3)
     assert value == {"a": [1, 2.5, None, True, "x", {"b": []}], "c": {"d": [1]}, "e": (1, [2])}
+
+
+def test_compute_top_loads_no_code_that_starts_guests(tmp_path):
+    """It is 2000 lines and more, and each call of the command would read them."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, time; from dot_bridge import compute_top; "
+        "member = {'class': 'dot_draft', 'schema': 2, 'guest_options': {}, 'uml_identity': {'name': 'x'}}; "
+        "row = dict(state='running', create_at=time.time(), compute=member); "
+        "from pathlib import Path; one = compute_top.machine(Path(sys.argv[1]), 'p', 'env-' + '0' * 32, row, 1.0); "
+        "assert one['kernel_started_old'] and 'NAME' in compute_top.table(dict(machines=[one], errors={})); "
+        "print('dot_bridge.compute_guest' in sys.modules)"
+    )
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True)
+    assert done.stdout.strip() == "False", done.stderr

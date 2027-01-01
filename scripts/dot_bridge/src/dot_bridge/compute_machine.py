@@ -664,6 +664,73 @@ def condition(row):
     return "running" if member.get("admission", "admitted") == "admitted" else member["admission"]
 
 
+# --- a guest with an old kernel. Here, because `compute top` needs nothing else of compute_guest ---------------
+
+# These show old private memory in place of a mapped file when a program comes near the limit of memory areas.
+OLD_KERNELS = frozenset(
+    {
+        "e50f96ed036180240d4f1870450d1ba0e632e7737bce00b6585d30c64e2a984b",  # PinnedSha256, 0.2.0 to 0.2.4
+        "d1ba50ca419b7cc5df1e589d55e9bb9fe560c038506014b098ae2b9798074b2f",  # PinnedSha256
+        "6c794d3ab40b9e35079ce4df64954e1d0b1ee5f1de71af0ebeb2eb64cd127424",  # PinnedSha256
+    }
+)
+
+
+# The same three in the `uname -v` of a guest. Its `uname -r` is the same for every kernel of this line.
+OLD_BUILDS = frozenset({"b10c63f1", "646fc802", "7a5171f6"})
+
+
+def old_kernel(row):
+    """(whether the running kernel is an old one, whether the last start had one). None: nobody looked since that start.
+
+    Only a look inside the guest knows the running kernel. A reboot inside keeps the file, and a file that somebody
+    replaced runs from the next start on."""
+    member = row.get("compute")
+    if (
+        row.get("state") != "running"
+        or not isinstance(member, dict)
+        or "guest_options" not in member
+        or not member.get("uml_identity")
+        or member.get("guest_stopped")
+        or member.get("replaced")
+    ):
+        return False, False
+    if (kernel := member.get("guest_kernel")) is not None:
+        started = kernel in OLD_KERNELS
+    else:  # Versions before this one did not note the kernel, and the usual engine had one of these.
+        started = member.get("guest_engine") in (None, "inproc")
+    seen = member.get("machine") or {}
+    since = max((member.get(name) or {}).get("at", 0) for name in ("restart", "restarted"))
+    if not seen.get("kernel_build") or seen.get("at", 0) <= since:
+        return None, started
+    mark = re.match(r"#\d+\.([0-9a-f]{8})\b", seen["kernel_build"])
+    return bool(mark) and mark[1] in OLD_BUILDS, started
+
+
+def old_kernel_lines(found):
+    """For pairs of a name and its old_kernel(): calm lines for `compute top`, `doctor` and the end of an update."""
+    found, lines = list(found), []
+    for names, verb, more in (
+        (sorted(name for name, (runs, _) in found if runs), "run", ""),
+        (
+            sorted(name for name, (runs, started) in found if runs is None and started),
+            "started with",
+            " The lease timer has not looked at the running one since. If this line stays:",
+        ),
+    ):
+        if not names:
+            continue
+        one = len(names) == 1
+        which = names[0] if one else "NAME"
+        list_ = "" if one else f" NAME: {', '.join(names[:8])}{' and more' if len(names) > 8 else ''}."
+        lines.append(
+            f"{'1 guest' if one else f'{len(names)} guests'} {'runs' if one and verb == 'run' else verb} a kernel that "
+            f"can show old memory in a mapped file.{more} dot_bridge compute guest restart {which} ends "
+            f"{'its' if one else 'the'} programs in the guest and starts the new one.{list_}"
+        )
+    return lines
+
+
 # --- compute list in a terminal -------------------------------------------------------------------------------
 
 COLUMNS = (
