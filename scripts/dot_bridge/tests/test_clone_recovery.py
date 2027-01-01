@@ -101,3 +101,35 @@ def test_withdrawn_group_keeps_source_identity_for_cancellation(tmp_path):
     assert (top / "host").read_text() == (top / "client").read_text() == "fixture"
     assert not (top / "authorized_keys").exists() and not (top / "pairs").exists()
     assert left == [("stop", "primary"), ("stop", "login"), "stopped", "config"]
+
+
+def test_cancel_preserves_winner_with_stale_running_source_record(monkeypatch):
+    from dot_bridge import compute_clone_transport as transport, compute_writers
+    from contextlib import nullcontext
+
+    item = dict(
+        id="op",
+        handle="old",
+        disk="source-disk",
+        winner="spare",
+        names=["spare"],
+        candidates={"spare": {"handle": "new", "disk": "winner-disk"}},
+        stage="copy",
+        copy_attempted=True,
+    )
+    rows = {
+        "old": dict(state="running", compute=dict(generation="old", workspace_id="source-disk")),
+        "new": dict(state="running", compute=dict(alias="spare", generation="new", replacement_id="op", fleet="op")),
+    }
+    manager = SimpleNamespace(records=lambda: rows, record=rows.get)
+    monkeypatch.setattr(compute_writers, "activity", lambda *a: nullcontext())
+
+    def missing(manager, receipt, worker, verb, data):
+        assert receipt is item and worker == "old" and verb == "ping"
+        raise BridgeError("Disk changed.", code="clone_disk_changed")
+
+    monkeypatch.setattr(transport, "disk_call", missing)
+    monkeypatch.setattr(op, "discard", lambda *a: pytest.fail("released the only reachable copy"))
+    with pytest.raises(BridgeError, match="candidate") as why:
+        op.cancel(manager, item, lambda: None)
+    assert why.value.code == "clone_disk_changed" and not item["candidates"]["spare"].get("ended")

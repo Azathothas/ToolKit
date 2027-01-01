@@ -68,6 +68,29 @@ def header(stream, value):
     stream.write(json.dumps(value, separators=(",", ":")).encode("ascii") + b"\n")
 
 
+def diagnostic(raw):
+    # Preserve known SSH endings only. Arbitrary proxy text may contain opaque credentials.
+    last = (raw or b"").decode(errors="replace").strip().splitlines()
+    line = last[-1] if last else ""
+    for reason in (
+        "Connection refused",
+        "Connection timed out",
+        "Connection reset by peer",
+        "Broken pipe",
+        "No route to host",
+        "Network is unreachable",
+        "Host key verification failed.",
+        "Permission denied (publickey).",
+        "Connection closed",
+        "Connection reset",
+        "Operation timed out",
+        "Connection closed by remote host",
+    ):
+        if line.endswith(reason) or line.startswith(reason + " by "):
+            return reason
+    return "SSH ended without a receipt"
+
+
 class Peer:
     def __init__(self, argv, proc=None):
         if proc is None:
@@ -76,7 +99,8 @@ class Peer:
             proc, self.stop = ssh_family.open_ssh, ssh_family.stop
         else:
             self.stop = lambda child: child.kill()
-        self.connection = proc(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.errors = tempfile.TemporaryFile()
+        self.connection = proc(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors)
         self.deadline = math.inf
         self.closed = threading.Event()
         self.watcher = threading.Thread(target=self.watch, daemon=True)
@@ -102,6 +126,7 @@ class Peer:
         self.watcher.join()
         self.stop(self.child)
         self.connection.__exit__(*args)
+        self.errors.close()
 
     def request(self, action, *args, data=b""):
         self.deadline = time.monotonic() + TIMEOUT
@@ -114,7 +139,8 @@ class Peer:
                 self.deadline = time.monotonic() + TIMEOUT
                 result = line(self.child.stdout)
         except (BrokenPipeError, ConnectionError, EOFError, OSError):
-            raise TransportError("The transfer connection ended. Resume with the same archive.") from None
+            self.errors.seek(max(0, os.fstat(self.errors.fileno()).st_size - 4096))
+            raise TransportError(f"{action}: {diagnostic(self.errors.read())}") from None
         self.deadline = math.inf
         if result == "integrity":
             raise IntegrityError("The staged archive differs. Inspect the destination staging folder.")
@@ -354,8 +380,8 @@ def ssh_roads(config, aliases, *, jump=None, disk=None):
     """Use the source login's provisioned config and known-host pins for this disk.
     A relay alias has its own ProxyCommand. The named jump needs its own pin.
     """
-    if not set(aliases) <= {"direct", "tailnet", "relay"} or (jump and "direct" not in aliases):
-        raise ValueError("A named hop requires a direct destination address.")
+    if any(not re.fullmatch(r"direct|tailnet|relay(?:-[1-3])?", k) for k in aliases):
+        raise ValueError("Unknown clone route.")
     if not all(
         re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", alias)
         for alias in [*aliases.values(), *([jump] if jump else [])]
@@ -391,25 +417,43 @@ def ssh_roads(config, aliases, *, jump=None, disk=None):
     ]
     roads = {road: [*base, alias, remote] for road, alias in aliases.items()}
     if jump:
-        roads["via " + jump] = [*base, "-J", jump, aliases["direct"], remote]
+        roads["via " + jump] = [*base, "-J", jump, aliases.get("direct", "direct"), remote]
     return roads
+
+
+def next_road(roads, name):
+    if name == "relay":
+        key = next(k for k in roads if k.startswith("relay"))
+        roads[key] = roads.pop(key)
+        return roads[key]
+    return roads[name]
 
 
 def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4, 16)):
     """roads maps labels to pre-authorized receiver invocations on the same disk."""
     if sample_seconds <= 0 or any(type(n) != int or not 1 <= n <= 16 for n in streams):
         raise ValueError("Invalid transfer measurement.")
-    open_peer = start or (lambda name: Peer(roads[name]))
+    open_peer = start or (lambda name: Peer(next_road(roads, name)))
     samples = {}
-    for road in roads:
-        for count in streams:
-            try:
-                samples[road, count] = measure(open_peer, road, count, sample_seconds)
-            except (ConnectionError, TimeoutError):
-                samples[road, count] = 0
-    choices = rank(samples)
+    last = "no probe receipt"
+    for attempt in range(2):
+        if attempt and not start:
+            # A failed pair can spoil a pooled sample. Measure each pair independently on fallback.
+            open_peer = lambda name: Peer(roads[name])
+        for road in list(roads):
+            if not attempt and road.startswith("relay-"):
+                continue
+            for count in streams:
+                try:
+                    samples[road, count] = measure(open_peer, road, count, sample_seconds)
+                except (ConnectionError, TimeoutError) as exc:
+                    samples[road, count] = 0
+                    last = f"{road} probe: {exc}"
+        choices = rank(samples)
+        if choices:
+            break
     if not choices:
-        raise TransportError("No path returned a probe receipt. Check the destination login.")
+        raise TransportError(last)
     with source.open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         digest = checksum(stream)
@@ -480,7 +524,8 @@ def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4, 16))
                         decisions=decisions,
                         measurements=[dict(road=r, streams=n, bytes_per_second=v) for (r, n), v in samples.items()],
                     )
-        except (ConnectionError, TimeoutError):
+        except (ConnectionError, TimeoutError) as exc:
+            last = f"{road} transfer: {exc}"
             if last_gap != offset:
                 last_gap = offset
                 failures = 0
@@ -494,7 +539,7 @@ def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4, 16))
             if not remaining:
                 time.sleep(2 ** (rounds - 1))
             reason = "connection ended"
-    raise TransportError("All measured paths ended. Repeat the transfer to resume verified blocks.")
+    raise TransportError(last)
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["receive"] and len(sys.argv) <= 4:

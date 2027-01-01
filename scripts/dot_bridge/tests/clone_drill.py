@@ -34,7 +34,8 @@ def run(drill):
             return 1
         from dot_bridge import compute_clone
 
-        compute_clone.OFFERED = True  # Process-local opt-in for this drill only.
+        if not compute_clone.OFFERED:
+            raise ValueError("Clone is unavailable.")
         drill(args[1], args[2] if len(args) == 3 else None)
     except (Exception, KeyboardInterrupt, SystemExit) as exc:
         print(f"Drill stopped ({type(exc).__name__}). Inspect compute list.", file=sys.stderr)

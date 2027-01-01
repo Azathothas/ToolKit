@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import threading
+import tempfile
 
 from . import (
     compute_admission,
@@ -36,29 +37,41 @@ def invocation(manager, handle, row, command):
 @contextmanager
 def helper(manager, handle, row, request):
     program = Path(compute_clone_link.__file__).read_text(encoding="utf-8")
-    argv, env = invocation(manager, handle, row, ["python3", "-IB", "-c", program])
-    with ssh_family.open_ssh(
-        argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-    ) as child:
+    relay = Path(compute_clone_link.__file__).with_name("relay_copy.py").read_text(encoding="utf-8")
+    program = (
+        f"import types\nrelay_copy=types.ModuleType('relay_copy')\nexec({relay!r},relay_copy.__dict__)\n" + program
+    )
+    payload = program.encode("utf-8")
+    argv, env = invocation(manager, handle, row, ["python3", "-IB", "-c", compute_clone.READ_PROGRAM])
+    with (
+        tempfile.TemporaryFile() as errors,
+        ssh_family.open_ssh(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as child,
+    ):
 
-        def exchange(body):
+        def exchange(body, prefix=b""):
             deadline = threading.Timer(240 + len(request["pin"]["sources"]) * 150, ssh_family.stop, args=(child,))
             deadline.daemon = True
             deadline.start()
             try:
-                child.stdin.write(json.dumps(body).encode("ascii") + b"\n")
+                child.stdin.write(prefix + json.dumps(body).encode("ascii") + b"\n")
                 child.stdin.flush()
                 return json.loads(child.stdout.readline(1 << 20))
             except (ValueError, OSError):
+                from .compute_clone_routes import diagnostic
+
+                errors.seek(0, 2)
+                errors.seek(max(0, errors.tell() - 4096))
+                reason = diagnostic(errors.read())
                 raise BridgeError(
-                    "The transfer login did not confirm its path. Resume the clone.", code="clone_transport_failed"
+                    f"SSH {request.get('role', 'transfer')} setup stopped ({reason}). Resume the clone.",
+                    code="clone_transport_failed",
                 ) from None
             finally:
                 deadline.cancel()
                 deadline.join()
 
         try:
-            yield exchange(request), exchange
+            yield exchange(request, str(len(payload)).encode("ascii") + b"\n" + payload), exchange
         finally:
             try:
                 child.stdin.close()
@@ -87,7 +100,27 @@ def disk_call(manager, item, worker, verb, body):
         verb=verb,
         body=dict(body, host_pins=compute_clone.host_pins(row)),
     )
-    return wire.call(cmd, request, env=env, timeout=None)
+    return wire.call(cmd, request, env=env, timeout=90 if verb == "ping" else None)
+
+
+@contextmanager
+def confirmed_source(manager, item):
+    from .compute_writers import activity
+
+    source = item["handle"]
+    with activity(manager, source, "clone cleanup"):
+        code = "clone_response_unconfirmed"
+        try:
+            confirmed = disk_call(manager, item, source, "ping", {}) is True
+        except (BridgeError, ValueError, OSError) as exc:
+            confirmed = False
+            code = getattr(exc, "code", code)
+        if not confirmed:
+            raise BridgeError(
+                f"The original disk did not confirm its identity. The candidate is retained. Check dot_bridge compute status {source}.",
+                code=code,
+            )
+        yield
 
 
 def clean_source(manager, item):
@@ -105,7 +138,7 @@ def clean_source(manager, item):
     )
 
 
-def stage(manager, item):
+def stage(manager, item, final=None):
     compute_clone.require_offered()
     old, new = item["handle"], work.candidate(item)
     source, original = work.recorded_disk(manager, item, old)
@@ -144,7 +177,14 @@ def stage(manager, item):
             hop, _ = peer(
                 handle, middle, role="hop", public=public, forward={k: target[k] for k in ("address", "port")}
             )
+        target["guest"] = "guest_options" in source["compute"] or "guest_options" in row["compute"]
         path = configure(dict(target=target, hop=hop))
         return compute_clone.stage_reserved(
-            manager, item, **path, control_login=invocation, activate=True, with_secrets=item.get("with_secrets", False)
+            manager,
+            item,
+            **path,
+            final=final,
+            control_login=invocation,
+            activate=True,
+            with_secrets=item.get("with_secrets", False),
         )

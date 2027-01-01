@@ -4,7 +4,7 @@
 import base64
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import zlib
@@ -37,7 +37,7 @@ MODULES = (
     "replace_repos",
 )
 BOOT = """import base64,json,sys,tempfile,zlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 mods,request,root,private=json.loads(zlib.decompress(base64.b64decode(DATA)))
 with tempfile.TemporaryDirectory() as d:
     package=Path(d)/"dot_bridge"
@@ -52,25 +52,56 @@ with tempfile.TemporaryDirectory() as d:
 """
 
 
-def program(request, *, root=Path("/"), private=None):
+def program(request, *, root=PurePosixPath("/"), private=None):
     modules = {name: Path(__file__).with_name(name + ".py").read_text(encoding="utf-8") for name in MODULES}
-    raw = json.dumps([modules, request, str(root), str(private) if private else None]).encode("ascii")
+    raw = json.dumps([modules, request, root.as_posix(), private.as_posix() if private else None]).encode("ascii")
     payload = base64.b64encode(zlib.compress(raw)).decode("ascii")
     return BOOT.replace("b64decode(DATA)", f"b64decode('{payload}')").encode("ascii")
 
 
 class RemoteError(ValueError):
-    def __init__(self, code):
+    def __init__(self, code, detail=""):
+        self.detail = detail
         self.code = code
-        super().__init__(code)
+        super().__init__(detail or code)
 
 
-def call(argv, request, env=None, timeout=900):
+def fenced_call(argv, payload, env, final):
+    import tempfile
+    from . import ssh_family
+
+    with (
+        tempfile.TemporaryFile() as errors,
+        ssh_family.open_ssh(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as child,
+    ):
+        child.stdin.write(str(len(payload)).encode() + b"\n" + payload)
+        child.stdin.flush()
+        first = child.stdout.readline()
+        locked = first == b"last-pass\n"
+        if locked:
+            final()
+            child.stdin.write(b"locked\n")
+            child.stdin.flush()
+            first = b""
+        child.stdin.close()
+        out = first + child.stdout.read()
+        code = child.wait()
+        errors.seek(0)
+        if not locked and not code and "error" not in json.loads(out):
+            raise RemoteError("clone_response_unconfirmed")
+        return subprocess.CompletedProcess(argv, code, out, errors.read())
+
+
+def call(argv, request, env=None, timeout=900, final=None):
     from . import ssh_family
 
     try:
-        reply = ssh_family.run(
-            argv, input=program(request), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, env=env
+        reply = (
+            fenced_call(argv, program(request), env, final)
+            if final
+            else ssh_family.run(
+                argv, input=program(request), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, env=env
+            )
         )
         if reply.returncode == 0:
             out = json.loads(reply.stdout)
@@ -83,8 +114,11 @@ def call(argv, request, env=None, timeout=900):
                 "clone_staging_conflict",
                 "clone_source_changed",
                 "clone_transport_failed",
+                "clone_response_unconfirmed",
             }:
-                raise RemoteError(out["error"])
+                raise RemoteError(out["error"], out.get("detail", ""))
+        else:
+            raise RemoteError("clone_response_unconfirmed", routes.diagnostic(reply.stderr))
     except RemoteError:
         raise
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -160,6 +194,7 @@ def serve(request, root, private):
             wanted = {(r["manager"], r["name"], r["version"]) for r in body["packages"]}
             result = (
                 not scoped_blockers(source, privileged=getattr(os, "geteuid", lambda: 1)() == 0)
+                and prepared.settings_digest(source) == body["source_settings"]
                 and source["enabled_units"] == body["units"]
                 and guest.observed(source["packages"]) == wanted
                 and activate.digest(files.snapshot(root, source)) == body["digest"]
@@ -179,13 +214,36 @@ def serve(request, root, private):
             result = {"package_digest": activate.package_digest(root, body["package_paths"])}
         return {"value": result}
     except RemoteError as exc:
-        return {"error": exc.code}
+        return {"error": exc.code, "detail": exc.detail}
     except files.Changed:
         return {"error": "clone_source_changed"}
+    except routes.TransportError as exc:
+        return {"error": "clone_transport_failed", "detail": str(exc)}
     except (ConnectionError, TimeoutError):
         return {"error": "clone_transport_failed"}
     except (OSError, ValueError, TypeError, KeyError):
         return {"error": "clone_staging_conflict"}
+
+
+def control(paths, interpreter, identity, verb, data):
+    # Lost install receipts require explicit reconciliation. Staging apply is receipt-idempotent.
+    last = "No available route"
+    for name in list(paths) * 2:
+        road = paths[name]
+        try:
+            value = call([*road[:-1], interpreter], dict(identity, verb=verb, body=data), timeout=None)
+        except RemoteError as exc:
+            if exc.code != "clone_response_unconfirmed":
+                raise
+            last = f"{name} {verb}: {exc}"
+            if verb in ("packages", "activate"):
+                break
+        else:
+            ordered = {name: road, **paths}
+            paths.clear()
+            paths.update(ordered)
+            return value
+    raise RemoteError("clone_response_unconfirmed", last)
 
 
 def stage(root, folder, request):
@@ -200,25 +258,11 @@ def stage(root, folder, request):
         roads = {key: [*argv[:-1], "sudo -n -H -- " + argv[-1]] for key, argv in roads.items()}
         interpreter = "sudo -n -H -- " + interpreter
 
-    control_paths = list(roads.values())
+    identity = dict(target, id=request["id"])
+    paths = roads.copy()
 
     def remote(verb, data):
-        # The data goes by the measured route. Each control word needs one confirmed receiver.
-        for road in control_paths.copy():
-            try:
-                value = call(
-                    [*road[:-1], interpreter], dict(target, id=request["id"], verb=verb, body=data), timeout=None
-                )
-                control_paths.remove(road)
-                control_paths.insert(0, road)
-                return value
-            except RemoteError as exc:
-                if exc.code != "clone_response_unconfirmed":
-                    raise
-                # A lost reply to an installation cannot authorize another installation.
-                if verb in ("packages", "activate"):
-                    raise
-        raise RemoteError("clone_response_unconfirmed")
+        return control(paths, interpreter, identity, verb, data)
 
     def inspect():
         return guest.inventory(
@@ -237,6 +281,16 @@ def stage(root, folder, request):
         if body.get("activate")
         else {}
     )
+    if body.get("wait_for_lock"):
+
+        def final():
+            import sys
+
+            print("last-pass", flush=True)
+            if sys.stdin.buffer.readline() != b"locked\n":
+                raise RemoteError("clone_response_unconfirmed")
+
+        assessment["final"] = final
     report = prepared.stage(
         root, folder, inspect, lambda archive: routes.transfer(archive, roads), remote, **assessment
     )

@@ -12,6 +12,8 @@ import re
 import stat
 import subprocess
 import sys
+import time
+import errno
 
 if __package__:
     from .compute_clone_identity import IdentityScan, listening_sockets, runtime_name
@@ -505,8 +507,8 @@ def disposition(path, info, name, owned, sums, unknown):
             return "ownership unknown" if "dpkg ownership database" in unknown else "unowned by dpkg"
         if name in sums and stat.S_ISREG(info.st_mode):
             try:
-                with path.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "md5").hexdigest()
+                with regular_stream(path, info) as stream:
+                    digest = hashlib.file_digest(stream, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
                 return "differs from installed package" if digest != sums[name] else None
             except OSError:
                 unknown.add(name)
@@ -514,11 +516,105 @@ def disposition(path, info, name, owned, sums, unknown):
     return "present on source"
 
 
+TAKE = {
+    "installed package has no verified checksum",
+    "present on source",
+    "unowned by dpkg",
+    "differs from installed package",
+    "secret included by request",
+}
+# Account databases are rebuilt through account management on the reserved destination.
+ACCOUNTS = {
+    "/etc/passwd",
+    "/etc/passwd-",
+    "/etc/group",
+    "/etc/group-",
+    "/etc/shadow",
+    "/etc/shadow-",
+    "/etc/gshadow",
+    "/etc/gshadow-",
+}
+
+
+def writer_paths(pid, selected, aliases):
+    written = set()
+    for fd in (pid / "fd").iterdir():
+        try:
+            name = os.readlink(fd)
+            if aliases and name.startswith("/") and name not in selected:
+                info = fd.stat()
+                name = aliases.get((info.st_dev, info.st_ino))
+            if name in selected:
+                for line in (pid / "fdinfo" / fd.name).read_text().splitlines():
+                    if line.startswith("flags:") and int(line.split()[1], 8) & os.O_ACCMODE:
+                        written.add(name)
+        except FileNotFoundError:
+            continue
+    try:
+        with (pid / "maps").open(errors="replace") as mappings:
+            for line in mappings:
+                fields = line.rstrip("\n").split(maxsplit=5)
+                if len(fields) != 6 or fields[1][1:2] != "w" or not fields[1].endswith("s"):
+                    continue
+                name = fields[5]
+                if aliases and name not in selected and hasattr(os, "makedev"):
+                    major, minor = fields[3].split(":")
+                    device = os.makedev(int(major, 16), int(minor, 16))
+                    name = aliases.get((device, int(fields[4])))
+                if name in selected:
+                    written.add(name)
+    except FileNotFoundError:
+        pass
+    return written
+
+
+def writers(root, rows, unknown, linked):
+    selected = {
+        r["path"]
+        for r in rows
+        if r["reason"] in TAKE
+        and r["path"] not in ACCOUNTS
+        and not r.get("plain_limit")
+        and not managed_tree(r["path"])
+        and r["kind"] == "file"
+    }
+    if not selected:
+        return
+    aliases = {key: name for key, names in linked.items() for name, _, _ in names if name in selected}
+    pending = list((root / "proc").glob("[0-9]*"))
+    for attempt in range(4):
+        again = []
+        for pid in pending:
+            try:
+                program = os.path.basename(os.readlink(pid / "exe"))
+            except OSError:
+                # Identity inspection reports inaccessible processes separately.
+                continue
+            try:
+                paths = writer_paths(pid, selected, aliases)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOENT, errno.ESRCH):
+                    again.append(pid)
+                    if attempt == 3:
+                        unknown.add("writer inspection inaccessible for " + pid.name)
+                continue
+            if paths:
+                again.append(pid)
+                if attempt == 3:
+                    unknown.update(f"{program} ({pid.name}) writing {path}" for path in paths)
+        if not again or attempt == 3:
+            return
+        pending = again
+        time.sleep(0.1)
+
+
 def process_files(root, unknown, identity):
     found = []
     try:
         listen = listening_sockets(root / "proc/net")
-        for pid in (root / "proc").iterdir():
+        pending = list((root / "proc").iterdir())
+        retries = defaultdict(int)
+        for pid in pending:
             if not pid.name.isdecimal():
                 continue
             try:
@@ -549,8 +645,13 @@ def process_files(root, unknown, identity):
                     )
             except FileNotFoundError:
                 continue
-            except OSError:
-                unknown.add("open files of process " + pid.name)
+            except OSError as exc:
+                if exc.errno != errno.ESRCH and pid.exists():
+                    if retries[pid] < 3:
+                        retries[pid] += 1
+                        pending.append(pid)
+                    else:
+                        unknown.add("process identity inaccessible for " + pid.name)
     except OSError:
         unknown.add("running programs and open files")
     return found
@@ -725,6 +826,8 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                         if leaf in dirs:
                             dirs.remove(leaf)
                     if stat.S_ISDIR(info.st_mode):
+                        if policy == "secret" and name in owned:
+                            policy = None  # Each child gets its own credential check.
                         if compare or policy or not name.startswith(SYSTEM) or name not in owned:
                             rows.append(
                                 dict(
@@ -763,6 +866,9 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                         if volume or (volume := volumes.get(place)):
                             volume["logical_bytes"] += info.st_size
                     reason = policy or disposition(path, info, name, owned, sums, unknown)
+                    if policy == "secret" and name in owned and name in sums:
+                        if disposition(path, info, name, owned, sums, unknown) is None:
+                            reason = policy = None
                     if info.st_nlink > 1 and stat.S_ISREG(info.st_mode):
                         linked[info.st_dev, info.st_ino].append((name, policy, info.st_nlink))
                     if reason or compare:
@@ -894,7 +1000,13 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                     enabled.append(["user" if options else "system", parts[1], parts[0]])
     containers = {}
     volume_bytes = {}
-    for engine in ("docker", "podman"):
+    login_uid = int(os.environ.get("SUDO_UID") or 0) if uid == 0 else uid
+    engines = ["docker", "podman"]
+    system_store = root / "var/lib/containers/storage"
+    if uid == 0 and login_uid != 0 and system_store.is_dir():
+        engines.append("podman_root")
+    for engine in engines:
+        tool = engine
         containers[engine] = {"containers": [], "images": [], "volumes": []}
         opts = []
         if engine == "docker":
@@ -907,22 +1019,52 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                     unknown.add("docker store without a running local socket")
                 continue
             opts = ["--host", "unix://" + sock.as_posix()]
+        elif engine == "podman_root":
+            # query() runs bare podman as the original login. Inspect this store as root.
+            tool, opts, stores = "env", ["podman", "--remote=false"], [system_store]
         else:
             # Listing a previously unused Podman store creates it. Probe only an existing login store.
-            homes = [root / user["home"].lstrip("/") for user in users if user["uid"] == uid]
+            homes = [root / user["home"].lstrip("/") for user in users if user["uid"] == login_uid]
             stores = [home / ".local/share/containers/storage" for home in homes]
-            if uid == 0:
-                stores.append(root / "var/lib/containers/storage")
+            if login_uid == 0:
+                stores.append(system_store)
             if not any(store.is_dir() for store in stores):
                 continue
             opts = ["--remote=false"]
+        complete = True
         for key, args, fmt in [
             ("containers", ("ps", "-a", "--size"), "{{.ID}} {{.Names}} {{.Image}} {{.Size}}"),
-            ("images", ("images",), "{{.ID}} {{.Repository}}:{{.Tag}} {{.Size}}"),
+            ("images", ("images", "--no-trunc"), "{{.ID}} {{.Repository}}:{{.Tag}} {{.Size}}"),
             ("volumes", ("volume", "ls"), "{{.Name}}"),
         ]:
-            containers[engine][key] = ask(engine, *opts, *args, "--format", fmt).splitlines()
-        volume_bytes[engine] = volume_sizes(root, engine, opts, containers[engine]["volumes"], ask, mounts)
+            if engine != "docker" and key == "containers":
+                args = (*args, "--external")  # Include working containers created by other storage users.
+            data = run(tool, *opts, *args, "--format", fmt)
+            if data is None:
+                complete = False
+                unknown.add(" ".join((engine, *opts, *args)[:2]))
+            containers[engine][key] = (data or "").splitlines()
+        if (
+            engine != "docker"
+            and complete
+            and not containers[engine]["containers"]
+            and not containers[engine]["volumes"]
+        ):
+            graph = ask(tool, *opts, "info", "--format", "{{.Store.GraphRoot}}").strip()
+            if graph in {"/" + store.relative_to(root).as_posix() for store in stores}:
+                if containers[engine]["images"]:
+                    containers[engine]["graph"] = graph
+                    volume_bytes[engine] = {}
+                    continue
+                for row in rows:
+                    if row["reason"] == "container storage needs an application backup" and (
+                        row["path"] + "/"
+                    ).startswith(graph + "/"):
+                        row["reason"] = "empty container storage excluded"
+            elif engine == "podman_root":
+                unknown.add("root container storage without a matching graph root")
+        volume_bytes[engine] = volume_sizes(root, tool, opts, containers[engine]["volumes"], ask, mounts)
+    writers(root, rows, unknown, linked)
     installed = packages(ask, unknown)
     apt_changes = (
         apt_image_changes(root, installed["apt"], unknown)

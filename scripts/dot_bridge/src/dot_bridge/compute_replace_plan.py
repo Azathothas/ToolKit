@@ -273,3 +273,26 @@ def notice(name, fault):
             f"dot_bridge compute down {name}. The guide has every command under Move your work to another machine."
         )
     return f"{description(fault)}. To try a replacement, run dot_bridge compute replace {name}."
+
+
+def pending_clone_notice(directory, ident):
+    try:
+        found = Plan.by_id(directory, ident)
+        if found and found[1].get("operation") == "clone" and not found[0].get("finished"):
+            return open_words(found[0])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Cannot read the candidate receipt. Check the initiating profile."
+
+
+def clone_notice(directory, member, lookup=None):
+    from .compute_draft import DESTINATION_SCHEMAS
+
+    ident = member.get("replacement_source_claim")
+    if not ident and (member.get("fleet") or member.get("schema") in DESTINATION_SCHEMAS):
+        ident = member.get("replacement_id")
+    if not ident and member.get("clone_source_receipt"):
+        ident = member.get("replacement_retire")
+    if ident and (message := (lookup or pending_clone_notice)(directory, ident)):
+        return message
+    if member.get("clone_source_receipt"):
+        return "Clone source retained. This lease still costs until you end it."

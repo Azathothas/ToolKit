@@ -412,3 +412,15 @@ reply = "import sys; sys.stdin.buffer.read(); print('{\\"value\\":true}')"
 assert call([sys.executable, "-IS", "-c", reply], {"verb": "ping"}, timeout=15) is True
 """
     subprocess.run([sys.executable, "-IS", "-c", program, str(tmp_path)], check=True, timeout=30)
+
+
+def test_only_image_store_already_on_candidate_is_intentional():
+    row = dict(path="/storage", reason="container storage needs an application backup", bytes=1)
+    source = inventory([row])
+    source["containers"]["podman"] = dict(images=["baseline"], volumes=[], containers=[], graph="/storage")
+    other = inventory([])
+    assert proof.compare(source, {}, {}, {}, other)["missing"]
+    other["containers"]["podman"] = dict(images=["baseline"])
+    seen = proof.compare(source, {}, {}, {}, other)
+    assert not seen["missing"] and not seen["settings_to_verify"]
+    assert "image" in seen["intentional"][0]["reason"]

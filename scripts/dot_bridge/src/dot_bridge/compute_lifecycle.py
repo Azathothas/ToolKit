@@ -1828,6 +1828,7 @@ def projection(
     waiting=None,
     folder=None,
     off=None,
+    clone_lookup=None,
 ):
     """One lease for a report. What is the same for all leases of the home can be given: a list reads it once.
 
@@ -1963,6 +1964,10 @@ def projection(
         out["warning"] = " ".join(filter(None, (str(replaced_error(member)), out.get("warning"))))
     if compute_switch.is_off(home) if off is None else off:
         out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
+    from .compute_replace_plan import clone_notice
+
+    if message := clone_notice(home / ".dot_bridge" / "env", member, clone_lookup):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), message)))
     if row.get("state") == "running" and (message := publication_notice(row, waiting=waiting or waiting_launcher)):
         out["timer_publication"] = message
         out["warning"] = " ".join(filter(None, (out.get("warning"), message)))

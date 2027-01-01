@@ -118,13 +118,15 @@ def check_final_copy(manager, worker, row):
 
 
 @contextmanager
-def activity(manager, worker, action, *, allow_ssh_loss=False, exclusive=False):
+def activity(manager, worker, action, *, allow_ssh_loss=False, exclusive=False, clone_seconds=None):
     """One kernel lock per writer, so independent copies and sessions run concurrently.
 
     An inspection may open another one for the same request, as `compute down` does. `exclusive` refuses that too.
     `verified-copy` keeps every writer and every retirement away from the disk that holds the only other copy."""
     groups = {"inspection": ("inspection",), "verified-copy": ("inspection", "writer")}.get(action, ("writer",))
     marker = f"{action}-{os.getpid()}-{uuid.uuid4().hex}"
+    if clone_seconds is not None:
+        marker = f"clone-{clone_seconds}-{marker}"
     locks = [manager._lease_lock(worker, f"{group}-{marker}") for group in groups]
     sessions, inspecting = [], action == "inspection"
     with ExitStack() as held:
@@ -145,9 +147,19 @@ def activity(manager, worker, action, *, allow_ssh_loss=False, exclusive=False):
                         code="lease_inspection_active",
                     )
                 require_idle(manager, worker)
-                if inspecting and not (allow_ssh_loss or _end_sessions.get()):
+                if inspecting and (clone_seconds is not None or not (allow_ssh_loss or _end_sessions.get())):
                     sessions = [plane for plane in SSH if active(manager, worker, "writer", only=plane)]
-            elif active(manager, worker, "inspection"):
+                    if sessions and clone_seconds is not None:
+                        raise BridgeError(
+                            f"An open SSH session on {worker} can still write. Close it and resume the clone.",
+                            code="lease_writer_active",
+                        )
+            elif inspection := active(manager, worker, "inspection"):
+                if match := re.match(r"clone-([0-9]+)-inspection", inspection):
+                    raise BridgeError(
+                        f"Clone in its last pass, about {match[1]} s. Retry the login after it finishes.",
+                        code="lease_closing",
+                    )
                 raise BridgeError(
                     f"Retirement is inspecting this lease. Check dot_bridge compute status {worker}.",
                     code="lease_closing",

@@ -82,6 +82,10 @@ def test_lost_registry_ack_replays_publication_without_another_batch(rig, monkey
 @pytest.mark.parametrize("name", [None, "branch"])
 def test_cancel_after_lost_registry_ack_restores_the_source(rig, monkeypatch, name):
     m, rows, old, new, starts = rig
+    from dot_bridge import compute_writers
+
+    monkeypatch.setattr(compute_writers, "activity", lambda *args: nullcontext())
+    monkeypatch.setattr(compute_clone_transport, "disk_call", lambda *args: True)
     prior = dict(rows[old]["compute"])
     releases = {}
     m.released_status = releases.get
@@ -134,3 +138,69 @@ def test_completed_receipt_reports_when_person_has_ended_original(rig, monkeypat
     assert code == 0 and result["new_handle"] == new and len(starts) == 1
     assert result["source_state"] == "unrecorded" and result["destination_state"] == "running"
     assert "Both leases remain running" not in result["detail"]
+
+
+def test_only_final_pass_and_handover_exclude(rig, monkeypatch):
+    from contextlib import contextmanager
+
+    seen = []
+
+    @contextmanager
+    def exclude(*args, **kw):
+        seen.append("locked")
+        yield
+        seen.append("released")
+
+    def stage(manager, item, final):
+        seen.append("first")
+        final()
+        seen.append("second")
+        return dict(activation=dict(state="verified", name_moved=False))
+
+    monkeypatch.setattr(end, "exclusion", exclude)
+    monkeypatch.setattr(compute_clone_transport, "stage", stage)
+
+    def handover(manager, item):
+        seen.append("handover")
+        assert end.transfer(rig[1], item)
+
+    monkeypatch.setattr(end, "handover", handover)
+    assert compute_clone.command(rig[0], "dev", yes=True)[1] == 0
+    assert seen == ["first", "locked", "second", "handover", "released"]
+
+
+def test_job_started_during_bulk_copy_blocks_final_ack(rig, monkeypatch):
+    from dot_bridge.errors import BridgeError
+
+    manager, rows, old, _, _ = rig
+    monkeypatch.setattr(end, "exclusion", lambda *args, **kwargs: nullcontext())
+
+    def stage(manager, item, final):
+        rows[old]["compute"]["job_generation"] = 1
+        final()
+        pytest.fail("final pass acknowledged with a running job")
+
+    def holdings(manager, row, files):
+        assert row == rows[old]
+        raise BridgeError("A job still runs.", code="job_runs")
+
+    monkeypatch.setattr(compute_clone_transport, "stage", stage)
+    monkeypatch.setattr(end, "holdings", holdings)
+    report, code = compute_clone.command(manager, "dev", yes=True)
+    assert code == 1 and report["reason"] == "job_runs" and report["stage"] == "copy"
+
+
+def test_list_names_resume_after_registry_handover(rig, monkeypatch):
+    from dot_bridge.compute_replace_plan import clone_notice
+
+    manager, rows, old, new, _ = rig
+
+    def interrupted(manager, item):
+        assert end.transfer(rows, item)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(end, "handover", interrupted)
+    _, code = compute_clone.command(manager, "dev", yes=True)
+    assert code == 130
+    for handle in (old, new):
+        assert "compute clone dev --yes" in (clone_notice(manager.path.parent, rows[handle]["compute"]) or "")

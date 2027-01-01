@@ -264,7 +264,13 @@ def cancel(manager, item, save):
                     "The original disk is gone. The candidate may hold the last copy. Inspect it with compute status.",
                     code="source_gone",
                 )
-            discard(manager, item, name, handle)
+            if name == item.get("winner") and item.get("copy_attempted"):
+                from .compute_clone_transport import confirmed_source
+
+                with confirmed_source(manager, item):
+                    discard(manager, item, name, handle)
+            else:
+                discard(manager, item, name, handle)
         candidates.mark_gone(manager, item, slot)
         if not slot.get("ended"):
             raise BridgeError(
@@ -334,6 +340,8 @@ def preview_cost(manager, target, destination, scope):
 
 
 def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, scope, visible, say):
+    from contextlib import ExitStack
+    import time
     from filelock import Timeout
     from . import (
         compute_clone,
@@ -405,9 +413,18 @@ def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, sc
                         if item["stage"] in ("copy", "handover") and not committed(manager, item):
                             item.update(stage="copy", copy_attempted=True)
                             save()
-                            with end.exclusion(manager, item):
-                                replace.work.workspace_idle(manager, item)
-                                report = compute_clone_transport.stage(manager, item)
+                            with ExitStack() as held:
+                                began = time.monotonic()
+
+                                def final():
+                                    seconds = max(1, round(time.monotonic() - began))
+                                    held.enter_context(end.exclusion(manager, item, clone_seconds=seconds))
+                                    row = manager.record(item["handle"])
+                                    if row["compute"].get("job_generation", 0) != item.get("job_generation", 0):
+                                        end.holdings(manager, row, None)
+                                    say(f"Clone in its last pass, about {seconds} s.")
+
+                                report = compute_clone_transport.stage(manager, item, final)
                                 item["copy"] = report
                                 save()
                                 item["activation"] = compute_clone_services.prove(manager, item, report)

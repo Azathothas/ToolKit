@@ -924,6 +924,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         clone.add_argument(
             "--compare-to", metavar="FRESH", help="Compare with a fresh lease of the same publication and kind."
         )
+        clone.add_argument(
+            "--full", action="store_true", help="Show all rows instead of samples and a local report file."
+        )
         clone.add_argument("--yes", action="store_true", help="Buy four candidates and run or resume the clone.")
         clone.add_argument("--cancel", action="store_true", help="Cancel the open clone and end its candidates.")
         clone.add_argument("--name", metavar="NEW", help="Name for the new lease.")
@@ -4822,6 +4825,8 @@ def main(argv: list[str] | None = None) -> int:
                         compare_to=args.compare_to,
                         via=args.via,
                     )
+                    if not args.full:
+                        report = compute_clone.summary(report)
                     if not args.as_json:
                         report = compute_clone.display(report)
                 elif args.compute_action == "replace":

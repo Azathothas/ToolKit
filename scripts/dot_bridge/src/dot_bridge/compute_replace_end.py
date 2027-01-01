@@ -245,10 +245,12 @@ def handover(manager, item, *, change=None):
 
 
 @contextmanager
-def exclusion(manager, item):
+def exclusion(manager, item, *, clone_seconds=None):
     with ExitStack() as stack:
         for worker in sorted([item["handle"], work.candidate(item)]):
-            stack.enter_context(compute_writers.activity(manager, worker, "inspection", exclusive=True))
+            stack.enter_context(
+                compute_writers.activity(manager, worker, "inspection", exclusive=True, clone_seconds=clone_seconds)
+            )
         yield
 
 

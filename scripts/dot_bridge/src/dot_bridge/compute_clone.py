@@ -7,6 +7,7 @@ import subprocess
 from .errors import BridgeError
 
 OFFERED = False
+READ_PROGRAM = "import sys; s=sys.stdin.buffer; exec(s.read(int(s.readline())))"
 
 
 def require_offered():
@@ -243,6 +244,8 @@ def command(
     from .compute_clone_proof import scoped_blockers
 
     inventory = report["inventory"]
+    if inventory.get("privileged"):
+        transfer["routes"].remove("direct")
     blockers = scoped_blockers(inventory, privileged=inventory.get("privileged", False))
     count = 0 if blockers else preview_cost(manager, old, destination, scope)
     price = f"This buys {count} {'machine' if count == 1 else 'machines'}."
@@ -260,7 +263,64 @@ def command(
     return report, report["exit_code"]
 
 
+def summary(report):
+    """Bound output only after the full receipt has been checked and journalled."""
+    from collections import Counter
+    from contextlib import ExitStack
+    from pathlib import Path
+    import tempfile
+
+    counts = {}
+    truncated = False
+
+    def sample(value, path):
+        nonlocal truncated
+        if isinstance(value, dict):
+            return {key: sample(item, f"{path}.{key}" if path else key) for key, item in value.items()}
+        if not isinstance(value, list) or path == "next_argv":
+            return value
+        reasons = Counter()
+        rows = []
+        for row in value:
+            reason = row.get("reason", "") if isinstance(row, dict) else ""
+            reasons[reason] += 1
+            if reasons[reason] <= 20:
+                rows.append(row)
+        if value:
+            counts[path] = {"total": len(value), "reasons": {k: v for k, v in reasons.items() if k}}
+        truncated |= len(rows) < len(value)
+        if path == "inventory.processes":
+            return [sample(row, f"{path}.{i}") for i, row in enumerate(rows)]
+        return rows
+
+    result = sample(report, "")
+    if not truncated:
+        return report
+    try:
+        with ExitStack() as cleanup:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", prefix="compute-clone-", suffix=".json", delete=False
+            ) as stream:
+                cleanup.callback(Path(stream.name).unlink, missing_ok=True)
+                json.dump(report, stream)
+            cleanup.pop_all()
+    except OSError:
+        return dict(report, report_warning="Could not save the report. Showing every row.")
+    return dict(result, counts=counts, full_report=stream.name)
+
+
 def display(report):
+    from .compute_errors import printable
+
+    text = _display(report)
+    if report.get("full_report"):
+        text += "\nCounts " + json.dumps(report["counts"]) + "\nComplete report " + printable(report["full_report"])
+    if report.get("report_warning"):
+        text += "\n" + report["report_warning"]
+    return text
+
+
+def _display(report):
     from .compute_errors import printable
 
     if "inventory" not in report:
@@ -276,7 +336,10 @@ def display(report):
             proof = report["copy"]["proof"]
             if count := report["copy"].get("external_links"):
                 lines.append(f"{count} files had other names outside /workspace; they are copies now.")
-            lines.append(f"Staging matched {len(proof['equal'])} entries. Full inventory coverage: {proof['state']}.")
+            matched = report.get("counts", {}).get("copy.proof.equal", {}).get("total", len(proof["equal"]))
+            for name, size in report["copy"].get("root_sizes", {}).items():
+                lines.append(f"{printable(name)}: {size['files']} entries, {size['logical_bytes']} logical bytes")
+            lines.append(f"Staging matched {matched} entries. Full inventory coverage: {proof['state']}.")
             if "verified_package_files" in report["copy"]:
                 lines.append(f"Verified {report['copy']['verified_package_files']} package entries after restart.")
             for field in ("blockers", "package_paths_missing"):
@@ -339,7 +402,7 @@ def display(report):
 
 
 def stage_reserved(
-    manager, item, config, aliases, *, jump=None, with_secrets=False, control_login=None, activate=False
+    manager, item, config, aliases, *, jump=None, with_secrets=False, control_login=None, activate=False, final=None
 ):
     """Stage on a replacement-owned winner. The caller holds the reservation and supplies pinned source-side SSH aliases."""
     import hashlib
@@ -365,6 +428,8 @@ def stage_reserved(
         raise BridgeError("Both endpoints identify the same disk. Check the destination reservation.", code="conflict")
     privileged = "guest_options" in source.get("compute", {})
     interpreter = [*(["sudo", "-n", "-H", "--"] if privileged else []), "python3", "-IB", "-"]
+    if final:
+        interpreter[-1:] = ["-c", READ_PROGRAM]
     if control_login:
         control, env = control_login(manager, old, source, interpreter)
     else:
@@ -379,12 +444,15 @@ def stage_reserved(
         target_pins=host_pins(target_row),
         privileged=privileged,
         activate=activate,
+        wait_for_lock=bool(final),
     )
     try:
-        return wire.call(control, dict(identity, id=item["id"], verb="stage", body=body), env=env, timeout=None)
+        return wire.call(
+            control, dict(identity, id=item["id"], verb="stage", body=body), env=env, timeout=None, final=final
+        )
     except wire.RemoteError as exc:
         raise BridgeError(
-            "Staging stopped. The original keeps its name. Inspect the two reserved disks.", code=exc.code
+            f"Staging stopped ({exc.detail or exc.code}). The original keeps its name. Repeat the clone.", code=exc.code
         ) from None
 
 

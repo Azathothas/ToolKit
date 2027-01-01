@@ -492,6 +492,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             attempt_row["reason"] = (
                 "Nobody confirmed this fork. dot_bridge dot-worker gc checks it again. Add --dry-run to list it there."
             )
+    from .compute_replace_plan import pending_clone_notice
+
+    clone_lookup = cache(pending_clone_notice)
     profile = holder_profile(home) if leases else None
     from .compute_lifecycle import profile_lead
     from .compute_maintenance import living, waiting_launcher
@@ -549,6 +552,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                     waiting=waiting,
                     folder=folder,
                     off=off,
+                    clone_lookup=clone_lookup,
                 ),
                 profile=profile or "current",
             )

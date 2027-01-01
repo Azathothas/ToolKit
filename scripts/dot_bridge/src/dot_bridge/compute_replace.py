@@ -157,15 +157,20 @@ def reserve(manager, item):
             "The source was not admitted or belongs to an unfinished fleet. Inspect it with dot_bridge compute status.",
             code="conflict",
         )
-    with end.compute_writers.activity(manager, item["handle"], "inspection", exclusive=True):
+    clone = item.get("operation") == "clone"
+    with end.compute_writers.activity(
+        manager, item["handle"], "clone preview" if clone else "inspection", exclusive=not clone
+    ):
         if not answers(manager, row):
             raise BridgeError(silent(item.get("alias") or item["handle"], member), code="replacement_unverified")
+        if clone:
+            item["job_generation"] = member.get("job_generation", 0)
         end.holdings(manager, row, None)
         if item.get("end_old"):
             end.check_stopped(manager, item["handle"])
         # What would stop the copy or the handover is told before anything is paid.
-        work.workspace_idle(manager, item)
-        if item.get("operation") != "clone":
+        if not clone:
+            work.workspace_idle(manager, item)
             work.require_movable(manager, item)
             work.inventory(manager, item, item["handle"])
         item["setup"] = end.setup_digest(member)

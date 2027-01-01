@@ -474,3 +474,20 @@ def test_unfit_checks_later_guest_recovery_before_buying_for_first_source(tmp_pa
     assert code == 1
     assert all(m["reason"] == "exchange_recovery_unverified" for m in report["machines"])
     assert swap.Plan.for_target(tmp_path, "--unfit").read()["finished"]
+
+
+def test_clone_admission_keeps_refusal_reason(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as c
+    from dot_bridge.errors import BridgeError
+
+    manager = SimpleNamespace(records=lambda: {}, record=lambda h: dict(compute={"ttl_seconds": 3600}))
+    item = dict(operation="clone", handle="old", id="op", names=["spare"], candidates={}, deadline=10**10)
+    monkeypatch.setattr(
+        c.compute_admission,
+        "launch",
+        lambda *a: (dict(reason="allocation_refused", detail="Older configuration rejected."), 1),
+    )
+    with pytest.raises(BridgeError, match="Older configuration rejected") as caught:
+        c.admit(manager, item, lambda: None)
+    assert caught.value.code == "allocation_refused"

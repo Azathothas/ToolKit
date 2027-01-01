@@ -134,3 +134,99 @@ with transport.helper(None, "reserved", {}, {"pin": {"sources": []}}) as (pid, e
             if proxy:
                 with suppress(psutil.NoSuchProcess):
                     proxy.kill()
+
+
+@pytest.mark.parametrize("guest,same", [(True, False), (False, True)])
+def test_no_direct_control_or_probe(tmp_path, monkeypatch, guest, same):
+    from dot_bridge import compute_clone_link as link, compute_clone_routes as routes
+    import ipaddress
+
+    address = str(ipaddress.IPv4Address(1))
+    row = dict(
+        host="ssh-ed25519 AAAA",
+        address=address,
+        port=22,
+        user="user",
+        guest=guest,
+        pair=dict(name="pair", token="fixture"),
+    )
+    config, aliases, jump = link.configure(
+        tmp_path, row, None, "router", source=address if same else str(ipaddress.IPv4Address(2))
+    )
+    assert list(routes.ssh_roads(config, aliases, jump=jump)) == ["relay"]
+
+
+def test_pair_rotation(tmp_path):
+    from dot_bridge import compute_clone_link as link, compute_clone_routes as routes
+    from ipaddress import IPv4Address
+
+    pairs = [dict(name=f"pair-{n}", token="private-fixture") for n in range(4)]
+    row = dict(host="ssh-ed25519 AAAA", address=str(IPv4Address(1)), port=22, user="user", guest=True, pairs=pairs)
+    config, aliases, _ = link.configure(tmp_path, row, None, "router")
+    roads = routes.ssh_roads(config, aliases)
+    assert len({routes.next_road(roads, "relay")[-2] for _ in range(16)}) == 4
+    assert "private-fixture" not in config.read_text()
+
+
+@pytest.mark.parametrize("verb", ["ping", "previous", "apply", "inspect", "packages", "activate"])
+def test_control_cut(verb, monkeypatch):
+    from dot_bridge import compute_clone_wire as wire
+
+    calls = []
+
+    def call(*args, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise wire.RemoteError("clone_response_unconfirmed")
+        return True
+
+    monkeypatch.setattr(wire, "call", call)
+    run = lambda: wire.control({"relay": ["ssh", "receive"]}, "python", {}, verb, {})
+    if verb in ("packages", "activate"):
+        with pytest.raises(wire.RemoteError):
+            run()
+        assert len(calls) == 1
+    else:
+        assert run() and len(calls) == 2
+
+
+def test_stage_control_requires_lock_before_ack(monkeypatch):
+    import sys
+    from dot_bridge import compute_clone_wire as wire
+
+    script = """import sys
+s=sys.stdin.buffer
+s.read(int(s.readline()))
+print("last-pass",flush=True)
+assert s.readline()==b'locked\\n'
+print('{"value":true}')
+"""
+    held = []
+    assert wire.call([sys.executable, "-c", script], {}, final=lambda: held.append(True))
+    assert held == [True]
+
+
+def test_helper_fits_windows_ssh_argv_and_exchanges_both_requests(tmp_path, monkeypatch):
+    import shlex
+    import subprocess
+    import sys
+    from dot_bridge import compute_clone_transport as transport
+
+    fixture = tmp_path / "compute_clone_link.py"
+    fixture.write_text(
+        "import sys\nfor _ in range(2): print(sys.stdin.readline().strip(), flush=True)\n", encoding="utf-8"
+    )
+    # A helper can grow without consuming the Windows command line.
+    (tmp_path / "relay_copy.py").write_text("#" + "x" * 32767 + "\n", encoding="utf-8")
+    monkeypatch.setattr(transport.compute_clone_link, "__file__", str(fixture))
+
+    def invoke(manager, handle, row, argv):
+        units = len(subprocess.list2cmdline(["ssh", shlex.join(argv)]).encode("utf-16-le")) // 2 + 1
+        assert units <= 32767
+        return [sys.executable, *argv[1:]], None
+
+    monkeypatch.setattr(transport, "invocation", invoke)
+    request = {"role": "source", "pin": {"sources": []}}
+    with transport.helper(None, "source", {}, request) as (reply, exchange):
+        assert reply == request
+        assert exchange({"target": "disk"}) == {"target": "disk"}

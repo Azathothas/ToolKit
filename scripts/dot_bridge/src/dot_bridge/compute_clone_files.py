@@ -16,24 +16,8 @@ from .replace_files import publish
 from .compute_clone_identity import HOST_LINE, state_record
 from .compute_clone_sparse import data_extents, file_checksum, sparse_checksum
 
-TAKE = {
-    "installed package has no verified checksum",
-    "present on source",
-    "unowned by dpkg",
-    "differs from installed package",
-    "secret included by request",
-}
-# Account databases are rebuilt through account management on the reserved destination.
-ACCOUNTS = {
-    "/etc/passwd",
-    "/etc/passwd-",
-    "/etc/group",
-    "/etc/group-",
-    "/etc/shadow",
-    "/etc/shadow-",
-    "/etc/gshadow",
-    "/etc/gshadow-",
-}
+TAKE = guest.TAKE
+ACCOUNTS = guest.ACCOUNTS
 TAR_OPTIONS = ["--numeric-owner", "--acls", "--xattrs", "--xattrs-include=*", "--selinux", "--sparse"]
 
 

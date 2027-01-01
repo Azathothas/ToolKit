@@ -589,3 +589,30 @@ def test_setup_progress_matches_actual_dispatch(monkeypatch, requested):
     assert messages.count(progress) == int(requested)
     if requested:
         assert messages[-3:] == ["copied", progress, "started"]
+
+
+def test_clone_reservation_allows_work(monkeypatch):
+    from contextlib import nullcontext
+    from dot_bridge import compute_replace as r
+
+    row = {"state": "running", "compute": dict(alias="work")}
+    for mod, name, value in [
+        (r, "local", None),
+        (r, "was_admitted", True),
+        (r.end, "identity", row["compute"]),
+        (r.end, "holdings", None),
+        (r, "answers", True),
+        (r.compute_configurations, "places", dict(free=0)),
+    ]:
+        monkeypatch.setattr(mod, name, lambda *a, result=value: result)
+    monkeypatch.setattr(r.work, "workspace_idle", lambda *a: pytest.fail("workspace veto"))
+
+    def active(manager, worker, action, **kw):
+        assert action != "inspection"
+        return nullcontext()
+
+    monkeypatch.setattr(r.end.compute_writers, "activity", active)
+    r.reserve(
+        SimpleNamespace(record=lambda h: row),
+        dict(operation="clone", handle="old", generation="old", disk="d", alias="work"),
+    )

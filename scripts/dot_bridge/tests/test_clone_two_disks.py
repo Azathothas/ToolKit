@@ -66,11 +66,16 @@ def test_two_disk_copy_installs_files_and_proves_both_live_trees(tmp_path, monke
         units=staged["enabled_units"],
         packages=staged["packages"]["equal"],
         digest=staged["digest"],
+        source_settings=staged["source_settings"],
         host_pins=[],
         with_secrets=False,
     )
     assert wire.serve(request(new, "confirm-live", confirm), new, private) == {"value": True}
     assert wire.serve(request(old, "confirm-source", confirm), old, scratch) == {"value": True}
+    # Account files are deliberately outside the selected file manifest.
+    with (old / "etc/group").open("a") as groups:
+        groups.write("added:x:1001:user\n")
+    assert wire.serve(request(old, "confirm-source", confirm), old, scratch) == {"value": False}
     (new / "workspace/data").write_text("changed after service restart")
     assert wire.serve(request(new, "confirm-live", confirm), new, private) == {"value": False}
 

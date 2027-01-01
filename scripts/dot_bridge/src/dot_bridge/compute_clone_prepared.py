@@ -101,7 +101,16 @@ def destination(verb, body, stage, received, inspect):
         raise ValueError("Invalid staging operation.")
 
 
-def stage(root, scratch, inspect, send, remote, *, assess=None):
+def settings_digest(inventory):
+    # Account databases and container stores are independently surveyed, outside the file manifest.
+    stores = {
+        engine: {key: sorted(value) if isinstance(value, list) else value for key, value in store.items()}
+        for engine, store in inventory["containers"].items()
+    }
+    return digest(dict(users=inventory["users"], groups=inventory["groups"], containers=stores))
+
+
+def stage(root, scratch, inspect, send, remote, *, assess=None, final=None):
     """Called on the source. send transfers an archive to the fenced destination.
     inspect surveys this login. remote invokes destination on the same reserved disk.
     """
@@ -109,6 +118,8 @@ def stage(root, scratch, inspect, send, remote, *, assess=None):
     passes = []
     with tempfile.TemporaryDirectory(prefix="pass-", dir=scratch) as folder:
         for number in (1, 2):
+            if number == 2 and final:
+                final()
             archive = Path(folder) / f"{number}.tar"
             # Only the live first pass may race writers. Reapply the full
             # identity and credential policy before retrying an unsent archive.
@@ -159,7 +170,9 @@ def stage(root, scratch, inspect, send, remote, *, assess=None):
         state="staged",
         name_moved=False,
         passes=passes,
+        root_sizes=source.get("root_sizes", {}),
         external_links=source.get("root_sizes", {}).get("/workspace", {}).get("external_links", 0),
         proof=checked,
         digest=digest(fresh),
+        source_settings=settings_digest(source),
     )

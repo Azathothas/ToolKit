@@ -187,8 +187,8 @@ TEXT_FIELDS = ("detail", "warning", "error")
 VERDICT_FIELDS = ("routes", "checks", "core_checks", "tool_checks")
 
 LOCAL = {"type": "string", "description": "Below --allowed-file-root. Use /."}
-LEASE = {"type": "string", "description": "Handle or name."}
-VERBOSE = {"type": "boolean", "description": "Full report."}
+LEASE = {"type": "string"}
+VERBOSE = {"type": "boolean"}
 TIMEOUT = {"type": "integer", "minimum": 1000, "maximum": compute_calls.MAX_TIMEOUT_MS}
 
 
@@ -1092,7 +1092,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_list",
-            "List profile leases, cloud resources and bridge records.",
+            "List leases, cloud resources and records. Compute tools take lease handles or names. verbose gives full reports.",
             {"offline": {"type": "boolean", "description": "Local records only."}, "verbose": VERBOSE},
             (),
             ro,
@@ -1122,13 +1122,13 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_job",
-            "Lease jobs: start, list, log, wait, stop. Follow next for the same run.",
+            "Start a lease job with argv and optional cwd and name. Follow next for the same job.",
             {
                 "lease": LEASE,
                 "action": {"type": "string", "enum": ["start", "list", "log", "wait", "stop"]},
-                "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "For start."},
-                "cwd": {"type": "string", "description": "For start."},
-                "name": {"type": "string", "description": "Job."},
+                "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "cwd": {"type": "string"},
+                "name": {"type": "string"},
                 "request_id": {
                     "type": "string",
                     "pattern": "^[0-9a-f]{32}$",
@@ -1251,12 +1251,12 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 with dispatcher._team_lock:
                     owners = _owners(dispatcher, ctx.profile_ctx.codex_home)
                     remember_candidates(owners, owner or dispatcher._stdio_owner, report["candidates"])
-            return report
+            return report if args.get("full") is True else compute_clone.summary(report)
 
         specs.append(
             tool_spec(
                 "compute_clone",
-                "Preview, run, resume or cancel a clone. Confirmation buys four candidates.",
+                "Preview or cancel a clone. yes buys four candidates or resumes. full shows all rows.",
                 {
                     "lease": LEASE,
                     "compare_to": LEASE,
@@ -1265,6 +1265,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                     "yes": {"type": "boolean"},
                     "cancel": {"type": "boolean"},
                     "dry_run": {"type": "boolean"},
+                    "full": {"type": "boolean"},
                     "with_secrets": {"type": "boolean"},
                 },
                 ("lease",),

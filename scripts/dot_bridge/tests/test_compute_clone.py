@@ -182,3 +182,53 @@ def test_reading_closed_clone_gate_skips_guest_inventory_import():
         ],
         check=True,
     )
+
+
+def test_compact_preview_and_staging_keep_complete_private_report(tmp_path, monkeypatch):
+    import json
+    import tempfile
+    from pathlib import Path
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    rows = [dict(path=str(i), reason=r, bytes=2) for i in range(33) for r in ("first", "second")]
+    source = dict(
+        inventory=dict(files=rows, root_sizes={"/work": {"logical_bytes": 132}}),
+        copy=dict(proof=dict(equal=list(range(33)), missing=rows)),
+    )
+    compact = compute_clone.summary(source)
+    assert len(compact["inventory"]["files"]) == 40
+    assert compact["inventory"]["root_sizes"] == source["inventory"]["root_sizes"]
+    assert len(compact["copy"]["proof"]["missing"]) == 40
+    assert compact["counts"]["copy.proof.equal"]["total"] == 33
+    assert json.loads(Path(compact["full_report"]).read_text()) == source
+    monkeypatch.setattr(compute_clone, "OFFERED", True)
+    assert cli._build_parser().parse_args(["compute", "clone", "old", "--full"]).full
+
+
+def test_clone_offered_and_list_resume_words(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace_plan as plan
+
+    monkeypatch.setattr(compute_clone, "OFFERED", True)
+    assert compute_clone.OFFERED and "compute_clone" in specs()
+    item = dict(operation="clone", stage="copy", handle="source", destination="branch", id="op")
+    data = dict(target="dev", sources=[item])
+    monkeypatch.setattr(plan.Plan, "by_id", lambda *a: (data, item))
+    assert "compute clone dev --name branch --yes" in plan.clone_notice(tmp_path, dict(replacement_source_claim="op"))
+    assert "compute clone dev --name branch --yes" in plan.clone_notice(tmp_path, dict(replacement_id="op", fleet="op"))
+
+
+def test_failed_summary_leaves_no_partial_private_report(tmp_path, monkeypatch):
+    import tempfile
+    import errno
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    def interrupted(report, stream):
+        stream.write("partial inventory")
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr(compute_clone.json, "dump", interrupted)
+    report = {"files": list(range(21))}
+    result = compute_clone.summary(report)
+    assert result["files"] == report["files"] and result["report_warning"]
+    assert not list(tmp_path.iterdir())
