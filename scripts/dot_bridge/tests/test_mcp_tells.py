@@ -81,6 +81,8 @@ def test_the_folder_for_uploads_is_shown_before_a_path_is_chosen(server, tmp_pat
     }
     wrong = call(server(tool_set="full", allowed_file_root=tmp_path / "no"), "bridge_capabilities")[0]["file_tools"]
     assert wrong["state"] == "off" and "names no folder" in wrong["reason"] and wrong["root"].endswith("no")
+    answer, failed = call(server(tool_set="full", allowed_file_root=tmp_path / "no"), "dot_upload_file", path="a")
+    assert failed and answer["code"] == "file_tools_disabled" and "names no folder" in answer["error"]
     assert "file_tools" not in call(server(), "bridge_capabilities")[0]  # This set has none.
     # The set compute has no bridge_capabilities.
     assert call(server(tool_set="compute", allowed_file_root=tmp_path), "compute_list", offline=True)[0][
@@ -152,3 +154,24 @@ def test_a_wrong_value_is_answered_with_the_right_ones(server, tmp_path, tool, a
     d = server(tool_set="full", allowed_file_root=tmp_path, allow_codex_credits=True)
     answer, failed = call(d, tool, **arguments)
     assert failed and answer["code"] == "validation_error" and said in answer["error"]
+
+
+@pytest.mark.parametrize("root", [False, True])
+@pytest.mark.parametrize("http", [False, True])
+def test_a_refused_option_names_only_what_the_list_shows(server, tmp_path, http, root):
+    d = server(tool_set="full", **({"allowed_file_root": tmp_path} if root else {}))
+    for name, tool in listing(d, http).items():
+        required = {key: "a" for key in tool["inputSchema"].get("required", ())}
+        answer, failed = call(d, name, http, **required, no_such_option=1)
+        if not failed or "It takes " not in answer["error"]:
+            continue  # Another wrong value was met first.
+        told = answer["error"].partition("It takes ")[2].rstrip(".").split(", ")
+        assert set(told) <= tool["inputSchema"]["properties"].keys(), name
+
+
+def test_an_answer_of_the_job_tool_has_a_code(server, monkeypatch):
+    from dot_bridge import compute_job
+
+    quiet = {"state": "quiet", "reason": "lease_quiet", "detail": "-"}
+    monkeypatch.setattr(compute_job, "tool", lambda *_, **__: (dict(quiet), 1))
+    assert call(server(tool_set="compute"), "compute_job", lease="a", action="list")[0]["code"] == "lease_quiet"

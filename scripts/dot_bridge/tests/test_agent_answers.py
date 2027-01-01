@@ -451,3 +451,138 @@ def test_a_watcher_names_the_file_that_is_not_there(tmp_path):
     done = launch(tmp_path, "watch-codex", str(tmp_path / "one.jsonl"), str(tmp_path / "two.jsonl"), "--once", "--json")
     answer = json.loads(done.stdout)
     assert done.returncode == 1 and "two.jsonl" in answer["error"] and "one.jsonl" not in answer["error"]
+
+
+# --- the places that have to ask for a code ---
+
+
+def printed(capsys, home, *words):
+    code = cli.main(["--codex-home", str(home), *words, "--json"])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_each_list_command_asks_for_codes(tmp_path, monkeypatch, capsys):
+    from dot_bridge import compute_each, compute_extend_all, compute_top
+
+    gone = {"name": "a", "reason": "lease_unavailable"}
+    own = {"name": "b", "exit_code": 3, "stdout": ""}
+    look = lambda *rows: lambda *_, **__: ({"machines": [dict(row) for row in rows], "errors": {}}, 1)  # noqa: E731
+    monkeypatch.setattr(compute_each, "each", look(gone, own))
+    assert cli.main(["--codex-home", str(tmp_path), "compute", "each", "--json", "--", "true"]) == 1
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["code"] == answer["machines"][0]["code"] == "lease_unavailable"
+    assert "code" not in answer["machines"][1]
+    # Only the command of the user ended badly. The bridge refused nothing, and the manual says so.
+    monkeypatch.setattr(compute_each, "each", look(own, own))
+    assert cli.main(["--codex-home", str(tmp_path), "compute", "each", "--json", "--", "true"]) == 1
+    assert "code" not in json.loads(capsys.readouterr().out)
+
+    late = {"name": "a", "state": "refused", "reason": "lease_expired", "exit_code": 1}
+    monkeypatch.setattr(compute_extend_all, "extend_kept", look(late))
+    code, answer = printed(capsys, tmp_path, "compute", "extend", "--all", "--to-most")
+    assert code == 1 and answer["code"] == answer["machines"][0]["code"] == "lease_expired"
+
+    monkeypatch.setattr(compute_top, "look", lambda *_, **__: {"machines": [], "errors": {"p lease a": "unreadable"}})
+    code, answer = printed(capsys, tmp_path, "compute", "top")
+    assert code == 1 and answer["code"] == "unreadable"
+
+
+def test_a_look_at_several_machines_names_each_bad_one(monkeypatch):
+    from dot_bridge import compute_fleet_end, compute_fleet_look
+
+    row = lambda name, **more: {"name": name, "ok": False, "login": True, "faults": ["-"], **more}  # noqa: E731
+    rows = [
+        {"name": "a", "ok": True, "login": True, "faults": []},
+        row("b", login=False),
+        row("c", unfit={"since": 1}),
+        row("d"),
+    ]
+    manager, args = SimpleNamespace(records=lambda errors: {}), SimpleNamespace(leases=["a"], tools=None, as_json=True)
+    monkeypatch.setattr(compute_fleet_look, "named", lambda *_: ["a", "b", "c", "d"])
+    monkeypatch.setattr(compute_fleet_look, "check_many", lambda *_: rows)
+    report, code = compute_fleet_look.check_command(manager, args)
+    assert code == 1
+    assert [r.get("code") for r in report["machines"]] == [None, "login_failed", "machine_unfit", "check_failed"]
+
+    seen = {"a": {"state": "unknown", "why": "-"}, "b": {"state": "gone", "handle": None}}
+    monkeypatch.setattr(compute_fleet_end, "look_at", lambda *_, **__: seen)
+    monkeypatch.setattr(compute_fleet_end, "handle_of", lambda *_: None)
+    report, code = compute_fleet_end.command(manager, args)
+    assert code == 1 and [r.get("code") for r in report["machines"]] == ["unsaved_unknown", None]
+
+
+def test_what_the_user_stopped_has_the_code_of_that(monkeypatch, capsys):
+    from dot_bridge import compute_copy, compute_fleet, compute_maintenance
+
+    monkeypatch.setattr(compute_fleet, "LEAVE", lambda code: None)
+    monkeypatch.setattr(compute_fleet, "table", lambda report: "")
+    monkeypatch.setattr(compute_fleet.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(compute_maintenance, "ensure_for_leases", lambda *_: None)
+    call = SimpleNamespace(stop=threading.Event(), fleet=SimpleNamespace(save=lambda: None), manager=None)
+    call.report = lambda: {"machines": []}
+    assert compute_fleet.interrupted(call, False)[0]["code"] == "interrupted"
+
+    @contextmanager
+    def routes(*_, **__):
+        raise KeyboardInterrupt
+        yield
+
+    monkeypatch.setattr(compute_copy, "endpoint", lambda *a: SimpleNamespace(kind="ssh", host="h", path="/a"))
+    monkeypatch.setattr(compute_copy, "routes", routes)
+    args = SimpleNamespace(source="h:/a", destination="k:/b", copy_to=[], as_json=True, streams=1, via=None)
+    args.replacement_copy = None
+    report, code = compute_copy.command(None, args)
+    assert code == 130 and report["reason"] == "interrupted"
+
+
+def test_a_check_of_an_executor_has_a_code(tmp_path):
+    done = launch(tmp_path, "env", "preflight", "--target", "pc", "--json")
+    answer = json.loads(done.stdout)
+    assert done.returncode == 1 and answer["code"] == answer["error_code"]
+
+
+def test_a_later_refusal_of_compute_and_of_the_feed_has_a_next_step(tmp_path):
+    answer = json.loads(launch(tmp_path, "compute", "ssh-config", "--route", "tailnet", "--json").stdout)
+    assert answer["code"] == "validation_error" and answer["next"] == {
+        "command": "dot_bridge compute ssh-config --help"
+    }
+    done = launch(tmp_path, "events", "--profile", "nobody", "--json")
+    answer = json.loads(done.stdout)
+    assert answer["code"] == "profile_isolation_error" and answer["next"] == {"command": "dot_bridge profiles"}
+
+
+def test_a_path_of_git_bash_that_cannot_be_read_is_json_too(monkeypatch, capsys):
+    """Only Windows converts such a path. The answer is made in the entry point, before the command line is read."""
+    from dot_bridge import __main__, msys_paths
+    from dot_bridge.errors import ValidationError
+
+    def refuse(argv, build):
+        raise ValidationError("no drive letter")
+
+    monkeypatch.setattr(msys_paths, "maybe_convert", refuse)
+    monkeypatch.setattr("dot_bridge.release_layout.forward", lambda name: None)
+    for words, place in ((["version", "--json"], "out"), (["version"], "err")):
+        monkeypatch.setattr(sys, "argv", ["dot_bridge", *words])
+        with pytest.raises(SystemExit) as ended:
+            __main__.run()
+        seen = capsys.readouterr()
+        assert ended.value.code == 2 and "no drive letter" in getattr(seen, place)
+        if place == "out":
+            assert json.loads(seen.out)["code"] == "validation_error" and not seen.err
+
+
+@pytest.mark.parametrize("option", ["--token", "--client-secret", "--password", "--credential", "--api-key"])
+def test_the_value_of_a_secret_option_is_never_shown(option):
+    """By the name of the option, because a secret can look like any short word."""
+    parser = cli._build_parser(json_errors=True)
+    parser._issue(option, "swordfish", {"type": "int"})
+    assert parser.issue["rejected_value"] == "[redacted]"
+
+
+@pytest.mark.parametrize("more", [[], ["--json"]])
+def test_a_value_behind_a_switch_is_not_repeated(tmp_path, more):
+    """argparse says: ignored explicit argument 'swordfish'."""
+    line = ["env", "docker", "configure", "--password-stdin=swordfish", *more]
+    done = launch(tmp_path, *line)
+    assert done.returncode == 2 and "--password-stdin takes no value" in done.stdout + done.stderr
+    assert "swordfish" not in done.stdout + done.stderr

@@ -180,8 +180,13 @@ def test_a_client_that_goes_away_leaves_one_line(session, tmp_path, stored, last
 
 
 @pytest.mark.skipif(os.name == "nt", reason="A POSIX pipe without a reader")
-def test_a_client_that_takes_every_pipe_with_it(session, tmp_path):
-    """Nobody reads the line on stderr either. The exit code is still that of a lost client."""
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("message", ["{\n", json.dumps(HELLO) + "\n"])
+def test_a_client_that_takes_every_pipe_with_it(session, tmp_path, stored, message):
+    """Nobody reads the line on stderr either. The exit code is still that of a lost client. With a stored listing the
+    first answer comes from there, and the client is gone before it."""
+    if stored:
+        session(HELLO, READY, LIST)
     reader, writer = os.pipe()
     os.close(reader)
     server = subprocess.Popen(
@@ -193,7 +198,7 @@ def test_a_client_that_takes_every_pipe_with_it(session, tmp_path):
         cwd=tmp_path,
     )
     os.close(writer)
-    server.stdin.write(b"{\n")
+    server.stdin.write(message.encode())
     server.stdin.close()
     began = time.monotonic()
     assert server.wait(60) == 1 and time.monotonic() - began < 60
@@ -214,9 +219,11 @@ def test_a_repeated_refusal_is_one_line_in_the_log(tmp_path, caplog):
     assert sum("worker failure" in r.getMessage() for r in caplog.records if r.levelname == "WARNING") == 1
 
 
-def test_a_gateway_that_is_not_ready_names_a_step(remote):
+def test_a_gateway_that_is_not_ready_names_a_step(remote, monkeypatch):
     client, _, _ = remote
     answer = client.get("/readyz")
     body = answer.json()
     assert answer.status_code == 503 and body["reasons"] == ["auth_unavailable"]
     assert body["code"] == "auth_unavailable" and body["next"] == {"command": "dot_bridge doctor"}
+    monkeypatch.setattr("dot_bridge.doctor.readiness", lambda *_, **__: {"ready": True, "reasons": []})
+    assert client.get("/readyz").json() == {"ready": True, "reasons": []}

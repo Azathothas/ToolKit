@@ -311,6 +311,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         def error(self, message):
             issue = self.issue
             if issue is None:
+                # argparse repeats the value here, and it can be a password.
+                message = re.sub(
+                    r"argument ([\w/-]+): ignored explicit argument .*", r"\1 takes no value", message, flags=re.S
+                )
                 required = message.partition("the following arguments are required: ")[2]
                 matched = re.search(r"argument ([\w/-]+): (expected .+|not allowed with argument [\w/-]+)", message)
                 option = required or (matched[1] if matched else "arguments")
@@ -3407,6 +3411,8 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
                     _emit(refused[0], as_json=args.as_json)
                     return refused[1]
             result = env_command(args, pctx.codex_home, backend, asb)
+        if result.get("error_code"):
+            result.setdefault("code", result["error_code"])
         if result.get("pending") and result.get("command"):
             result["recovery"] = result["command"]
         if result.get("pending") and not result.get("recovery"):

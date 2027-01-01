@@ -210,14 +210,16 @@ def with_codes(report, exit_code, verb="compute"):
         codes.append(setup.get("reason") or "setup_failed")  # The lease itself is well, and its reason says so.
     if "code" in report or not exit_code and report.get("state") not in refused:
         return report
-    if codes and report.get("state") not in refused:
+    if report.get("reason") and (report.get("state") in refused or not codes):
+        mark(report)
+    elif codes:
         report["code"] = codes[0] if len(set(codes)) == 1 else PARTIAL
-    elif report.get("reason") or report.get("state") in refused:
+    elif report.get("state") in refused:
         mark(report)
     elif report.get("state") in ("failed", "partial"):
         report["code"] = f"{verb}_{report['state']}"
-    elif parts:
-        report["code"] = PARTIAL
+    elif any("exit_code" not in part for part in parts if isinstance(part, dict)):
+        report["code"] = PARTIAL  # Else only commands of the user ended badly, and nothing was refused.
     return report
 
 

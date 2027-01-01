@@ -47,7 +47,7 @@ def _bounds(schema, low, high, start=""):
     return f"at least {schema[low]}" if low in schema else f"at most {schema[high]}" if high in schema else "a number"
 
 
-def check(value: Any, schema: dict, field: str = "arguments") -> None:
+def check(value: Any, schema: dict, field: str = "arguments", *, hidden: tuple[str, ...] = ()) -> None:
     if "oneOf" in schema:
         for choice in schema["oneOf"]:
             try:
@@ -88,7 +88,8 @@ def check(value: Any, schema: dict, field: str = "arguments") -> None:
                 check(item, props[key], f"{field}.{key}")
             elif schema.get("additionalProperties") is False:
                 hint = " Set workspace on dot_project_run or the fanout itself." if key == "workspace" else ""
-                known = f" It takes {', '.join(props)}." if props else " It takes none."
+                names = ", ".join(name for name in props if name not in hidden)
+                known = f" It takes {names}." if names else " It takes none."
                 raise ValidationError(f"Unknown option {field}.{key}.{hint or known}")
     elif kind == "array":
         if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):

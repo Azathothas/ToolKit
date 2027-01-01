@@ -1089,7 +1089,9 @@ class McpDispatcher:
                 finally:
                     self.finish_tool(request)
             else:
-                return _rpc_error(req_id, -32601, f"Method not found: {method}. This server has tools/list and tools/call.")
+                return _rpc_error(
+                    req_id, -32601, f"Method not found: {method}. This server has tools/list and tools/call."
+                )
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
         except CancelledError:
             return _rpc_error(req_id, -32800, "Request cancelled by client.")
@@ -1286,7 +1288,9 @@ class McpDispatcher:
                 properties = {**properties, "offset": {"type": "integer"}, "limit": {"type": "integer"}}
             if name.startswith("env_") and "target" in properties:
                 _env_limits.allow(arguments.get("target"), name.removeprefix("env_"))
-            check(arguments, {"type": "object", "properties": properties, "additionalProperties": False})
+            # The listing leaves this one out (advertisements), so a refusal does not offer it.
+            hidden = ("workspace_root",) if http_client is not None and self.allowed_file_root is None else ()
+            check(arguments, {"type": "object", "properties": properties, "additionalProperties": False}, hidden=hidden)
             if name == "dot_delegate" and arguments.get("mode", "room") == "subagent" and "dot" in arguments:
                 raise ValidationError("dot applies only to room mode.")
             if name == "dot_delegate" and arguments.get("mode", "room") == "room" and "ephemeral" in arguments:
@@ -1498,16 +1502,18 @@ class McpDispatcher:
             }
 
     def _require_file_root(self, tool_name: str, ctx: CallContext) -> Path:
-        if self.allowed_file_root is None:
-            http = ctx.http_client is not None
+        http = ctx.http_client is not None
+        state = self._file_tools(http)
+        if state["state"] == "off":
             recovery = (
                 "Ask the gateway operator to start it with --allowed-file-root DIR."
                 if http
+                else "Name an existing folder there."
+                if self.allowed_file_root
                 else "Start it without that option."
             )
             raise ValidationError(
-                f"{tool_name} is disabled on this server ({files_off(http)}). {recovery}",
-                code="file_tools_disabled",
+                f"{tool_name} is disabled on this server ({state['reason']}). {recovery}", code="file_tools_disabled"
             )
         return self.allowed_file_root
 
