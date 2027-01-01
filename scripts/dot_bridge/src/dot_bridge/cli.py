@@ -3099,6 +3099,11 @@ def _doctor_report(args, pctx, cli_info, binary):
         advisories.extend(row["summary"] for row in checks.get("gateway_pauses", ()))
     except BridgeError as exc:
         issues.append(str(exc))
+    from .gateway import pool_models
+
+    with suppress(BridgeError, OSError):
+        if any((models := pool_models(pctx.codex_home)).values()):
+            checks["gateway_codex_models"] = models
     checks["gateway_credit_policy"] = gateway_policies(pctx.codex_home)
     checks["codex_credits"] = _codex_credit_status(pctx.codex_home, checks["hosts"], checks["gateway_credit_policy"])
     if "unknown" in checks["gateway_credit_policy"].values():

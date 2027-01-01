@@ -2205,7 +2205,12 @@ Consent shares instructions, history, tools, results and portable media.
 
 Pools reject caller routing overrides, projects, rooms and fallback.
 
-By default a pool spends only its members' Dot credits. Managed pools keep that rule.
+By default a pool spends only its members' Dot credits.
+For a managed pool run `dot_bridge gateway configure --dot-pool business --allow-codex-credits --codex-model MODEL`.
+Use `dot_bridge gateway configure --no-codex-models` to clear the list.
+Run `dot_bridge gateway restart --graceful` to apply saved settings while older requests finish.
+The scheduled start uses the same settings. Programs keep using `dot_bridge gateway token`.
+Check the active and saved models with `dot_bridge doctor`.
 For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
 Repeat `--codex-model` for more models. The gateway matches the resolved model name.
 

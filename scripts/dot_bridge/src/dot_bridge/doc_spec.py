@@ -175,9 +175,13 @@ def parse(parser, argv):
             raise ValueError("Invalid gateway credit or fallback policy")
         if (ns.if_unused and ns.action != "stop") or (ns.owner_only and ns.action != "status"):
             raise ValueError("gateway action restriction")
-        if (ns.dot_pool or ns.no_dot_pool) and ns.action != "configure":
+        if (ns.dot_pool or ns.no_dot_pool or ns.codex_model or ns.no_codex_models) and ns.action != "configure":
             raise ValueError("gateway pool settings require configure")
-        if ns.action == "configure" and ns.port is None and not (ns.dot_pool or ns.no_dot_pool):
+        if (
+            ns.action == "configure"
+            and ns.port is None
+            and not (ns.dot_pool or ns.no_dot_pool or ns.codex_model or ns.no_codex_models)
+        ):
             raise ValueError("gateway configure requires port")
     if ns.command == "dot-worker" and ns.dot_worker_action == "close" and not ns.key:
         raise ValueError("dot-worker close requires key")

@@ -167,7 +167,7 @@ def _wait(control, deadline):
 
 
 class Generation:
-    def __init__(self, args, listener, deadline=None, *, alone=False, crashes=0):
+    def __init__(self, args, listener, deadline=None, *, alone=False, crashes=0, overrides=None):
         self.crashes = crashes
         self.resources = ExitStack()
         try:
@@ -187,6 +187,13 @@ class Generation:
                 if sys.platform == "linux" and bridge_env.get("MALLOC_ARENA_MAX") is None:
                     options["env"] = {**bridge_env.copy(), "MALLOC_ARENA_MAX": "2"}
                     bootstrap += "import os; del os.environ['MALLOC_ARENA_MAX']; "
+                if overrides is not None:
+                    from .gateway import ENV_OVERRIDES
+
+                    env = options.setdefault("env", bridge_env.copy())
+                    for var in ENV_OVERRIDES.values():
+                        env.pop(var, None)
+                    env.update(overrides)
                 self.proc = subprocess.Popen(
                     [
                         python,
@@ -226,11 +233,11 @@ class Generation:
         # A timed-out candidate cannot have accepted anything before this commit.
         self.control.send_bytes(b"accept")
 
-    def replace(self, args, deadline):
+    def replace(self, args, deadline, overrides=None):
         self.control.send_bytes(b"socket")
         _wait(self.control, deadline)
         with _receive_socket(self.control) as listener:
-            pending = Generation(args, listener, deadline, crashes=self.crashes)
+            pending = Generation(args, listener, deadline, crashes=self.crashes, overrides=overrides)
         try:
             _wait(pending.control, deadline)
             pending.control.recv_bytes()
@@ -273,7 +280,9 @@ def _listen(crashes, argv):
     threading.Thread(target=watch_lease, daemon=True).start()
     os.environ["DOT_BRIDGE_MANAGED_INSTANCE"] = instance
     with clean_stop():
-        return supervise(["--codex-home", str(home), "serve", *argv[split + 1 :]], alone=True, crashes=crashes)
+        return supervise(
+            ["--codex-home", str(home), "serve", *argv[split + 1 :]], alone=True, crashes=crashes, instance=instance
+        )
 
 
 def quick(args):
@@ -296,8 +305,28 @@ def quick(args):
         return supervise(args, alone=True)
 
 
-def supervise(args, *, alone=False, crashes=0):
-    active = Generation(args, None, alone=alone, crashes=crashes)
+def _managed_args(root, instance, port, *, saved):
+    from .gateway import _read_record, _saved_settings, gateway_settings, serve_argv
+
+    path = root / "managed.json"
+    record = _read_record(path)
+    if record["instance"] != instance:
+        raise BridgeError("Gateway ownership changed. Check gateway status.")
+    values = _saved_settings(root.parent) if saved else record["settings"]
+    settings, _ = gateway_settings(**values, environ={})
+    if str(settings.port) != port:
+        raise BridgeError("The saved port changed. Stop and start the gateway.")
+    record.update(mode=settings.mode, settings=settings.serve_settings())
+    return ["--codex-home", str(root.parent), "serve", *serve_argv(settings, root)], record, settings.overrides()
+
+
+def supervise(args, *, alone=False, crashes=0, instance=None):
+    overrides = None
+    if instance and crashes:
+        args, _, overrides = _managed_args(
+            Path(args[1]) / ".dot_bridge", instance, args[args.index("--port") + 1], saved=False
+        )
+    active = Generation(args, None, alone=alone, crashes=crashes, overrides=overrides)
     draining = []
     marker = request = None
     try:
@@ -321,7 +350,10 @@ def supervise(args, *, alone=False, crashes=0):
                     asked, _, drain = read_shared(request).partition(" ")
                     drain = float(drain) if drain else DRAIN_SECONDS
                     deadline = min(float(asked), time.monotonic() + HANDOFF_SECONDS)
-                    replacement = active.replace(args, deadline)
+                    candidate, owner, overrides = args, None, None
+                    if instance and (root / "gateway-settings.json").is_file():
+                        candidate, owner, overrides = _managed_args(root, instance, port, saved=True)
+                    replacement = active.replace(candidate, deadline, overrides)
                 except (EOFError, OSError, ValueError, BridgeError) as exc:
                     print(f"Gateway replacement failed: {exc}", file=sys.stderr)
                 else:
@@ -329,6 +361,8 @@ def supervise(args, *, alone=False, crashes=0):
                     stop_by = time.monotonic() + drain + CLOSE_SECONDS
                     previous, active = active, replacement
                     draining.append((previous, stop_by))
+                    if owner:
+                        atomic_write_text(root / "managed.json", json.dumps(owner), private=True)
                     # The successor already accepts. Keep it even if retirement cannot be confirmed.
                     record["previous_draining"] = previous.begin_drain(drain, min(deadline, stop_by))
                     record["generation"] = secrets.token_hex(16)

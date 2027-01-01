@@ -148,6 +148,7 @@ class GatewaySettings:
     worker_turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S
     log_model_names: tuple[str, ...] = ()
     dot_pool: str | None = None
+    codex_models: tuple[str, ...] = ()
     address_family: str | None = None
     log_level: str | None = None
     diagnostic_log_file: str | None = None
@@ -158,6 +159,10 @@ class GatewaySettings:
         for key in ("address_family", "log_level", "diagnostic_log_file"):
             if out[key] is None:
                 out.pop(key)
+        if self.codex_models:
+            out["codex_models"] = list(self.codex_models)
+        else:
+            out.pop("codex_models")
         if self.dot_pool is None:
             out.pop("dot_pool")
         if self.limit_wait_s == DEFAULT_LIMIT_WAIT:
@@ -186,6 +191,7 @@ _SETTING_DEFAULTS = {
         "log_model_names",
         "limit_wait_s",
         "dot_pool",
+        "codex_models",
         "address_family",
         "log_level",
         "diagnostic_log_file",
@@ -258,6 +264,7 @@ def gateway_settings(
     expose_cloud_models: Any = None,
     log_model_names: Any = None,
     dot_pool: str | None = None,
+    codex_models=(),
     usage_passthrough: bool = False,
     expose_max_models: bool = True,
     codex_cli_version: str | None = None,
@@ -310,13 +317,19 @@ def gateway_settings(
         raise ValidationError(f"Gateway fallback must be one of {', '.join(FALLBACK_PLANES)}.")
     if fallback == mode:
         raise ValidationError("Gateway fallback must differ from its mode.")
+    if not isinstance(codex_models, (list, tuple)) or any(
+        not isinstance(m, str) or not _MODEL_RE.fullmatch(m) for m in codex_models
+    ):
+        raise ValidationError("Use one model slug per --codex-model.")
+    if codex_models and not (dot_pool and allow_codex_credits):
+        raise ValidationError("Pool models require --dot-pool and --allow-codex-credits.")
     if dot_pool is not None:
         from .profiles import validate_pool_name
 
         validate_pool_name(dot_pool)
-        if mode != "worker" or fallback != "none" or usage_passthrough or allow_codex_credits:
+        if mode != "worker" or fallback != "none" or usage_passthrough or (allow_codex_credits and not codex_models):
             raise ValidationError(
-                "Dot pools require worker mode, fallback none, no usage passthrough and no Codex credits."
+                "Dot pools require worker mode, fallback none, no usage passthrough and a --codex-model for Codex credits."
             )
     body = (
         DEFAULT_MAX_BODY_MIB if max_body_mib is None else _int_setting("maxBodyMiB", max_body_mib, MAX_BODY_MIB_LIMITS)
@@ -436,6 +449,7 @@ def gateway_settings(
         expose_cloud_models=bool(expose_cloud_models),
         log_model_names=tuple(log_model_names or ()),
         dot_pool=dot_pool,
+        codex_models=tuple(codex_models),
         usage_passthrough=usage_passthrough and billing_of(mode) == "dot",
         expose_max_models=expose_max_models,
         allow_codex_credits=bool(allow_codex_credits),
@@ -471,6 +485,8 @@ def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
     ]
     if settings.dot_pool is not None:
         argv += ["--dot-pool", settings.dot_pool]
+    for model in settings.codex_models:
+        argv += ["--codex-model", model]
     if settings.worker_turn_timeout_s != DEFAULT_TURN_TIMEOUT_S:
         argv += ["--worker-turn-timeout", str(settings.worker_turn_timeout_s)]
     if settings.confirm_wait_seconds != DEFAULT_CONFIRM_WAIT:
@@ -839,6 +855,21 @@ def _probe(port: int, token: str | None, instance: str | None = None) -> dict[st
                 return False
     # Windows refuses a connection when the queue of a living listener is full. Look who holds the port.
     return False if refused == 3 and _listener_pid(port) is None else None
+
+
+def _pool_credits(settings):
+    return (
+        settings.get("dot_pool")
+        and settings.get("codex_models")
+        and settings.get("allow_codex_credits") is True
+        and settings.get("mode") == "worker"
+    )
+
+
+def pool_models(home):
+    root = home / ".dot_bridge"
+    active = _read_record(root / "managed.json")["settings"] if _active(root) else {}
+    return {"active": active.get("codex_models", []), "saved": _saved_settings(home).get("codex_models", [])}
 
 
 def require_dot_settings(settings: dict[str, Any]) -> None:
@@ -1579,6 +1610,12 @@ def _spawn_child(argv: list[str], log: Any, env: dict[str, str]) -> tuple[subpro
 def _advisories(settings: GatewaySettings, extra: dict[str, Any], home: Path) -> list[str]:
     """Every fallback, override or degraded seam in force, in words (status and start)."""
     out = list(version_advisories())
+    if settings.codex_models:
+        from .gateway_share import CODEX, Shares
+
+        shares = Shares(home)
+        if not shares.exists() or not shares.policies().get(CODEX, (0, None))[0]:
+            out.append("No Codex places are open. Run gateway share set --codex --max 1.")
     if settings.fallback != "none":
         out.append(f"Fallback plane {settings.fallback} is on: refused turns are re-routed (each response says so).")
     overrides = settings.overrides()
@@ -1953,7 +1990,8 @@ def manage(
                 raise ValidationError("gateway token requires this home's managed loopback provider.")
             expected = int(match[1])
             options = _saved_settings(home)
-            require_dot_settings(options)
+            if not _pool_credits(options):
+                require_dot_settings(options)
             if options:
                 settings_env = {}
             mode = options.pop("mode", DEFAULT_MODE)
@@ -1961,7 +1999,10 @@ def manage(
                 raise ValidationError("Gateway port mismatch. Run profile setup for this home.")
             port = expected
             action = "start"
-        elif port is None and (action != "configure" or "dot_pool" in options or options.get("no_dot_pool")):
+        elif port is None and (
+            action != "configure"
+            or any(k in options for k in ("dot_pool", "no_dot_pool", "codex_models", "no_codex_models"))
+        ):
             saved = _saved_settings(home, ignored=ignored)
             port = saved.pop("port", None)
             if port is None:
@@ -1979,7 +2020,7 @@ def manage(
             saved_mode = saved.pop("mode", DEFAULT_MODE)
             if mode is None:
                 mode = saved_mode
-            if action == "start" and not opted_in:
+            if action == "start" and not opted_in and not _pool_credits(dict(saved, mode=mode)):
                 saved.pop("allow_codex_credits", None)
                 require_dot_settings({**saved, "mode": mode})
             options = {**saved, **options}
@@ -1993,6 +2034,12 @@ def manage(
                 saved = {}  # Preserve explicit-port repair of malformed settings.
             if "dot_pool" in saved:
                 options.setdefault("dot_pool", saved["dot_pool"])
+            if _pool_credits(saved):
+                options.setdefault("codex_models", saved["codex_models"])
+                options.setdefault("allow_codex_credits", True)
+        if options.pop("no_codex_models", False) or options.get("no_dot_pool"):
+            if options.pop("codex_models", None):
+                options.pop("allow_codex_credits", None)
         if options.pop("no_dot_pool", False):
             options.pop("dot_pool", None)
         if options.get("usage_passthrough") is None or (action != "configure" and profile["auth_mode"] != "signed_in"):
@@ -2066,7 +2113,7 @@ def manage(
         active = _active(root)
         if active:
             record = _read_record(path)
-            if action == "start" and not opted_in:
+            if action == "start" and not opted_in and not _pool_credits(record["settings"]):
                 require_dot_settings(record)
                 require_dot_settings(record["settings"])
             pending = root / f"gateway-update-{record['instance']}"
@@ -2136,6 +2183,8 @@ def manage(
             if same_endpoint and settings.usage_passthrough and out["healthy"] and wired and running.usage_passthrough:
                 out["passthrough_healthy"] = passthrough_health(settings.port, record["instance"])["healthy"]
             if action != "start":
+                if tuple(running.codex_models) != settings.codex_models:
+                    out["configured_codex_models"] = list(settings.codex_models)
                 if running.dot_pool != settings.dot_pool:
                     out["configured_dot_pool"] = settings.dot_pool
                 if running.dot_pool:
@@ -2158,7 +2207,7 @@ def manage(
             if can_repair and not out["healthy"]:
                 _stop_managed(root, record)
             else:
-                if not out["settings_match"]:
+                if not token_only and not out["settings_match"]:
                     raise BridgeError(
                         "The running gateway uses different settings. Stop it and start again to apply them.",
                         code="gateway_settings_changed",
@@ -2221,7 +2270,7 @@ def manage(
         log_path = root / "gateway-child.log"
         log_rotated = _rotate_child_log(log_path)
         env = child_env(home, refresh_codex, environ, settings.overrides())
-        if settings.dot_pool and (config := bridge_env.get("CG_PROFILES_CONFIG")):
+        if config := bridge_env.get("CG_PROFILES_CONFIG"):
             # Claude and fleet can request an on-demand launch with a scrubbed environment.
             env["CG_PROFILES_CONFIG"] = config
         with open(log_path, "ab", opener=private_opener) as log:
@@ -2447,6 +2496,14 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         "--port", type=int, help="Configure requires a port unless changing the pool on a configured gateway."
     )
     pools = parser.add_mutually_exclusive_group()
+    models = parser.add_mutually_exclusive_group()
+    models.add_argument(
+        "--codex-model",
+        action="append",
+        metavar="MODEL",
+        help="Configure a pool model billed to Codex. Repeat for more models. Requires --allow-codex-credits.",
+    )
+    models.add_argument("--no-codex-models", action="store_true", help="Clear the pool's Codex models.")
     pools.add_argument("--dot-pool", help="Profile pool this profile gateway uses from its next start.")
     pools.add_argument("--no-dot-pool", action="store_true", help="Configure single-profile routing.")
     # subagent stays a choice so its refusal can explain the ruling instead of argparse's "invalid choice".
@@ -2547,6 +2604,10 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         args.action == "share" and args.registration in ("pause", "resume", "grant")
     ):
         raise ValidationError("--credits requires gateway share pause or resume.")
+    models = getattr(args, "codex_model", None)
+    clear = getattr(args, "no_codex_models", False)
+    if (models or clear) and (args.action != "configure" or getattr(args, "no_dot_pool", False)):
+        raise ValidationError("Use gateway configure with a Dot pool to change Codex models.")
     if args.action in ("share", "restart") and any(
         getattr(args, name, None) not in (None, False)
         for name in ("owner_only", "if_unused", "expected_owner", "rotate_token")
@@ -2649,6 +2710,8 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         worker_environment=args.worker_environment,
         expose_cloud_models=args.expose_cloud_models,
         **({"log_model_names": args.log_model_names} if getattr(args, "log_model_names", None) else {}),
+        **({"codex_models": models} if models else {}),
+        **({"no_codex_models": True} if clear else {}),
         **({"dot_pool": pool} if pool is not None else {}),
         **({"no_dot_pool": True} if disable else {}),
         usage_passthrough=args.usage_passthrough,
