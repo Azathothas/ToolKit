@@ -582,6 +582,38 @@ def test_group_recovers_a_missing_process_record_from_its_lock(tmp_path, monkeyp
     assert group_door.running() is None
 
 
+@pytest.mark.parametrize("noted", [True, False])
+def test_group_door_is_found_behind_a_linked_home_without_the_list_of_locks(tmp_path, monkeypatch, noted):
+    """The number of a device in /proc/locks is not the one of stat on every file system."""
+    from dot_bridge import group_door
+
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "home").symlink_to(tmp_path / "disk")
+    top, opened = tmp_path / "home", Path.open
+    monkeypatch.setattr(group_door, "TOP", top)
+
+    def no_list(path, *args, **options):
+        if str(path) == "/proc/locks":
+            raise FileNotFoundError(path)
+        return opened(path, *args, **options)
+
+    monkeypatch.setattr(Path, "open", no_list)
+    program = top / "group_door.py"
+    program.write_text(
+        "import fcntl, sys\nlock = open('run.lock', 'a')\nfcntl.flock(lock, fcntl.LOCK_EX)\n"
+        "print('locked', flush=True)\nsys.stdin.read()\n"
+    )
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with subprocess.Popen([sys.executable, "-IB", str(program), "run"], cwd=top, **pipes) as group:
+        try:
+            assert group.stdout.readline() == b"locked\n"
+            if noted:
+                (top / "runs").write_text(f"{group.pid}-{group_door.door.birth(group.pid)}")
+            assert group_door.running() == group.pid
+        finally:
+            group.communicate()
+
+
 def test_group_shutdown_reports_surviving_processes(monkeypatch):
     from dot_bridge import group_door
 

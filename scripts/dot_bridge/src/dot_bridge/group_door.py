@@ -201,11 +201,12 @@ def serve(peer, number):
 def holds_lock(pid, lock):
     """A recorded daemon can still hold the original inode after the lock name is replaced."""
     proc = Path(f"/proc/{pid}")
+    lock = os.path.realpath(lock)  # As the kernel names it, also if the home folder is a link.
     try:
         for descriptor in (proc / "fd").iterdir():
             with contextlib.suppress(OSError):
                 target = os.readlink(descriptor)
-                if target != str(lock) and not (target == f"{lock} (deleted)" and descriptor.stat().st_nlink == 0):
+                if target != lock and not (target == f"{lock} (deleted)" and descriptor.stat().st_nlink == 0):
                     continue
                 for line in door.read(proc / "fdinfo" / descriptor.name).splitlines():
                     fields = line.split()
@@ -224,18 +225,10 @@ def running():
         return pid
     # The daemon takes its exclusive flock before publishing runs. A lost note must not
     # hide the live door from shutdown or start a competing service.
-    try:
-        info = lock.lstat()
-    except FileNotFoundError:
-        return None
-    device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
-    with Path("/proc/locks").open() as locks:
-        for row in locks:
-            fields = row.split()
-            if len(fields) >= 6 and fields[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and fields[5] == device:
-                pid = fields[4]
-                if found := door.door_pid(f"{pid}-{door.birth(pid)}", program, "run"):
-                    return found
+    for name in filter(str.isdigit, os.listdir("/proc")):
+        with contextlib.suppress(OSError):
+            if door.door_words(name, program) == [b"run"] and holds_lock(name, lock):
+                return door.door_pid(f"{name}-{door.birth(name)}", program, "run")
     return None
 
 
