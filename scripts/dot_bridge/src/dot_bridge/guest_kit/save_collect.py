@@ -270,20 +270,25 @@ def survey(scan, until):
     while scan["queue"]:
         scan["check"](*scan["queue"].pop())
 
-    def watch(repo):
+    def watch(repo, *, store=False):
         """The last look has to notice work that begins in a repository which is left out as clean."""
+        changed_store = False
         for folder, inner, files in os.walk(repo):
-            inner[:] = [name for name in inner if not (name == "objects" and folder.endswith(".git"))]
             entries[folder] = sorted(inner + files)
+            if folder.endswith(".git") or (store and Path(folder) == repo):
+                inner[:] = [name for name in inner if name != "objects"]
             for name in ("", *files):
                 item = os.path.join(folder, name) if name else folder
-                observed[item] = signature(os.lstat(item))
+                info = os.lstat(item)
+                observed[item] = signature(info)
+                if store and info.st_ctime_ns > start:
+                    changed_store = True
+        return changed_store
 
-    def own(found, path):
+    def own(found, path, store):
         """If a repository in a folder that is left out has anything that its tool or its remote cannot give again."""
         if found.get("problem"):
             return True
-        store = path / ".git"
         if (store.is_dir() or not store.exists()) and private_file(scan, store if store.exists() else path):
             return True
         cargo = inside(path, (home / ".cargo/git",))
@@ -302,22 +307,33 @@ def survey(scan, until):
         return any(not inside_remade((path / name).parent, (path,), home) for name in ignored.split("\0") if name)
 
     kept = []
+    changed_stores = {}
     for found in scan["repos"]:
         path = Path(found["path"])
         temp = inside(path, temporary)
-        if (top := temp or below(path, home, BROUGHT) or extra_root(scan, path)) and not new(path):
-            note(top, BROUGHT_BY, False)
-            continue
-        if temp or inside(path, left):
-            try:
-                if not own(found, path):
-                    if temp and not inside(path, left):
-                        counts[path, AGAIN] = [False, 0, 0]
-                        tallies.append((path, counts[path, AGAIN]))
-                    watch(path)
-                    continue
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                pass  # Nobody knows, so it is collected.
+        top = temp or below(path, home, BROUGHT) or extra_root(scan, path)
+        searched_only = inside(path, left)
+        store = path / ".git"
+        changed_store = False
+        try:
+            if (top or searched_only) and not found.get("problem") and (store.is_file() or store.is_symlink()):
+                store = Path(
+                    scan["run"](path, "rev-parse", "--path-format=absolute", "--git-common-dir").removesuffix("\n")
+                )
+                if store not in changed_stores:
+                    changed_stores[store] = watch(store, store=True)
+                changed_store = changed_stores[store]
+            if top and not changed_store and not new(path):
+                note(top, BROUGHT_BY, False)
+                continue
+            if (temp or searched_only) and not own(found, path, store):
+                if temp and not searched_only:
+                    counts[path, AGAIN] = [False, 0, 0]
+                    tallies.append((path, counts[path, AGAIN]))
+                watch(path)
+                continue
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass  # Nobody knows, so it is collected.
         kept.append(found)
     other = outside(scan, places, start, until) + stopped(home)
     # Discovery has a short wall-clock deadline. Yield to other work for the tally and archive afterwards.

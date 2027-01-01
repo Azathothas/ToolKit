@@ -318,3 +318,39 @@ def test_a_private_include_keeps_its_credential_omission(machine, end):
     ended, saved, rows = end()
     assert not ended
     assert (str(path), "credential", True) in rows
+
+
+@pytest.mark.parametrize("preinstalled", [False, True])
+@pytest.mark.parametrize("during_save", [False, True])
+def test_an_edited_template_in_a_separate_dependency_store(
+    machine, end, tmp_path, monkeypatch, preinstalled, during_save
+):
+    from test_compute_save import begin_lease
+
+    parent = Path(machine.places[2]) if preinstalled else venv(machine.work / "app")
+    clone = pushed(parent / "lib")
+    store = tmp_path / "metadata"
+    git(clone, "config", "core.worktree", str(clone))
+    (clone / ".git").rename(store)
+    (clone / ".git").write_text(f"gitdir: {store}\n")
+    if preinstalled:
+        begin_lease(machine)
+    template = store / "info/exclude"
+    if during_save:
+        from dot_bridge import compute_save
+
+        verify = compute_save.verify_repos
+
+        def edit(*args):
+            template.write_text("my generated files\n")
+            return verify(*args)
+
+        monkeypatch.setattr(compute_save, "verify_repos", edit)
+        ended, _, rows = end()
+        assert not ended and any(str(template) == path and partial for path, _, partial in rows)
+        return
+    template.write_text("my generated files\n")
+    ended, saved, rows = end()
+    assert ended and repos(saved)
+    after = restored(machine, tmp_path)
+    assert b"my generated files" in everything(after)
