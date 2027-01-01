@@ -6,6 +6,48 @@
 $ErrorActionPreference = 'Stop'
 $passed = @(foreach ($word in $args) { if ($word -is [array]) { $word -join ',' } else { $word } })
 
+# PowerShell takes the first bare -- of a script call itself: `compute ssh NAME -- tar -C DIR` arrives without it. (Not
+# with -File, and not a quoted '--'.) The text of the call says where it stood. A launcher in ~/bin, a function or an
+# alias that only hands @args on has lost it one call earlier, so its own call is read, too. A call that cannot be
+# read, or does not match the words that arrived, leaves them as they are.
+function Restore-DashDash([object[]]$Words, [object[]]$Frames, [int]$At) {
+    if ($At + 1 -ge $Frames.Count) { return , $Words }
+    $call, $text = $Frames[$At].InvocationInfo, $Frames[$At + 1].Position
+    if (-not $call -or -not $call.ScriptLineNumber -or -not $text -or -not $text.Text) { return , $Words }
+    $line = $call.ScriptLineNumber - $text.StartLineNumber + 1
+    $column = $call.OffsetInLine - $(if ($line -eq 1) { $text.StartColumnNumber - 1 } else { 0 })
+    $tokens = $problems = $null
+    $tree = [Management.Automation.Language.Parser]::ParseInput($text.Text, [ref]$tokens, [ref]$problems)
+    $command = $tree.Find({ param($node) $node -is [Management.Automation.Language.CommandAst] -and
+            $node.Extent.StartLineNumber -eq $line -and $node.Extent.StartColumnNumber -eq $column }, $true)
+    if (-not $command) { return , $Words }
+    $dash = $splat = -1
+    $count = 0
+    foreach ($element in @($command.CommandElements | Select-Object -Skip 1)) {
+        if ($dash -lt 0 -and $element.Extent.Text -eq '--') { $dash = $count; $dashAfterSplat = $splat -ge 0; continue }
+        if ($element -is [Management.Automation.Language.VariableExpressionAst] -and $element.Splatted) {
+            if ($splat -ge 0) { return , $Words }
+            $splat, $forwards = $count, ($element.VariablePath.UserPath -eq 'args')
+            continue
+        }
+        $count += if ($element -is [Management.Automation.Language.CommandParameterAst] -and $element.Argument) { 2 } else { 1 }
+    }
+    if ($splat -lt 0 -and $count -ne $Words.Count -or $count -gt $Words.Count) { return , $Words }
+    $result = New-Object Collections.Generic.List[object]
+    $result.AddRange($Words)
+    if ($splat -ge 0) {
+        $size = $Words.Count - $count
+        $inner = $result.GetRange($splat, $size).ToArray()
+        if ($forwards) { $inner = Restore-DashDash $inner $Frames ($At + 1) }
+        $result.RemoveRange($splat, $size)
+        $result.InsertRange($splat, [object[]]$inner)
+        if ($dash -ge 0 -and $dashAfterSplat) { $dash += $inner.Count }
+    }
+    if ($dash -ge 0) { $result.Insert($dash, '--') }
+    return , $result.ToArray()
+}
+try { $passed = Restore-DashDash $passed @(Get-PSCallStack) 0 } catch { Write-Verbose "the call could not be read: $_" }
+
 $found = @(Get-Command uv -CommandType Application -All -ErrorAction SilentlyContinue)
 $windows = $env:OS -eq 'Windows_NT'
 $uv = $found | Where-Object { if ($windows) { $_.Extension -eq '.exe' } else { $_.Extension -notin '.cmd', '.bat' } } |
