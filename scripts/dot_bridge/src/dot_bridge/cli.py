@@ -291,10 +291,6 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
             if remote is not None:
                 parsed.remote_command = remote
             if self is parser:
-                if parsed.command == "serve":
-                    parsed.explicit_mcp_tool_set = hasattr(parsed, "mcp_tool_set")
-                    if not parsed.explicit_mcp_tool_set:
-                        parsed.mcp_tool_set = "workers"
                 if extra:
                     self._extra(extra[0])
                 if parsed.version:
@@ -2366,7 +2362,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     p_serve.add_argument(
         "--mcp-tool-set",
         choices=("workers", "full", "legacy", "compute"),
-        default=argparse.SUPPRESS,
+        default="workers",
         help="Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full "
         "(workers plus dot_* "
         "tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).",
@@ -3707,8 +3703,6 @@ def main(argv: list[str] | None = None) -> int:
             if args.hedge_first_output is not None and not 0 < args.hedge_first_output < math.inf:
                 raise ValidationError("--hedge-first-output requires positive finite seconds.")
             if args.force_plane == "echo":
-                if args.explicit_mcp_tool_set:
-                    raise ValidationError("The echo plane has no MCP endpoint. Omit --mcp-tool-set.")
                 from .echo import serve_echo
 
                 return serve_echo(args)

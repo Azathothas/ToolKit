@@ -121,14 +121,12 @@ def test_invalid_serve_port(tmp_path, capsys, port):
     assert result["code"] == "validation_error" and "0 to 65535" in result["error"]
 
 
-@pytest.mark.parametrize("tool_set", ["workers", "full"])
-def test_echo_refuses_explicit_mcp_set(monkeypatch, capsys, tool_set):
+@pytest.mark.parametrize("tool_set", ["workers", "full", "legacy", "compute"])
+def test_echo_accepts_explicit_mcp_set(monkeypatch, tool_set):
     from dot_bridge import echo
 
-    monkeypatch.setattr(echo, "serve_echo", lambda args: 0)
-    assert cli.main(["serve", "--force-plane", "echo", "--mcp-tool-set", tool_set, "--json"]) != 0
-    result = json.loads(capsys.readouterr().out)
-    assert "no MCP" in result["error"] and result["code"] == "validation_error"
+    monkeypatch.setattr(echo, "serve_echo", lambda args: 0 if args.mcp_tool_set == tool_set else 1)
+    assert cli.main(["serve", "--force-plane", "echo", "--mcp-tool-set", tool_set, "--json"]) == 0
 
 
 def test_http_recovery_instructions(tmp_path):
