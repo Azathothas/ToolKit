@@ -128,7 +128,6 @@ def test_released_watcher_finishes_after_preparing_process_dies(pending, monkeyp
     assert (bins / "dot_bridge.exe").read_text() == "0.2.2"
     monkeypatch.setattr(bootstrap, "folder_busy", lambda *_: [])
     bootstrap.retire(root, bins, uninstall=True)
-    bootstrap.retire(root, bins, uninstall=True)
     assert not abandoned.exists() and not bootstrap.aside_dir(bins, draft).exists()
 
 
@@ -145,8 +144,7 @@ def test_released_guard_finishes_a_superseding_publication(pending, tmp_path, mo
     held.clear()
     released["recover"](root, bins, immediate=True)
     monkeypatch.setattr(bootstrap, "folder_busy", lambda *_: [])
-    for _ in range(2):
-        bootstrap.retire(root, bins, uninstall=True)
+    bootstrap.retire(root, bins, uninstall=True)
     assert not root.exists()
     assert not bootstrap.aside_dir(bins, first).exists()
     assert all((bins / n).read_text() == "successor" for n in bootstrap.NAMES)

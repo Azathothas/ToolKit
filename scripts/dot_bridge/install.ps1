@@ -1292,19 +1292,23 @@ def retire(root, bins, *, uninstall=False):
     for done in transaction_dirs(base, "discard"):
         if check_stage(done, root, bins):
             discard(done)
-    for stage in transaction_dirs(base, "retire"):
+    stages = list(transaction_dirs(base, "retire"))
+    for stage in stages:
         if not check_stage(stage, root, bins):
             continue
         plan = json.loads((stage / "plan.json").read_bytes())
         generation(root, plan["new"])
         aside = aside_dir(bins, plan["new"])
-        resolve_preparation(root, bins, stage, plan["new"])
+        if abandoned := resolve_preparation(root, bins, stage, plan["new"]):
+            stages.append(abandoned)
         # A released guard may have moved the whole journal into retirement.
         for ancestor in plan.get("superseded", []):
             generation(root, ancestor)
             receipt = stage / (".dot-bridge-retire-" + ancestor)
             if receipt.exists():
-                rename(receipt, stage.parent / receipt.name)
+                promoted = stage.parent / receipt.name
+                rename(receipt, promoted)
+                stages.append(promoted)
         obsolete = plan["old"] if (stage / "committed").exists() else plan["new"]
         if current(root)[0] == obsolete:
             raise ValueError("Refusing to retire the current installation.")
@@ -1885,8 +1889,9 @@ def resolve_preparation(root, bins, stage, selected):
         name = json.loads((draft / "plan.json").read_bytes())["new"]
         generation(root, name)
         if selected != name:
-            rename(draft, store(root) / (".dot-bridge-retire-" + name))
-            return
+            abandoned = store(root) / (".dot-bridge-retire-" + name)
+            rename(draft, abandoned)
+            return abandoned
     discard(draft)
 
 
