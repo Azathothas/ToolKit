@@ -5,6 +5,7 @@ import sys
 from unittest.mock import Mock
 
 import pytest
+from machine_program import from_file
 from test_compute_extend import HANDLE, lease, running  # noqa: F401
 
 from dot_bridge import compute_lifecycle as life, compute_unsaved, events
@@ -58,7 +59,7 @@ def test_timer_budget_and_failed_attempt(tmp_path):
         return dict(
             exit_code=0,
             stdout=subprocess.check_output(
-                [sys.executable, *argv[1:], work, tmp_path / "empty"],
+                from_file([sys.executable, *argv[1:], work, tmp_path / "empty"], tmp_path),
                 env={**os.environ, "HOME": str(work), "USERPROFILE": str(work)},
             ),
         )
@@ -232,7 +233,10 @@ time.monotonic=lambda:elapsed[0]
 totals=True
 """
     result = subprocess.check_output(
-        [sys.executable, "-IB", "-c", clock + compute_unsaved.LOOK, "[]", "2", "dev", work, tmp_path / "missing"],
+        from_file(
+            [sys.executable, "-IB", "-c", clock + compute_unsaved.LOOK, "[]", "2", "dev", work, tmp_path / "missing"],
+            tmp_path,
+        ),
         env={**os.environ, "HOME": str(work), "USERPROFILE": str(work)},
     )
     seen = json.loads(result)

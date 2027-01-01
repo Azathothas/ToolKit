@@ -16,6 +16,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from machine_program import from_file
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
 
@@ -382,6 +383,7 @@ def work(tmp_path, monkeypatch):
             str(folder),
             str(tmp_path / "shm"),
         ]
+        argv = from_file(argv, tmp_path)
         return json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
 
     # The host key that the first start of the machine made, by the machine's clock.
