@@ -3196,6 +3196,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    Stop if packing, checksumming or listing fails. Fix the error and repeat before copying.
    It cannot read some files of containers, for example those of a database.
    The tar file needs as much free room as the workspace. It keeps links and executable bits.
+
    The four entries that tar leaves out belong to the first machine.
    Copy the tar file, its checksum and the list, then check the tar file:
 
@@ -3599,6 +3600,7 @@ A guest on the QEMU kernel cannot take a new router, so it restarts with it.
 
 If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
 Until it runs, declared outputs are not copied to this PC.
+
 If it stays offline, run `dot_bridge compute guest kill dev`, then `dot_bridge compute guest up dev`. That ends its programs.
 The timer does not repeat a first start that finds no network. Try `dot_bridge compute guest restart dev`.
 

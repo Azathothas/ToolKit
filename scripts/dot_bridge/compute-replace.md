@@ -161,6 +161,7 @@ Back these up yourself. Keep all names for one hard-linked file under a single t
 
 After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
 It refuses while something lies only there: files, stopped containers or late changes. It names the changed entries in `/workspace` and counts other files or containers that do not fit the list.
+
 Copy what you need with the printed commands. Look up the name of the previous machine in `compute list` first.
 If `NAME-old` was taken, it has a number, for example `NAME-old-2`, and `NAME-old` is another machine.
 Then end it with `compute down` and that name.
