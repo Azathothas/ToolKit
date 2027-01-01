@@ -812,6 +812,7 @@ def command(manager, args):
                     member.pop(key, None)
                 manager._store(worker, row)
 
+            stopped_before = member.get("guest_stopped")
             if args.guest_action == "restart" and member.get("guest_kit") != KIT_DIGEST:
                 fetch_before_stop(manager, worker, row)  # Until here the guest and its record stay as they are.
             if args.guest_action in ("stop", "kill", "restart"):
