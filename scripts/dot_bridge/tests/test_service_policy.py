@@ -455,10 +455,10 @@ def test_keyed_retry_waiting_for_catalog_refusal(tmp_path, monkeypatch):
     fetching, retry_arrived = Event(), Event()
     claim = replay.claim_after_same_request
 
-    def observe_claim(*args):
+    def observe_claim(*args, **options):
         if fetching.is_set():
             retry_arrived.set()
-        return claim(*args)
+        return claim(*args, **options)
 
     def refuse(**kwargs):
         fetching.set()
