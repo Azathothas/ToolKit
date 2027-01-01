@@ -1031,7 +1031,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             "compute_up",
             "Lease a draft with a guest and verify SSH. No model turn. resume rechecks. compute_down removes it.",
             {
-                "compute_configuration": {"type": "string"},
+                "compute_configuration": {"type": "string", "description": "Name."},
                 "name": {"type": "string", "description": "dev gives dev.dbr."},
                 "plain": {"type": "boolean", "description": "No guest."},
                 "net": {"type": "string", "enum": ["passt", "podnet"]},
