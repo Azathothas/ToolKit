@@ -48,14 +48,19 @@ def environment():
     return compute_keys.own_pipes(env)
 
 
-def settings(home):
+def read_settings(home):
+    """[dot_bridge.compute] of config.toml. Raises OSError for a failed read and ValueError for bad TOML."""
     from .fileio import read_shared
 
+    section = tomllib.loads(read_shared(home / "config.toml", encoding="utf-8-sig")).get("dot_bridge", {})
+    compute = section.get("compute", {}) if isinstance(section, dict) else {}
+    return compute if isinstance(compute, dict) else {}
+
+
+def settings(home):
     try:
-        config = tomllib.loads(read_shared(home / "config.toml", encoding="utf-8-sig"))
-        compute = config.get("dot_bridge", {}).get("compute", {})
-        return compute if isinstance(compute, dict) else {}
-    except (OSError, ValueError, AttributeError):
+        return read_settings(home)
+    except (OSError, ValueError):
         return {}
 
 

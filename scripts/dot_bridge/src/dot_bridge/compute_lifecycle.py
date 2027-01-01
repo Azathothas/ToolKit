@@ -257,10 +257,13 @@ LEAD_FORM = "Write 30m to 330m as one number with one unit, for example 300m or 
 
 @functools.lru_cache(maxsize=64)
 def _file_lead(home, stamp):
-    """(lead, warning) of this content of config.toml."""
-    from .podssh_login import settings
+    """(lead, warning) of this content of config.toml. A failed read raises, so it is not remembered."""
+    from .podssh_login import read_settings
 
-    found = settings(home)
+    try:
+        found = read_settings(home)
+    except ValueError:
+        return None, setting_warning("the file is not valid TOML, so keep_lead is not read.")
     if "keep_lead" not in found:
         return None, None
     try:
@@ -277,11 +280,11 @@ def profile_lead(home):
     """(the lead that config.toml sets, or None; a warning about it, or None). It never raises: the timer asks."""
     try:
         info = (home / "config.toml").stat()
+        return _file_lead(home, (info.st_ino, info.st_mtime_ns, info.st_size))
     except FileNotFoundError:
         return None, None
     except OSError as exc:
         return None, setting_warning(f"keep_lead cannot be read ({type(exc).__name__}).")
-    return _file_lead(home, (info.st_ino, info.st_mtime_ns, info.st_size))
 
 
 def keep_lead(keep, home=None):
