@@ -33,9 +33,11 @@ import threading
 import time
 from pathlib import Path
 
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-
-import share_door as door  # noqa: E402
+if __package__:
+    from . import share_door as door
+else:
+    sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import group_helper_v2 as door
 
 TOP = Path.home() / ".local/state/dot-bridge-group"
 PODNET, SOCKET, UNIT = TOP / "podnet", TOP / "door.sock", "dot-bridge-group.service"

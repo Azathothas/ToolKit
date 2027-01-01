@@ -36,7 +36,6 @@ AHEAD = 10**6  # As in share_door, which runs on Linux only.
 SEND_S = 240  # The first time a machine downloads podnet.
 PAIR = "group-pair"  # In the private key folder of the lease.
 FAILURES = (Exception,)
-PROGRAMS = ("share_door.py", "group_door.py")
 PLACE = "~/.local/state/dot-bridge-group"
 PRIVATE = 'umask 077; set -C; f="${1:-$HOME/$2}/$3"; : > "$f" && printf %s "$f"'
 GIVEN = "import os\nf=os.open({path!r},os.O_RDONLY); os.unlink({path!r}); os.dup2(f,0)\n"
@@ -140,7 +139,11 @@ def digest(crew):
 
 
 def programs():
-    return {name: Path(__file__).with_name(name).read_text(encoding="utf8") for name in PROGRAMS}
+    # Install the matching helper before publishing the door. Older clients still write share_door.py.
+    return {
+        "group_helper_v2.py": Path(__file__).with_name("share_door.py").read_text(encoding="utf8"),
+        "group_door.py": Path(__file__).with_name("group_door.py").read_text(encoding="utf8"),
+    }
 
 
 def podnet():

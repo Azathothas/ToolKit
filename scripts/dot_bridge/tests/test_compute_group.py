@@ -3,6 +3,7 @@ OpenSSH is in test_group_door.py."""
 
 import contextlib
 import json
+import sys
 import time
 from types import SimpleNamespace
 
@@ -782,3 +783,27 @@ def test_group_retry_budget_includes_backoff(monkeypatch):
     assert group_door.dial("peer") == 75
     launch.assert_called_once()
     assert clock[0] == group_door.TRY_S
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The group programs run on Linux")
+@pytest.mark.parametrize("first", ["old", "new"])
+def test_interrupted_group_program_update_keeps_a_usable_door(tmp_path, first):
+    import subprocess
+    import history
+
+    names = ("share_door.py", "group_door.py")
+    old = history.unpack(tmp_path / "old", "dot-bridge-v0.2.4", *["src/dot_bridge/" + name for name in names])
+    releases = {
+        "old": {name: (old / "src/dot_bridge" / name).read_text(encoding="utf-8") for name in names},
+        "new": compute_group.programs(),
+    }
+    for name, source in releases[first].items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    following = releases["new" if first == "old" else "old"]
+    for name, source in following.items():
+        if name == "group_door.py":
+            break
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    (tmp_path / "runs").write_text("999999999-1")
+    command = "import group_door as g; from pathlib import Path; g.TOP=Path.cwd(); assert g.running() is None"
+    subprocess.run([sys.executable, "-B", "-c", command], cwd=tmp_path, check=True)
