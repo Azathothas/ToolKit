@@ -2179,7 +2179,7 @@ def test_pooled_wait_expires_across_requests_and_restart(h, monkeypatch, wait):
     # Reuse the monotonic origin already written by the initial refused request.
     anchor = receipt.path.with_suffix(".first_seen.clock")
     epoch = json.loads(anchor.read_text())["mono"] if anchor.exists() else time.monotonic()
-    for elapsed in (0, 59, 60):
+    for elapsed in (0, 10, 59, 60, 180):
         clock.monotonic.return_value = epoch + elapsed
         clock.time.return_value = start + elapsed
         if elapsed == 59:
@@ -2191,15 +2191,22 @@ def test_pooled_wait_expires_across_requests_and_restart(h, monkeypatch, wait):
             state = h.server.bridge.state(member, h.dispatcher._get_clients(member))
             with state.store.get(key).lock:
                 assert client.post() is None
-        else:
-            assert client.post() is None
-        if wait == "history search":
-            status, code, delay = client.failures[-1]
-            assert (status, code) == (503, "upstream_unavailable") and int(delay) > 0
-        else:
             assert client.failures[-1][0] == (503 if elapsed < 60 else 409), (client.failures, client.message)
+            if elapsed >= 60:
+                assert "replay resolve" in client.message
+        else:
+            response = h.post(PATH, client.body, client.headers)
+            error = response.json()["error"]
+            assert (response.status_code, error["code"]) == (503, "upstream_unavailable")
+            assert int(response.headers["Retry-After"]) > 0
+            if elapsed >= 60:
+                command = replay.Receipt(receipt.path).command()
+                assert f"Run {command} to check it." in error["message"]
+                assert error["operator_action"] == command
+            elif elapsed:  # The initial submission backoff has elapsed.
+                assert "same key" in error["message"] and "replay resolve" not in error["message"]
+                assert "operator_action" not in error
     assert len(h.asb.added) == 1 and not h.asb.interrupts
-    assert ("same key" if wait == "history search" else "replay resolve") in client.message
 
 
 @pytest.mark.parametrize("reader", ["attach", "circuit", "finished history"])

@@ -4096,11 +4096,17 @@ class WorkerBridge:
         if result.outcome == "incomplete":
             receipt.save(**saved)
             delay = replay.OUTAGE_RETRY_S
-            error = BridgeError(
-                f"The history search is incomplete. Retry with the same key after {delay} seconds to continue checking.",
-                code="upstream_unavailable",
-                details={"reconcile_after": delay},
+            message = (
+                f"The history search is incomplete. Retry with the same key after {delay} seconds to continue checking."
             )
+            details = {"reconcile_after": delay}
+            expired = receipt.wait_limit()
+            if expired:
+                message += f" {expired}"
+                details.update(expired.details)
+            error = BridgeError(message, code="upstream_unavailable", details=details)
+            if expired:
+                error.reason = expired.reason
             error.retry_after = delay
             raise error
         submitted = saved.get("submitted", [])

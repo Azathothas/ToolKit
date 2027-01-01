@@ -2234,6 +2234,8 @@ def create_http_server(
                     fields.update(turn_state="in_progress", running_since=exc.details["running_since"])
                 if exc.details.get("reconcile_after"):
                     fields["reconcile_after"] = exc.details["reconcile_after"]
+                if exc.reason == "recovery_wait_expired" and (action := exc.details.get("operator_action")):
+                    fields["operator_action"] = action
                 self._send_error(
                     503,
                     str(exc),
