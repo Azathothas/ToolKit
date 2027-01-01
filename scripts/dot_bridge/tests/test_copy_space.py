@@ -390,3 +390,24 @@ def test_empty_file_still_needs_space_for_its_stage_lock(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="4096 staging bytes"):
         transfer(src, dst)
     assert not dst.exists() and not (dst.parent / files.staging_name(dst.name)).exists()
+
+
+def test_small_copy_keeps_edit_made_while_request_is_in_flight(tmp_path, monkeypatch):
+    src, dst = tmp_path / "source", tmp_path / "target"
+    src.mkdir()
+    dst.mkdir()
+    (src / "file").write_bytes(b"source")
+    target = dst / "file"
+    target.write_bytes(b"before")
+    original = Channel.recv
+
+    def receive(channel):
+        message = original(channel)
+        if len(message) == files.REQUEST.size and files.REQUEST.unpack(message)[1] == files.WHOLE:
+            target.write_bytes(b"edited locally")
+        return message
+
+    monkeypatch.setattr(Channel, "recv", receive)
+    with pytest.raises(OSError, match="Destination changed"):
+        transfer(src, dst)
+    assert target.read_bytes() == b"edited locally"

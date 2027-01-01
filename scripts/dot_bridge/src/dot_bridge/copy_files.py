@@ -1305,7 +1305,7 @@ def receive_at(
                 with gate:
                     current = parent.existing(leaf)
                     distinct(current)
-                    if before is None and current is not None:
+                    if (current and stamp(current)) != (before and stamp(before)):
                         raise OSError("Destination changed during copy")
                     reused = None
                     if (
