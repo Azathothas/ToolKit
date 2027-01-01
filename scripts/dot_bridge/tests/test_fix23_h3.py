@@ -336,6 +336,36 @@ def test_pause_missing_after_restart(h, monkeypatch):
     assert post().content == result.content
 
 
+@pytest.mark.parametrize("inspect", ["status", "resolve"])
+def test_operator_lookup_preserves_unsent_tool_result(h, monkeypatch, inspect):
+    cap = fixture("codex_turn_request.json")
+    codex_turn_script(h.asb)
+    first = completed(h.post(RESPONSES, cap["body"], cap["headers"]))
+    follow = follow_up(cap["body"], first["output"][-1], "kept result")
+    thread = h.asb.added[0]["thread"]
+    row = dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")
+    h.asb.listed_turns[thread] = [row]
+    h.restart()
+    monkeypatch.setattr("dot_bridge.provider_bridge.PAUSE_WAIT_S", 0.01)
+    assert h.post(RESPONSES, follow, cap["headers"]).status_code == 503
+    [entry] = replay.status(h.home, None)["pending"]
+    assert entry["phase"] == "pause_verification"
+    [path] = replay._pending_paths(h.home, entry["ref"][:12])
+    with replay.owned(path.parent, path.stem, wait=replay.GUARD_WAIT_S):
+        row["status"] = "completed"
+    if inspect == "resolve":
+        replay.resolve(h.home, entry["ref"], h.asb)
+    else:
+        replay.status(h.home, h.asb)
+    h.asb.script = lambda t, u, _: [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="fresh"), done(t, u)]
+    monkeypatch.setattr(replay, "time", Mock(time=lambda: time.time() + 10, monotonic=time.monotonic))
+    reply = h.post(RESPONSES, follow, cap["headers"])
+    assert reply.status_code == 200, reply.text
+    assert completed(reply)["output_text"] == "fresh"
+    assert len(h.asb.added) == 2 and "kept result" in h.asb.added[-1]["text"]
+    assert h.post(RESPONSES, follow, cap["headers"]).content == reply.content
+
+
 @pytest.mark.parametrize("path", WIRES)
 def test_incomplete_frontier(h, monkeypatch, path):
     now = start = time.time()

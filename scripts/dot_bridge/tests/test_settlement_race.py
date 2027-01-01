@@ -110,19 +110,24 @@ def test_legacy_chat_stream_replays_on_the_first_read(tmp_path):
     assert writer._write_sse.call_args.args == ("[DONE]",)
 
 
-def test_undelivered_tool_result_cannot_replay_an_earlier_answer(tmp_path):
+@pytest.mark.parametrize("pooled", [False, True])
+def test_undelivered_tool_result_cannot_replay_an_earlier_answer(tmp_path, pooled):
     receipt = replay.Receipt(tmp_path / ("a" * 64 + ".json"))
     receipt.save(
         state="submitting",
         phase="pause_verification",
+        pooled=pooled,
         turn_id="turn",
         response_id="resp_original",
         output_format=dict(wire="responses", model="model", stream=False),
     )
     service = Mock()
     service._try_recover_completed_turn.return_value = ("completed", "prior answer", None, None)
-    assert receipt.retire(replay.Lookup("admitted", "completed", "turn"), asb=service, thread="thread")
-    assert receipt.data["undelivered"] and receipt.data["state"] == "retired"
+    assert receipt.retire(replay.Lookup("admitted", "completed", "turn"), asb=service, thread="thread") == pooled
+    if pooled:
+        assert receipt.data["undelivered"] and receipt.data["state"] == "retired"
+    else:
+        assert receipt.data["phase"] == "pause_verification"
     assert "settled_text" not in receipt.data
 
 

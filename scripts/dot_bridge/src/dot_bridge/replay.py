@@ -1470,6 +1470,13 @@ class Receipt:
             phase = "expired"
         else:
             return False
+        # Direct clients still need this checkpoint to submit their unsent tool result on the original POST.
+        if (
+            phase == "terminal"
+            and saved.get("phase") == "pause_verification"
+            and not (self.pooled or saved.get("pooled"))
+        ):
+            return False
         # The thread then lacks the last tool results of this request.
         undelivered = "pause_verification" in (saved.get("phase"), saved.get("prior_phase")) or bool(
             saved.get("submitted") and not (result and result.status == "completed")
