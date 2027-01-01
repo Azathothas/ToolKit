@@ -3021,6 +3021,8 @@ dot_bridge compute up dev --ttl 2h --json
 | `--name NAME` | `optional` | `The same as NAME.` |
 | `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image, usually 6 to 10 minutes. Bridge limit (fixed): 30 minutes. Several names make theirs side by side. A configuration stays until you delete it with dot_bridge configuration delete.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
+| `--via {warp,out}` | `optional` | `New guest route. Default out uses the platform proxy.` |
+| `--no-fallback` | `optional` | `Keep only the selected guest route. If it fails the guest loses network access.` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
 | `--persistent-tailnet` | `at most one in group 1` | `Require persistent tagged UML enrollment.` |
@@ -3364,9 +3366,10 @@ dot_bridge compute extend LEASE --ttl 90m --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `[HANDLE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `[LEASE ...]` | `optional` | `More leases. Four run at once.` |
+| `--all` | `optional` | `Extend every kept lease across profiles with --to-most.` |
 | `--ttl TTL` | `choose one in group 1` | `Requested lifetime from now, for example 90m.` |
 | `--to-most` | `choose one in group 1` | `Renew now up to the most that the service grants, whatever is left (seen: 6 hours).` |
 
@@ -3569,6 +3572,7 @@ dot_bridge compute keep LEASE --for 48h --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `--renew-below DURATION` | `optional` | `Renew this lease with 30m to 330m left (default: 3h).` |
 | `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
 | `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
 | `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
@@ -5200,7 +5204,7 @@ Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (an
 
 ### compute_up
 
-`Create a lease: a draft on a compute configuration with a guest, then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.`
+`Lease a draft with a guest and verify SSH. No model turn. resume rechecks. compute_down removes it.`
 
 `compute_up({"ttl": "2h"})`
 
@@ -5209,13 +5213,13 @@ Required inputs are `none`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Create a lease: a draft on a compute configuration with a guest, then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.","inputSchema":{"additionalProperties":false,"properties":{"compute_configuration":{"description":"Name.","type":"string"},"group":{"description":"ssh NAME among its leases.","type":"string"},"keep":{"description":"Auto-renew: 48h or on.","type":"string"},"name":{"description":"dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Handle or name.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"setup":{"description":"Setup script below the server file root.","type":"string"},"setup_timeout":{"description":"Limit the setup job on the lease, for example 10m. The default has no limit.","type":"string"},"size":{"description":"Like 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Lease a draft with a guest and verify SSH. No model turn. resume rechecks. compute_down removes it.","inputSchema":{"additionalProperties":false,"properties":{"compute_configuration":{"description":"Name.","type":"string"},"group":{"description":"ssh NAME among its leases.","type":"string"},"keep":{"description":"Auto-renew: 48h or on.","type":"string"},"name":{"description":"dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"no_fallback":{"type":"boolean"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Handle or name.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"setup":{"description":"Setup script below the server file root.","type":"string"},"setup_timeout":{"description":"Setup time limit, e.g. 10m. Default unlimited.","type":"string"},"size":{"description":"Like 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"},"via":{"enum":["warp","out"],"type":"string"}},"type":"object"},"name":"compute_up"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{},"description":"Create a lease: a draft on a compute configuration with a guest, then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.","inputSchema":{"additionalProperties":false,"properties":{"compute_configuration":{"description":"Name.","type":"string"},"group":{"description":"ssh NAME among its leases.","type":"string"},"keep":{"description":"Auto-renew: 48h or on.","type":"string"},"name":{"description":"dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"profile":{"default":"auto","enum":["auto","a","b","c","d"],"type":"string"},"ram_percent":{"enum":[80,90],"type":"integer"},"request_key":{"description":"Replay the original start receipt.","maxLength":128,"minLength":1,"type":"string"},"resume":{"description":"Handle or name.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"setup":{"description":"Setup script below the server file root.","type":"string"},"setup_timeout":{"description":"Limit the setup job on the lease, for example 10m. The default has no limit.","type":"string"},"size":{"description":"Like 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
+{"annotations":{},"description":"Lease a draft with a guest and verify SSH. No model turn. resume rechecks. compute_down removes it.","inputSchema":{"additionalProperties":false,"properties":{"compute_configuration":{"description":"Name.","type":"string"},"group":{"description":"ssh NAME among its leases.","type":"string"},"keep":{"description":"Auto-renew: 48h or on.","type":"string"},"name":{"description":"dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"no_fallback":{"type":"boolean"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"profile":{"default":"auto","enum":["auto","a","b","c","d"],"type":"string"},"ram_percent":{"enum":[80,90],"type":"integer"},"request_key":{"description":"Replay the original start receipt.","maxLength":128,"minLength":1,"type":"string"},"resume":{"description":"Handle or name.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"setup":{"description":"Setup script below the server file root.","type":"string"},"setup_timeout":{"description":"Setup time limit, e.g. 10m. Default unlimited.","type":"string"},"size":{"description":"Like 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"},"via":{"enum":["warp","out"],"type":"string"}},"type":"object"},"name":"compute_up"}
 ```
 
 ### dot_activity
@@ -8636,14 +8640,44 @@ The container has the file `/workspace/HANDLE/vm/user.rules` for your own rules,
 No rule opens the private networks: the router keeps every guest away from them.
 
 The credential is tried first. If the guest does not join, because it is skipped or refused, its router starts again
-without the session. Without credentials or a request to join, the guest opens no WARP session and registers no device. To join later, run
+without the session. On the out route, a guest without credentials or a request to join opens no WARP session and
+registers no device. To join later, run
 `compute up --resume LEASE --tailscale-credential-file FILE`: its router starts again with the session, and the guest goes on.
 
-Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select `via: warp`: guest TCP, UDP and DNS then travel end
-to end inside WARP, so guest tools and stock tailscaled see public certificates. Behind a TLS-intercepting proxy,
-podnet carries WARP through its relay. A state directory of its own keeps the WARP device across guest restarts. When
-the WARP route fails to start or loses egress, the guest moves to `via: out`, then to passt. Startup or egress failure
-of `via: out` selects passt automatically.
+On the default route, `out`, the platform proxy ends each TLS connection and opens another one to the destination.
+It can read the address, headers and body, including access tokens. We have no evidence that it keeps any of them.
+Plain machines always use this proxy. The passt route also uses it.
+
+On one guest with podnet beta.32, `out` was faster for one large download.
+A single 25 MB download reached 35 to 56 MB/s on `out`.
+WARP reached 10 to 11 MB/s on one stream and 41 to 43 MB/s downloading 1 GB across 16 streams.
+
+For a new guest, run `dot_bridge compute up dev --via warp`. WARP carries TCP, UDP and DNS through a tunnel.
+On this route, TLS stays intact between the guest and the destination. The platform proxy cannot read the headers or body.
+Podnet uses its relay behind the proxy and keeps the WARP device across restarts.
+Choose `--via out` to use the proxy directly. The MCP tool `compute_up` takes `via` and `no_fallback`.
+An explicit route overrides DOT_BRIDGE_GUEST_PODNET_VIA, which overrides `guest_via` in `[dot_bridge.compute]`.
+An existing disk keeps its route. A replacement inherits the original choice.
+
+If WARP fails at startup or loses connectivity, the guest tries out, then passt.
+Run `dot_bridge compute up dev --via warp --no-fallback` to keep the guest offline when WARP fails.
+This guest does not trust the proxy certificate. With `--via out`, `--no-fallback` rules out passt.
+Set `guest_fallback = false` in the same table to disable fallback for new guests.
+A guest without fallback that runs is not ended when its way fails. Its status says offline, and its router is tried again.
+A guest on the QEMU kernel cannot take a new router, so it restarts with it.
+If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
+If it stays offline, run `dot_bridge compute guest kill dev`, then `dot_bridge compute guest up dev`. That ends its programs.
+The timer does not repeat a first start that finds no network. Try `dot_bridge compute guest restart dev`.
+
+The TLS column in `dot_bridge compute top` shows the result of a handshake from inside the machine.
+`READABLE` means the proxy certificate verified the connection. `whole` means public roots verified it without that certificate.
+`?` means the check could not tell. A check covers the tested connection only.
+It runs at admission, every six hours and after a guest start or route change.
+Use `dot_bridge compute status dev --json` to see the issuer, check time, actual route and requested route under `tls`.
+The same details appear in `compute top --json` and `compute check dev --json`.
+Top flags a fallback, and a proxy certificate on the WARP route. Check then says that the machine is not good.
+A fallback from out to passt is only shown: the proxy can read both.
+`dot_bridge events` reports a fallback and the return to the chosen route. `dot_bridge doctor` counts readable machines.
 
 When the router ends, its supervisor starts it again alone. The guest connects its network link to it by itself, and
 programs in the guest go on. Connections through the router end. If the guest has no network after 60 s, or the router
@@ -8695,12 +8729,29 @@ minutes from now. The original allocation time stays fixed. The bridge verifies 
 needed, and reports the observed expiry and any shortfall.
 
 To renew a lease without further commands, use `compute up --keep 48h` or `compute keep LEASE --for 48h`,
-`--until TIME` or `--off`. The lease timer renews the service grant about 3 hours before its end, without a terminal.
-
-Nothing is renewed while the PC is off, so a kept lease can have 3 hours or less left then.
-Before you switch the PC off, run `dot_bridge compute extend LEASE --to-most`.
+`--until TIME` or `--off`. The lease timer renews the service grant without an open terminal.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
+
+### Before you switch the PC off
+
+A kept machine keeps running while this PC is off. Only this PC renews its service grant. If the grant expires,
+the machine ends with its files. Copies already saved to this PC survive. Before a longer pause, run
+`dot_bridge compute extend --all --to-most` to renew the kept machines of every profile, or
+`dot_bridge compute extend NAME --to-most` for one machine. Check each returned end before switching off:
+the service grants at most 6 hours from renewal. Use `dot_bridge compute save NAME` before a longer absence.
+
+While this PC is on and renewal succeeds, the timer normally keeps at least 3 hours left, within one timer visit.
+The reports promise this only while it holds and otherwise say why not, for example a keep that ends before the
+grant, a failed renewal or no running timer.
+A timed keep stops renewing once the grant covers its requested end. The keep and status reports show the current
+grant end and renewal lead. Top and doctor show the earliest end. Set `keep_lead = "5h"` under
+`[dot_bridge.compute]` in the profile's `config.toml`, or use `dot_bridge compute keep NAME --renew-below 5h`
+to override it for one lease. Use one number with one unit from `30m` through `330m`. A later `keep` keeps the
+lead of the lease until `--off`. A wrong `keep_lead` in the file is not used: 3 hours apply, and status, top and
+doctor show a warning. `extend --all` lists an ending, replaced or expired lease as skipped.
+
+### Lease expiry warnings
 
 The timer checks for unsaved work outside declared outputs at most once every 15 minutes.
 Each check has three seconds. A missed check leaves the previous measurement in place.
@@ -9763,7 +9814,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/{handle}.renewal-warning` | `Workers and cloud` | `lease_space` | `Empty. The PC had no space to record a renewal, and commands warn until the next one is stored.` |
 | `D/env/{handle}.replacement-grant.lock` | `Workers and cloud` | `compute_replace_old` | `Serialize recovery grant decisions between the timer and handover.` |
 | `D/env/{handle}.{renewal\|ended}.lock` | `Workers and cloud` | `compute_revive` | `A renewal that is being sent, and one look at an ended machine at a time.` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. events-route.jsonl and events-route.1 record route changes. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fitness-outbox/{prepare.json,*.ready,sender.lock}` | `Local changes` | `fitness_delivery` | `Fitness notices between the lease list and their journal. A damaged one is dropped.` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |

@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=27e85ea252581ba10b433570f2cc4c587d140959d27c49b2578de0c1707dca65 -->
+<!-- bridge-sha256: PinnedSha256=ad5ddeaf6e5a7d06d319829911cd70983fcd6a435ca510f7111c9fe7aa5427d9 -->
 
 # dot-bridge-compute
 
@@ -671,6 +671,8 @@ dot_bridge compute up dev --ttl 2h --json
 | `--name NAME` | `optional` | `The same as NAME.` |
 | `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image, usually 6 to 10 minutes. Bridge limit (fixed): 30 minutes. Several names make theirs side by side. A configuration stays until you delete it with dot_bridge configuration delete.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
+| `--via {warp,out}` | `optional` | `New guest route. Default out uses the platform proxy.` |
+| `--no-fallback` | `optional` | `Keep only the selected guest route. If it fails the guest loses network access.` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
 | `--persistent-tailnet` | `at most one in group 1` | `Require persistent tagged UML enrollment.` |
@@ -1014,9 +1016,10 @@ dot_bridge compute extend LEASE --ttl 90m --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `[HANDLE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `[LEASE ...]` | `optional` | `More leases. Four run at once.` |
+| `--all` | `optional` | `Extend every kept lease across profiles with --to-most.` |
 | `--ttl TTL` | `choose one in group 1` | `Requested lifetime from now, for example 90m.` |
 | `--to-most` | `choose one in group 1` | `Renew now up to the most that the service grants, whatever is left (seen: 6 hours).` |
 
@@ -1219,6 +1222,7 @@ dot_bridge compute keep LEASE --for 48h --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `--renew-below DURATION` | `optional` | `Renew this lease with 30m to 330m left (default: 3h).` |
 | `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
 | `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
 | `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
@@ -1886,13 +1890,13 @@ Check availability for `lease, profile, verbose`.
 
 ### compute_up
 
-`Create a lease: a draft on a compute configuration with a guest, then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.`
+`Lease a draft with a guest and verify SSH. No model turn. resume rechecks. compute_down removes it.`
 
 `compute_up({"ttl": "2h"})`
 
 Required inputs are `none`.
 
-Check availability for `compute_configuration, group, keep, name, net, outputs, plain, profile, ram_percent, request_key, resume, route, setup, setup_timeout, size, tailnet, ttl, verbose`.
+Check availability for `compute_configuration, group, keep, name, net, no_fallback, outputs, plain, profile, ram_percent, request_key, resume, route, setup, setup_timeout, size, tailnet, ttl, verbose, via`.
 
 ### env_exec
 
