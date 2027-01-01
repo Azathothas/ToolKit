@@ -4691,7 +4691,7 @@ The combined server checks the selected homes at startup. Their wire overrides m
 3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels.
 
    A client with this entry sees results from all four homes. Use distinct sign-ins for distinct upstream identities. Two homes can use the same sign-in. They share the remote account and its member limit. Use an explicit profile for work of a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
-4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`. The skills and the managed instructions have a command of their own. For Codex it is `dot_bridge install-skill --target codex --uninstall`. For Claude Code it is `dot_bridge install-skill --target claude-code --uninstall`. For a custom Claude directory, add `--claude-config-dir DIR`. For project or local scope, use the project's `.claude` directory.
+4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`, then `dot_bridge install-skill --target codex --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`, then `dot_bridge install-skill --target claude-code --uninstall`. For a custom Claude directory, add `--claude-config-dir DIR`. For project or local scope, use the project's `.claude` directory.
 
    Then restore or re-enable the saved entries. Include any original entry named `dot_bridge`. Reconnect the client. Restore individual entries to preserve intervening unrelated settings.
 

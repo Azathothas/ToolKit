@@ -568,7 +568,7 @@ def test_sender_rearms_between_final_status_sample_and_commit(service, monkeypat
         phase = status(*args)
         assert phase == "deleted"
         s.arrive()
-        compute_revive.after_sending(s.m, HANDLE)
+        compute_revive.after_sending(s.m, HANDLE, True)
         assert compute_revive.entry(s.m.home, HANDLE)["left"] == 3
         return phase
 
