@@ -88,7 +88,8 @@ def check(value: Any, schema: dict, field: str = "arguments") -> None:
                 check(item, props[key], f"{field}.{key}")
             elif schema.get("additionalProperties") is False:
                 hint = " Set workspace on dot_project_run or the fanout itself." if key == "workspace" else ""
-                raise ValidationError(f"Unknown option {field}.{key}.{hint}")
+                known = f" It takes {', '.join(props)}." if props else " It takes none."
+                raise ValidationError(f"Unknown option {field}.{key}.{hint or known}")
     elif kind == "array":
         if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
             if field.endswith(".outputs"):

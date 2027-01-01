@@ -1089,7 +1089,7 @@ class McpDispatcher:
                 finally:
                     self.finish_tool(request)
             else:
-                return _rpc_error(req_id, -32601, f"Method not found: {method}")
+                return _rpc_error(req_id, -32601, f"Method not found: {method}. This server has tools/list and tools/call.")
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
         except CancelledError:
             return _rpc_error(req_id, -32800, "Request cancelled by client.")

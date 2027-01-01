@@ -131,6 +131,7 @@ def test_the_number_of_names_is_in_the_schema(server, http):
 @pytest.mark.parametrize(
     "tool, arguments, said",
     [
+        ("bridge_capabilities", dict(extra=1), "Unknown option arguments.extra. It takes refresh, slot_only."),
         ("env_history", dict(limit=0), "arguments.limit must be from 1 to 1000."),
         ("env_history", dict(limit=1001), "arguments.limit must be from 1 to 1000."),
         ("dot_delegate_status", dict(id=""), "arguments.id must not be empty."),

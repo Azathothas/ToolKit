@@ -117,6 +117,13 @@ def test_every_wrong_argument_comes_in_the_same_envelope(ask, arguments):
     assert answer["result"]["isError"] and answer["result"]["structuredContent"]["code"] == "validation_error"
 
 
+def test_an_unknown_method_hears_which_ones_there_are(ask):
+    """A client of the newest revision asks for server/discover first. Any other error than its own sends it to
+    `initialize`, so this stays the code of JSON-RPC."""
+    error = ask({"jsonrpc": "2.0", "id": 1, "method": "server/discover"})["error"]
+    assert error["code"] == -32601 and "tools/list and tools/call" in error["message"]
+
+
 def test_the_same_rules_over_http(remote):
     client, _, _ = remote
     refused = client.post("/mcp", json=rpc("initialize", clientInfo=5))
