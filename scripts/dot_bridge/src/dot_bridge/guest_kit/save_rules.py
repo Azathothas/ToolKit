@@ -418,6 +418,8 @@ def tool_file(path, home):
             if folder == ".config/systemd/user/default.target.wants" and NODE_UNIT.fullmatch(path.name):
                 return tool_file(home / ".config/systemd/user" / path.name, home)
             return folder.startswith(".local/") and of_a_tool(Path(os.path.realpath(path)), home)
+        if not stat.S_ISREG(info.st_mode):
+            return False
         if folder.startswith(".local/") and (made := pip_files(home).get(str(path))):
             digest, size = made
             if size != str(info.st_size):
@@ -473,7 +475,7 @@ def tool_source():
     """The text of tool_folder and tool_file with what they need, for the programs that look at a machine."""
     names = {"TOOL_HOME", "PIP_LINE", "PATH_LINE", "FISH_EMPTY", "NODE_UNIT"}
     names |= {"tool_folder", "of_a_tool", "pip_files", "tool_file"}
-    return "import base64,functools,hashlib,json,os,re\nfrom pathlib import Path\n" + source_of(names)
+    return "import base64,functools,hashlib,json,os,re,stat\nfrom pathlib import Path\n" + source_of(names)
 
 
 def search_source():
