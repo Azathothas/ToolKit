@@ -219,6 +219,14 @@ def unknown(seen):
     return None
 
 
+def unseen(seen):
+    """Work was found, and a part of the machine could not be looked at: that part, in words."""
+    found = seen.get("unsaved") or {}
+    if seen["state"] != "found" or found.get("complete", True):
+        return []
+    return ["not looked at: " + (", ".join(found.get("unfinished") or ()) or "the rest")]
+
+
 def everything(seen, *, jobs="running"):
     """All that ends with this machine, in words."""
     found = seen.get("unsaved") if seen["state"] in ("found", "unknown") else None
@@ -229,7 +237,7 @@ def everything(seen, *, jobs="running"):
         texts = ["some empty files"]
     if not seen.get("holdings"):  # Else those name the jobs.
         texts += [f"running job {name}" for name in found.get("unfinished_jobs", [])]
-    return texts + held(seen, jobs=jobs)
+    return texts + unseen(seen) + held(seen, jobs=jobs)
 
 
 def data_text(found):
@@ -239,7 +247,9 @@ def data_text(found):
         inside = [item for item in found["data"] if item["path"].startswith(root.rstrip("/") + "/")]
         if not any(item["bytes"] for item in inside):
             continue
-        largest = sorted(inside, key=lambda item: -item["bytes"])[:3]
+        largest = sorted(inside, key=lambda item: -item["bytes"])
+        # Settings are small. They would never be among the largest, and nobody would know that they go.
+        largest = largest[:3] + [item for item in largest[3:] if item["path"].endswith(("/.config", "/.local"))]
         names = ", ".join(f"{item['path'][len(root.rstrip('/')) + 1 :]} {size_text(item['bytes'])}" for item in largest)
         size, count = sum(item["bytes"] for item in inside), sum(item["files"] for item in inside)
         texts.append(f"{size_text(size)} in {root} ({plural(count, 'file')}, largest: {names})")
@@ -309,7 +319,7 @@ def table(machines):
             notes += [f"{path} {size_text(size)}" for path, size in there["files"][:5]]
         if found:
             notes += [unsaved.repository_line(repo) for repo in found["repositories"][:5]]
-            notes += data_text(found)
+            notes += data_text(found) + unseen(seen)
         lines += [f"{name}: {printable(text)}" for text in notes]
     return "\n".join(lines)
 

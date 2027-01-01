@@ -1073,3 +1073,19 @@ def test_a_guest_dates_its_home_by_its_own_first_start(work, monkeypatch):
     env = {**os.environ, "HOME": str(work.home), "GIT_CONFIG_GLOBAL": os.devnull}
     found = json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
     assert found["complete"] and [row["files"] for row in found["data"]] == [1], found
+
+
+def test_the_report_names_settings_and_what_it_did_not_see(work):
+    """`compute unsaved` and `compute down` have one look. The report named only the three largest entries of it."""
+    from dot_bridge import compute_fleet_end
+
+    made(work.home, {name: "x" * 5000 for name in ("one", "two", "three", "four")})
+    made(work.home, {".config/myapp/settings.json": "{}", ".local/bin/my-script": "#!/bin/sh\n"})
+    seen = {"state": "found", "unsaved": work.look(), "holdings": None}
+    (text,) = compute_fleet_end.everything(seen)
+    assert ".config 2 bytes" in text and ".local 10 bytes" in text and "6 files" in text
+    assert ".config 2 bytes" in compute_fleet_end.table({"dev": seen})
+    work.key.unlink()
+    seen = {"state": "found", "unsaved": work.look(), "holdings": None}
+    told = compute_fleet_end.everything(seen)
+    assert any(line.startswith("not looked at: ") and ".config" in line for line in told), told
