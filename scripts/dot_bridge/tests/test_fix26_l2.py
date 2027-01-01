@@ -892,3 +892,58 @@ def test_managed_batch_replays_only_unsent_members(clients, managed, monkeypatch
         exports.extend(page.get("written", ()))
     assert probe != "failed" and retries == ["d", "e"] and len(exports) == 7 + (probe == "late"), str(trace)
     assert page["status"] == "closed" and page.get("abandoned_outputs", []) == (["y"] if probe == "absent" else [])
+
+
+def lost_worker(clients):
+    owner = clients()
+    spawn(owner)
+    wait_ready(owner, ["job"])
+    exit_at(owner, snapshot(owner))
+
+
+def test_a_loser_hears_it_also_when_the_look_at_the_owner_is_slow(clients, managed, monkeypatch):
+    """The look at a living owner takes 1 s. On a busy PC the answer of a loser came before its end, without an error."""
+    lost_worker(clients)
+    winner, loser = clients(), clients()
+    assert call(winner, "adopt")["mine"]
+    monkeypatch.setattr(agents, "OWNER_LOOK_S", 2.5)
+    for _ in range(2):
+        reply = tool(loser, "adopt", name="job")
+        assert reply["isError"] and reply["structuredContent"]["code"] == "not_owner", reply
+    assert snapshot(loser)["owner"] == winner.team.session
+
+
+def test_an_attempt_beside_the_winner_does_not_call_the_worker_its_own(clients, managed, monkeypatch):
+    """Both programs are between their look at the lost owner and the write of the new one."""
+    lost_worker(clients)
+    winner, loser = clients(), clients()
+    recover, attempt = winner.team._recover_snapshot, loser.team._adopt
+    recovered, tried = threading.Event(), threading.Event()
+
+    def stop_winner(row):
+        assert recovered.wait(30)
+        return recover(row)
+
+    def stop_loser(*args):
+        assert tried.wait(30)
+        return attempt(*args)
+
+    monkeypatch.setattr(winner.team, "_recover_snapshot", stop_winner)
+    monkeypatch.setattr(loser.team, "_adopt", stop_loser)
+    monkeypatch.setattr(agents, "ADOPT_DECIDE_S", 0, raising=False)
+    try:
+        assert call(winner, "adopt")["mine"]
+        for _ in range(2):  # The second call of the same session meets the first one.
+            undecided = call(loser, "adopt")
+            assert undecided["mine"] is False and undecided["next_call"]["tool"] == "worker_adopt"
+            assert roster(loser)["mine"] is False and roster(winner)["mine"]
+    finally:
+        recovered.set()
+        for thread in list(winner.team._rescues.values()):
+            thread.join(10)
+        tried.set()
+        for thread in list(loser.team._rescues.values()):
+            thread.join(10)
+    assert snapshot(loser)["owner"] == winner.team.session
+    reply = tool(loser, undecided["next_call"]["tool"].partition("_")[2], **undecided["next_call"]["arguments"])
+    assert reply["structuredContent"]["code"] == "not_owner"

@@ -129,6 +129,10 @@ RELEASE_RETRY_MAX_S = 300.0
 REGISTRY_GRACE_S = 1.0
 # Who only looks at the lock of an owner holds it for a moment. A living owner keeps it longer than this.
 OWNER_LOOK_S = 1.0
+# worker_adopt answers after ADOPT_ANSWER_S while a slow recovery goes on, but only if this session has the worker by
+# then. Who meets a living owner needs OWNER_LOOK_S alone to see it, and up to 5 s for the registry before that.
+ADOPT_ANSWER_S = 1.5
+ADOPT_DECIDE_S = 8.0
 REGISTRY_BUSY_NOTE = (
     "Other sessions hold the worker registry. No news was collected. agents shows the last saved state. "
     "Call worker_wait again, or worker_result for a finished turn."
@@ -1807,6 +1811,11 @@ class AgentTeam:
         owner = row.get("adopting")
         return bool(owner and not self._absent({"owner": owner}))
 
+    def _adopting_here(self, row):
+        """The reservation of this worker is ours. Another program can hold it while our own attempt still runs."""
+        lease = self._admission_leases.get(self._path(row["name"]))
+        return bool(lease and Path(lease.lock_file).name == f"{row.get('adopting')}.owner")
+
     def _transfer_progress(self, row, *, recovery_only=False):
         files = []
         for number, plans in row.get("captures", {}).items():
@@ -1930,7 +1939,7 @@ class AgentTeam:
         lost = bool(row.get("owner") and self._absent(row) and not adopting)
         peer = row.get("owner", self.session) != self.session and not lost
         if adopting:
-            peer = self._path(row["name"]) not in self._rescues
+            peer = not self._adopting_here(row)
         pending = self._pending_work(row, member)
         items = list(rescue.observations(row, self.artifacts))
         for item in items:
@@ -2536,7 +2545,7 @@ class AgentTeam:
 
     def _view(self, row, *, queue=None, member=None, collected=()):
         if self._adoption_pending(row):
-            return dict(self._adoption_poll(row, member=member), mine=self._path(row["name"]) in self._rescues)
+            return dict(self._adoption_poll(row, member=member), mine=self._adopting_here(row))
         absent = self._absent(row)
         assignment_view = self._assignment_view(row)
         live = self._live_view(row, self._queue_view(row, queue))
@@ -10390,13 +10399,31 @@ class AgentTeam:
             elif recovery:
                 return None
             else:
-                return dict(self._view(row), recovery_summary=self._recovery_summary(row))
-        thread.join(1.5)
-        if receipt.done():
-            return receipt.result()
-        with self.lock:
-            row = self._reload(path, args["expected_generation_id"])
-            view = self._view(row)
+                receipt = None  # Another call of this session asked first, and its answer is for that one.
+        began = time.monotonic()
+        if receipt is not None:
+            thread.join(ADOPT_ANSWER_S)
+        while True:
+            over = not thread.is_alive()
+            if receipt is not None and receipt.done():
+                return receipt.result()
+            with self.lock:
+                row = self._reload(path, args["expected_generation_id"])
+                ours = row["owner"] == self.session or self._adopting_here(row)
+                if over and not ours:
+                    raise self._not_owner(row)
+                view = self._view(row)
+            if ours or time.monotonic() - began >= ADOPT_DECIDE_S:
+                break
+            # Nobody knows yet whose worker it is. A plain view would tell a loser that it has adopted.
+            thread.join(0.1)
+        if not ours:
+            step = dict(name=row["name"], expected_generation_id=row["id"])
+            view.update(
+                mine=False,
+                next_call=dict(tool="worker_adopt", arguments=step),
+                suggested_action="The worker is not adopted yet. Call worker_adopt again.",
+            )
         view["recovery_summary"] = self._recovery_summary(row)
         return view
 

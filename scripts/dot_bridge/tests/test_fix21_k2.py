@@ -47,6 +47,8 @@ def _contender(root, barrier, pipe, direct):
     try:
         barrier.wait(15)
         adoption = tool(d, "adopt", name="race")["structuredContent"]
+        while adoption.get("mine") is False and "code" not in adoption:  # Not decided yet, and it says so.
+            adoption = tool(d, "adopt", **adoption["next_call"]["arguments"])["structuredContent"]
         barrier.wait(15)
         roster = call(d, "list", name="race", compact=True)["agents"][0]
         page = call(d, "result", name="race") if direct else wait_ready(d, ["race"])[0]
@@ -94,6 +96,7 @@ def test_process_race(tmp_path, mode):
     assert all(p.exitcode == 0 for p in contenders)
     # The loser can also meet the registry while the winner writes. Both answers leave the worker to the winner.
     assert sorted(r[0] for r in results) in (["adopted", "not_owner"], ["adopted", "busy"])
+    assert [r[1]["mine"] for r in results] == [r[0] == "adopted" for r in results]
     pages = [r[2] for r in results]
     claims = [r[3] for r in results]
     assert all(p["completion_id"] == original["completion_id"] for p in pages + claims)
