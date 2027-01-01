@@ -261,10 +261,6 @@ older=[name for name,digest in json.loads(sys.argv[3]).items() if files["uml/"+n
 if older:
     import os,socket
     root=Path("/workspace")/sys.argv[2]
-    have=[p.name for d in (Path("/workspace/compute-guest-in/releases"),root/"fetched") if d.is_dir() for p in d.iterdir()]
-    for p in (root/"vm/bin/linux",root/"vm/bin/passt"):
-        if p.is_file(): have.append(hashlib.sha256(p.read_bytes()).hexdigest())
-    if (root/"vm/root.ext4").is_file(): have.append("root.ext4.zst")
     with socket.socket(socket.AF_UNIX) as s:
         s.setblocking(False)
         try:
@@ -272,15 +268,38 @@ if older:
             s.connect("/proc/self/fd/%d/guest.sock" % os.open(root,os.O_DIRECTORY)); runs=True
         except BlockingIOError: runs=True
         except (FileNotFoundError,ConnectionRefusedError): runs=False
+    have=[]
+    if not runs or sys.argv[4]=="restart":
+        baked=Path("/workspace/compute-guest-in/releases")
+        if baked.is_dir(): have.extend(p.name for p in baked.iterdir())
+        for p in (root/"vm/bin/linux",root/"vm/bin/passt"):
+            if p.is_file():
+                with p.open("rb") as stream: have.append(hashlib.file_digest(stream,"sha256").hexdigest())
+        if (root/"vm/root.ext4").is_file(): have.append("root.ext4.zst")
+        for p in (root/"fetched").glob("?"*64):
+            if p.name in have or not p.is_file(): continue
+            try:
+                with p.open("rb") as stream:
+                    if hashlib.file_digest(stream,"sha256").hexdigest()==p.name: have.append(p.name)
+            except FileNotFoundError: pass
     pin+=" "+json.dumps(dict(older=older,have=have,runs=runs))
 print(pin)
 """
 
 
-def look_at_image(manager, worker, row, files):
+def look_at_image(manager, worker, row, files, *, restarting=False):
     """(the CA pin of the publication, what an image with older files has or None)."""
     spec = row["compute"]["publication"]["manifest"]
-    argv = ["python3", "-IB", "-c", MANIFEST_CHECK, spec, worker, json.dumps(input_digests(files))]
+    argv = [
+        "python3",
+        "-IB",
+        "-c",
+        MANIFEST_CHECK,
+        spec,
+        worker,
+        json.dumps(input_digests(files)),
+        "restart" if restarting else "stage",
+    ]
     pin, _, older = execute(manager, row, argv, 60).partition(" ")
     return pin, json.loads(older) if older else None
 
@@ -602,7 +621,7 @@ def old_kernels(home):
 def fetch_before_stop(manager, worker, row):
     """What a restart needs beside the image, while the guest still runs. A failure changes nothing."""
     files, _ = read_kit()
-    _, seen = look_at_image(manager, worker, row, files)
+    _, seen = look_at_image(manager, worker, row, files, restarting=True)
     if seen:
         fetch_files(manager, worker, row, seen, own_inputs(files), runs=True)
 

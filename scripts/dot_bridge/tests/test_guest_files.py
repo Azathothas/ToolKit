@@ -671,3 +671,15 @@ def test_a_retried_fetch_can_overlap_the_lost_reply(tmp_path, monkeypatch):
             release.set()
         assert earlier.result()["bytes"] == retry.result()["bytes"] == len(KERNEL)
     assert (tmp_path / "fetched" / digest).read_bytes() == KERNEL
+
+
+@linux
+def test_restart_checks_a_damaged_cached_kernel_before_stopping(machine):
+    f = machine
+    old_release_runs(f)
+    (f.root / "fetched" / sha(KERNEL)).write_bytes(b"")
+    (f.curl / "uml-inproc-linux").unlink()
+    with guest_runs(f), pytest.raises(BridgeError) as refused:
+        guest.control(f.m, HANDLE, f.row, "restart")
+    assert refused.value.details["reason"] == "guest_files_unavailable"
+    assert not (f.root / "actions").exists()
