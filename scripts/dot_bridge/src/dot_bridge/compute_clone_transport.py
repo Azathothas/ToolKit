@@ -188,3 +188,36 @@ def stage(manager, item, final=None):
             activate=True,
             with_secrets=item.get("with_secrets", False),
         )
+
+
+@contextmanager
+def pause_writers(manager, item):
+    """Keep a separate source login open while the staging login exits."""
+    handle = item["handle"]
+    row, _ = work.recorded_disk(manager, item, handle)
+    sudo = ["sudo", "-n", "-H", "--"] if "guest_options" in row["compute"] else []
+    argv, env = invocation(manager, handle, row, [*sudo, "python3", "-IB", "-c", compute_clone.READ_PROGRAM])
+    payload = Path(__file__).with_name("compute_clone_pause.py").read_bytes()
+    with ssh_family.open_ssh(
+        argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as child:
+        child.stdin.write(str(len(payload)).encode() + b"\n" + payload)
+        child.stdin.flush()
+        try:
+            report = json.loads(child.stdout.readline())
+
+            def check():
+                child.stdin.write(b"check\n")
+                child.stdin.flush()
+                if child.stdout.readline() != b"held\n":
+                    raise BridgeError("The source pause ended. Repeat the clone.", code="clone_response_unconfirmed")
+
+            yield report, check
+        finally:
+            child.stdin.close()
+            restored = child.stdout.readline()
+            if not restored or child.wait() or json.loads(restored):
+                raise BridgeError(
+                    "Source service recovery is unconfirmed. Inspect the paused units on the source.",
+                    code="cleanup_pending",
+                )

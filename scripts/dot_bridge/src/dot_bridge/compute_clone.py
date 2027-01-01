@@ -336,6 +336,9 @@ def _display(report):
             lines.append(f"  {printable(slot['name'])}  {printable(slot.get('handle') or 'pending')}  {status}")
         for observation in report.get("unverified_observations", []):
             lines.append("Unverified: " + printable(observation))
+        for field, entries in report.get("writers", {}).items():
+            if entries:
+                lines.append(field + ": " + json.dumps(entries, ensure_ascii=True))
         if report.get("copy"):
             proof = report["copy"]["proof"]
             if count := report["copy"].get("external_links"):

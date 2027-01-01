@@ -424,12 +424,19 @@ def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, sc
                             with ExitStack() as held:
                                 began = time.monotonic()
 
+                                check_pause = None
+
                                 def final():
+                                    nonlocal check_pause
                                     seconds = max(1, round(time.monotonic() - began))
                                     held.enter_context(end.exclusion(manager, item, clone_seconds=seconds))
                                     row = manager.record(item["handle"])
                                     if row["compute"].get("job_generation", 0) != item.get("job_generation", 0):
                                         end.holdings(manager, row, None)
+                                    item["writers"], check_pause = held.enter_context(
+                                        compute_clone_transport.pause_writers(manager, item)
+                                    )
+                                    save()
                                     say(f"Clone in its last pass, about {seconds} s.")
 
                                 report = compute_clone_transport.stage(manager, item, final)
@@ -448,6 +455,8 @@ def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, sc
                                 )
                                 item["stage"] = "handover"
                                 save()
+                                if check_pause:
+                                    check_pause()
                                 end.handover(manager, item)
                         publish(manager, item, save)
                 if item.get("outcome") and item["outcome"] != "cancelled":
@@ -490,7 +499,7 @@ def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, sc
                 detail=detail,
                 exit_code=code,
             )
-            for field in ("copy", "activation", "winner", "unverified_observations"):
+            for field in ("writers", "copy", "activation", "winner", "unverified_observations"):
                 if field in item:
                     report[field] = item[field]
             if item.get("winner"):

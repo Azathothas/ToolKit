@@ -53,6 +53,7 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(
         compute_clone_transport, "stage", lambda *a: dict(activation=dict(state="verified", name_moved=False))
     )
+    monkeypatch.setattr(compute_clone_transport, "pause_writers", lambda *a: nullcontext(({}, lambda: None)))
     monkeypatch.setattr(compute_clone_transport, "clean_source", lambda manager, item: None)
     monkeypatch.setattr(compute_clone_services, "prove", lambda m, i, c: c["activation"])
     monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(rows[h]["compute"]))
@@ -212,3 +213,68 @@ def test_list_names_resume_after_registry_handover(rig, monkeypatch):
     assert code == 130
     for handle in (old, new):
         assert "compute clone dev --yes" in (clone_notice(manager.path.parent, rows[handle]["compute"]) or "")
+
+
+def test_guest_writers_held_through_handover(rig, monkeypatch):
+    from contextlib import contextmanager
+
+    events = []
+
+    @contextmanager
+    def pause(manager, item):
+        events.append("paused")
+        try:
+            yield {"unpaused": ["busy.service"]}, lambda: events.append("checked")
+        finally:
+            events.append("released")
+
+    def stage(manager, item, final):
+        final()
+        events.append("copy")
+        return dict(activation=dict(state="verified", name_moved=False))
+
+    def interrupted(manager, item):
+        events.append("handover")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(end, "exclusion", lambda *a, **k: nullcontext())
+    monkeypatch.setattr(compute_clone_transport, "pause_writers", pause, raising=False)
+    monkeypatch.setattr(compute_clone_transport, "stage", stage)
+    monkeypatch.setattr(end, "handover", interrupted)
+    report, code = compute_clone.command(rig[0], "dev", yes=True)
+    assert events == ["paused", "copy", "checked", "handover", "released"]
+    assert code == 130 and report["writers"]["unpaused"] == ["busy.service"]
+
+
+def test_resume_only_our_units_on_interruption():
+    from dot_bridge.compute_clone_pause import pause
+
+    calls = []
+
+    def control(*args):
+        if args[0] == "--user":
+            return None
+        if args[0] == "list-units":
+            return (
+                "build.timer active"
+                if args[-1] == "--type=timer"
+                else "build.service active\nssh.service active\nbusy.service active\nprior.service active"
+            )
+        if args[0] == "show":
+            if "FragmentPath" in args:
+                return "/etc/systemd/system/" + args[-1]
+            return "frozen" if args[-1] == "prior.service" else "running"
+        calls.append((args[0], args[-1]))
+        return None if args[-1] == "busy.service" else ""
+
+    with pytest.raises(KeyboardInterrupt), pause(control) as report:
+        assert report["paused"] == ["system build.timer", "system build.service"]
+        assert {"system busy.service", "system ssh.service", "system prior.service"} <= set(report["unpaused"])
+        raise KeyboardInterrupt
+    assert calls == [
+        ("stop", "build.timer"),
+        ("freeze", "build.service"),
+        ("freeze", "busy.service"),
+        ("thaw", "build.service"),
+        ("start", "build.timer"),
+    ]

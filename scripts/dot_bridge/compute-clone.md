@@ -16,6 +16,7 @@ The fastest suitable candidate stays after the other three releases are confirme
 The copy measures available paths and stream counts. Add `--via LEASE` to measure a third lease as a hop.
 
 Keep working during the first pass. Save changes and close writers and SSH sessions before the last pass. If a login is still open, the clone stops before that pass. Close the session and repeat the same clone command.
+During the second pass the source stops active systemd timers and freezes eligible local services and cron until handover. It restores services before timers, including on a dropped control connection. Check `writers.unpaused` for inaccessible managers, system services and other writers outside this protection. Stop those writers yourself before cloning. After a hard interruption inspect the reported paused units with `systemctl status`.
 A second pass copies changes. The command checks live files, enabled services and fresh logins before moving the name.
 The guest router must restart on the same guest before its new login is accepted.
 The active lease timer renews the original under the reported source name until you end it.

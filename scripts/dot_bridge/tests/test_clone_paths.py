@@ -230,3 +230,20 @@ def test_helper_fits_windows_ssh_argv_and_exchanges_both_requests(tmp_path, monk
     with transport.helper(None, "source", {}, request) as (reply, exchange):
         assert reply == request
         assert exchange({"target": "disk"}) == {"target": "disk"}
+
+
+def test_pause_control_restores_after_controller_exception(tmp_path, monkeypatch):
+    import os
+    import sys
+    from dot_bridge import compute_clone_transport as transport
+
+    monkeypatch.setattr(transport.work, "recorded_disk", lambda *a: ({"compute": {}}, None))
+
+    def login(manager, handle, row, args):
+        return [sys.executable, *args[1:]], dict(os.environ, PATH=str(tmp_path))
+
+    monkeypatch.setattr(transport, "invocation", login)
+    with pytest.raises(KeyboardInterrupt), transport.pause_writers(None, {"handle": "old"}) as (report, check):
+        assert "system timer inventory unavailable" in report["unpaused"]
+        check()
+        raise KeyboardInterrupt
