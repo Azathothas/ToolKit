@@ -1556,6 +1556,10 @@ test_pool_fallback.py	552	test_a_gateway_that_dies_between_the_payers_runs_nothi
 test_pool_fallback.py	553	test_a_gateway_that_dies_between_the_payers_runs_nothing_twice	MAX_UNCERTAIN_S	0.5
 test_pool_fallback.py	602	test_a_message_that_waits_for_dot_looks_at_codex_again	LOOK_S	0.2
 test_pool_fallback.py	612	test_a_message_that_waits_for_dot_looks_at_codex_again	time.sleep	1.5
+test_pool_fallback.py	625	test_a_service_that_hangs_at_the_end_of_the_limit_is_no_reason_to_pay	TEST_WAIT_S	0.5
+test_pool_fallback.py	647	test_an_open_call_goes_on_after_a_restart_without_a_message_left	MAX_OUTAGE_S	2.0
+test_pool_fallback.py	648	test_an_open_call_goes_on_after_a_restart_without_a_message_left	MAX_UNCERTAIN_S	0.5
+test_pool_fallback.py	679	test_an_open_call_goes_on_after_a_restart_without_a_message_left	time.sleep	0.5
 test_pool_recovery.py	228	Service.attach	events.get(timeout)	0.02
 test_pool_recovery.py	279	Gateway.__init__	__init__(confirm_wait_seconds)	0.0
 test_pool_recovery.py	315	h	MAX_UNCERTAIN_S	1.0

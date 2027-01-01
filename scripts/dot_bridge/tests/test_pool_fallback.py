@@ -2,6 +2,7 @@
 """Codex credits for a pool without Dot credits: only on request, only for a new request, and only so many starts."""
 
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -618,11 +619,66 @@ def test_a_message_that_waits_for_dot_looks_at_codex_again(enabled, monkeypatch,
     assert billed(r, "codex") == 1
 
 
-def test_a_running_test_of_the_limit_is_no_reason_to_pay(enabled, monkeypatch):
+def test_a_service_that_hangs_at_the_end_of_the_limit_is_no_reason_to_pay(enabled, tmp_path, monkeypatch, clock):  # noqa: F811
+    """The limit is over by its time, and the test of the account gets no answer. That is a fault, not a limit."""
+    r, asb = enabled, enabled.h.asb
+    monkeypatch.setattr(pool, "TEST_WAIT_S", 0.5)
+    record_limits(tmp_path)
+    clock.return_value += 2 * 3600
+    assert all(dot_limits.health(tmp_path / name)["probe_due"] for name in "ab")
+    release = threading.Event()
+
+    def hangs():
+        release.wait(20)
+        return AsbRpcError("no reply", method=RPC_METHODS["ADD_USER_MESSAGE"], status_code=504)
+
+    refuse_dot(r, hangs)
+    try:
+        assert r.ask("one", DOT_MODEL).status_code >= 400
+        assert not r.turns and asb.add_user_message
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("payer", ["dot", "codex"])
+def test_an_open_call_goes_on_after_a_restart_without_a_message_left(enabled, monkeypatch, payer):
+    """The gateway restarts while the client runs a command, and the messages of today are used up. Dot is open."""
     r = enabled
-    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="refused", probe_owner="x", retry_after=None))
-    assert r.ask("one", DOT_MODEL).status_code >= 400
-    assert billed(r, "codex") == 0
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 2.0)
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 0.5)
+    restart(r, codex_daily_limit=1)
+    if payer == "codex":
+        pause(r)
+    answer, asb = r.h.asb.script, r.h.asb
+
+    def script(thread, turn, text):
+        out = answer(thread, turn, text)
+        return out if "done" in str(text) else [tool_req(thread, turn, "r", "local__exec_command", {"cmd": "x"})]
+
+    asb.script = script
+    tools = [dict(type="function", name="exec_command", parameters=dict(type="object"))]
+    call = r.ask("one", DOT_MODEL, tools=tools).json()["output"][-1]
+    for row in asb.added:  # The turn ended at the service together with its gateway.
+        asb.listed_turns[row["thread"]] = [dict(id=row["turn"], status="TURN_STATUS_INTERRUPTED")]
+
+    def gone(*args):
+        raise AsbRpcError("gone", method=RPC_METHODS["ADD_USER_MESSAGE"], status_code=404, rpc_code="NOT_FOUND")
+
+    asb.on_tool = gone
+    restart(r)
+    if payer == "codex":
+        r.shares.resume("a")
+        r.shares.resume("b")
+    result = dict(type="function_call_output", call_id=call["call_id"], output="done")
+    end, seen = time.monotonic() + 20, []
+    while time.monotonic() < end:
+        reply = r.ask("one", DOT_MODEL, ("hello", call, result), tools=tools)
+        seen.append((reply.status_code, reply.headers.get("x-dot-bridge-billing"), reply.text[:160]))
+        if reply.status_code == 200:
+            break
+        time.sleep(0.5)
+    assert seen[-1][:2] == (200, "dot"), seen
+    assert billed(r, "codex") == (payer == "codex")
 
 
 # --- refusals at the submission
