@@ -632,6 +632,7 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
                         if r.get(k) is not None
                     },
                     **({"managed_here": False, "reason": r["reason"]} if r.get("managed_here") is False else {}),
+                    **({"reason": r["reason"]} if r["kind"] == "ended_machine" else {}),
                     **({"compute": compact(r["compute"], 0)} if isinstance(r.get("compute"), dict) else {}),
                 }
                 for r in rows

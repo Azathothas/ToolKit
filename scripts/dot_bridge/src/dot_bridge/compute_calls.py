@@ -310,10 +310,10 @@ def up(manager, **options):
 
 def inventory(manager, *, offline=False):
     """`compute list`: the report and its exit code."""
-    from .owned_compute import inventory as listing
+    from .owned_compute import exit_code, inventory as listing
 
     report = listing(manager.home, manager.backend, manager.asb, offline=offline)
-    return report, int(bool(report["errors"]))
+    return report, exit_code(report)
 
 
 def status(manager, lease):

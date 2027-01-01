@@ -136,6 +136,11 @@ def _paused_drafts(workspace, published, shown, read):
         )
 
 
+def exit_code(report):
+    """1 for a source that could not be read, and for a machine that runs although its lease ended."""
+    return int(bool(report["errors"]) or any(row["kind"] == "ended_machine" for row in report.get("resources", ())))
+
+
 def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     root = home / ".dot_bridge"
     rows = []
@@ -186,6 +191,10 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     version = lease_version()
     leases = read("leases", lambda: manager.records(errors=errors), {})
     account = read("account_slot", lambda: compute_root(home, asb), None)
+
+    from .compute_revive import Listing
+
+    ended = None if configurations_only else Listing(manager, account, offline=offline)
 
     def add_configurations():
         selection = read("profile selection", lambda: read_selection(home), None)
@@ -640,6 +649,14 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         )
     if not offline:
         add_configurations()
+    for handle, name in ended.running() if ended else ():
+        entry(
+            "ended_machine",
+            handle,
+            "running_again",
+            ["compute", "down", handle],
+            reason=f"The machine of the ended lease {name} runs again and costs. compute down {handle} ends it.",
+        )
     for row in rows:
         control = row.get("action_tool", {})
         if control.get("arguments", {}).get("expected_generation_id") in unconfirmed_generations:

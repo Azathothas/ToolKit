@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """A renewal brings a deleted machine back at the service. Nobody may find that out by its bill."""
 
+import json
 import subprocess
 import sys
 import threading
@@ -13,6 +14,7 @@ from test_compute_lifecycle import spec
 from test_compute_routes import admitted_row
 
 from dot_bridge import compute_draft, compute_lifecycle, compute_maintenance, events
+from dot_bridge.errors import AsbRpcError
 
 HOUR = 3600
 SAVED = {"replacement": {"id": "r1", "handle": HANDLE}}
@@ -235,6 +237,68 @@ def test_an_ended_machine_is_looked_at_three_times(service):
     for later in (5, 1, 30, 1, 30, 1, 30):
         s.visit(later)
     assert s.m.service.status.call_count - before == 3
+
+
+def test_the_commands_name_a_machine_that_cannot_be_ended(service, monkeypatch):
+    from dot_bridge import compute_machine, owned_compute
+
+    s = service
+    s.down(skip_copy=True)
+    s.arrive()
+    s.fault = AsbRpcError("busy", status_code=503)
+    assert s.visit(5) and s.phase == "running"
+    out, code = compute_lifecycle.command(s.m, "status", HANDLE)
+    assert code == 1 and out["reason"] == "ended_machine_runs" and out["next_argv"][-2:] == ["down", HANDLE]
+    monkeypatch.setattr(owned_compute, "Environments", lambda *a: s.m)
+    for offline in (True, False):
+        report = owned_compute.inventory(s.m.home, s.lease.backend, s.m.asb, offline=offline)
+        (row,) = [row for row in report["resources"] if row["kind"] == "ended_machine"]
+        assert row["action_argv"][-2:] == ["down", HANDLE] and owned_compute.exit_code(report) == 1
+        assert f"compute down {HANDLE}" in compute_machine.table(report)
+    out, code = s.down()
+    assert code == 1 and out["state"] == "pending"
+    s.fault = None
+    out, code = s.down()
+    assert code == 0 and out["reason"] == "machine_ended_again" and s.phase == "deleted"
+    assert compute_lifecycle.command(s.m, "status", HANDLE)[1] == 0
+
+
+def test_the_list_finds_a_machine_that_came_back_after_the_last_look(service, monkeypatch):
+    from dot_bridge import container_lock, owned_compute
+
+    s = service
+    s.down(skip_copy=True)
+    while s.visit(31):
+        pass
+    s.arrive()
+    monkeypatch.setattr(owned_compute, "Environments", lambda *a: s.m)
+    monkeypatch.setattr(owned_compute, "compute_root", container_lock.compute_root)
+    report = owned_compute.inventory(s.m.home, s.lease.backend, s.m.asb)
+    assert [row["name"] for row in report["resources"] if row["kind"] == "ended_machine"] == [HANDLE]
+    assert s.visit(5) and s.phase == "deleted"  # Its user has already asked for the end.
+
+
+def test_the_receipt_names_the_machine_and_an_old_one_stays_readable(service):
+    s = service
+    s.down(skip_copy=True)
+    path = s.m.path.parent / "released" / HANDLE
+    saved = json.loads(path.read_text())
+    assert saved["machine"] == dict(
+        environment_id="env-id",
+        draft_id="draft",
+        environment_config_id=s.lease.cfg["id"],
+        account=s.lease.row["account"],
+        name="dev",
+    )
+    assert "machine" not in s.m.released_status(HANDLE)
+    del saved["machine"]
+    path.write_text(json.dumps(saved))
+    s.arrive()
+    for action in ("status", "down"):
+        out, code = compute_lifecycle.command(s.m, action, HANDLE)
+        assert code == 0 and out["reason"] == "no_active_record"
+    s.visit(5)  # It finds nothing to look at and closes its file.
+    assert not s.visit(5) and s.log.count("discard") == 1
 
 
 def test_another_account_cannot_end_the_machine(service):

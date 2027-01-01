@@ -128,6 +128,7 @@ def test_checkpoint_then_failed_final_copy_and_scoped_retry(lease):  # noqa: F81
     assert code == 0 and retired["state"] == "released"
     assert Path(retired["checkpoint"]["path"]).read_bytes() == original
     assert lease.m.record(HANDLE) is None and path.read_bytes() == original
+    lease.m.service.status.return_value = {"phase": "deleted", "status": "offline"}  # It is asked once more.
     assert lifecycle.command(lease.m, "down", HANDLE)[0]["reason"] == "no_active_record"
 
 

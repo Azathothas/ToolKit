@@ -17,7 +17,7 @@ from filelock import Timeout
 
 from .cloud_env import PHASE_STOPPED
 from .compute_draft import FAILURES, absent, check_binding, context, field, identity, require, side_lock
-from .compute_record import step
+from .compute_record import clock_text, step
 from .env_access import _HANDLE
 from .errors import AsbRpcError, BridgeError
 from .fileio import atomic_write_text, read_shared
@@ -29,7 +29,9 @@ FAILED_LOOK_S = 60
 # A request waits at most 20 s for its answer. Later it can still arrive, and the looks find that.
 SENT_S = 30
 GRANT_S = 6 * 3600  # The longest grant: a machine that nobody could ask about has ended by then.
+LISTED = 8  # `compute list` asks for so many of the last ended machines.
 RUNS_AGAIN = "ended_machine_runs"
+ENDED_AGAIN = "machine_ended_again"
 IDENTITY = ("environment_id", "draft_id", "environment_config_id", "account")
 
 
@@ -284,3 +286,93 @@ def visit(manager, worker):
 
     with suppress(Exception), request_deadline(time.monotonic() + 90):
         look(manager, worker)
+
+
+# --- what the commands say ----------------------------------------------------------------------------------
+
+
+def status(manager, worker, out):
+    """`compute status` of an ended lease. True: its machine runs again."""
+    known, found = machine(manager.home, worker), entry(manager.home, worker)
+    if known is None:
+        return False
+    if not (found or {}).get("runs"):
+        return False
+    why = f" The last try to end it failed: {found['why']}" if found.get("why") else ""
+    out.update(
+        state="degraded",
+        reason=RUNS_AGAIN,
+        detail=f"{text(worker)} Seen since {clock_text(found['runs'])}.{why} End it with the next command.",
+        next_argv=[*out["next_argv"][:-1], "down", worker],
+    )
+    return True
+
+
+def down(manager, worker, out):
+    """`compute down` of an ended lease: ask whether its machine runs, and end it. Returns the exit code."""
+    if machine(manager.home, worker) is None:
+        return 0
+    try:
+        if look(manager, worker) != RUNS_AGAIN:
+            return 0
+        manager._wait(machine(manager.home, worker)["environment_id"], starting=False)
+        found = entry(manager.home, worker)
+        if found is not None:
+            found.pop("runs", None)
+            _write(manager.home, worker, found)
+    except Exception as exc:  # noqa: BLE001 - the lease itself ended before
+        if status(manager, worker, out):
+            out["state"] = "pending"
+            return 1
+        out["detail"] = f"The lease ended before. Its machine was not looked at now ({type(exc).__name__})."
+        return 0
+    finally:
+        from .compute_maintenance import ensure_for_leases
+
+        ensure_for_leases(manager)
+    out.update(
+        reason=ENDED_AGAIN,
+        detail=f"The machine of the ended lease {worker} ran again at the service. It was ended again.",
+    )
+    return 0
+
+
+class Listing:
+    """The ended machines that run again, for `compute list`. It asks beside the other reads of the listing."""
+
+    def __init__(self, manager, account, *, offline):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.manager, self.home = manager, manager.home
+        self.asked = {}
+        recent = [] if offline or not account else self.recent(account)
+        if recent:
+            pool = ThreadPoolExecutor(min(4, len(recent)), thread_name_prefix="ended")
+            for worker, known in recent:
+                self.asked[worker] = pool.submit(phase_of, manager, known, 5)
+            pool.shutdown(wait=False)
+
+    def recent(self, account):
+        """Ended within the longest grant. After that only another renewal could keep a machine alive."""
+        try:
+            files = [(path.stat().st_mtime, path.name) for path in folder(self.home).with_name("released").iterdir()]
+        except OSError:
+            return []
+        limit = time.time() - GRANT_S
+        names = [name for at, name in sorted(files, reverse=True) if at > limit and _HANDLE.fullmatch(name)][:LISTED]
+        found = [(name, machine(self.home, name)) for name in names]
+        return [(name, known) for name, known in found if known and known["account"] == account.name]
+
+    def running(self):
+        """(handle, name) of each one."""
+        seen = {worker for worker in entries(self.home) if (entry(self.home, worker) or {}).get("runs")}
+        for worker, asked in self.asked.items():
+            with suppress(Exception):  # A hint. It must not take the listing away.
+                phase = asked.result(timeout=10)
+                if lives(phase) and self.manager.record(worker) is None:
+                    if worker not in seen:
+                        arm(self.home, worker)  # The timer ends it, as its user has asked before.
+                    seen.add(worker)
+                elif phase in PHASE_STOPPED:
+                    seen.discard(worker)
+        return [(worker, (machine(self.home, worker) or {}).get("name") or worker) for worker in sorted(seen)]

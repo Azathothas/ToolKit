@@ -4987,6 +4987,12 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     if getattr(args, "show_ids", False):
                         row = manager.record(report["handle"]) if report["handle"] else None
+                        if row is None and report["handle"]:
+                            from .compute_revive import machine
+
+                            row = machine(manager.home, report["handle"])
+                            if row:
+                                report["ended_machine"] = row
                         report["environment_id"] = (row or {}).get("environment_id")
                 code = compute_new_disk.after(
                     new_disks, report, code, lambda text: print(text, file=sys.stderr, flush=True)
@@ -5008,7 +5014,7 @@ def main(argv: list[str] | None = None) -> int:
                 return code
             if args.command == "compute" or (args.command == "configuration" and args.configuration_action == "list"):
                 from .compute_machine import table, wants_table
-                from .owned_compute import inventory
+                from .owned_compute import exit_code, inventory
 
                 report = inventory(
                     pctx.codex_home,
@@ -5024,7 +5030,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(
                     table(report) if args.command == "compute" and wants_table(args) else report, as_json=args.as_json
                 )
-                return int(bool(report["errors"]))
+                return exit_code(report)
             if args.command == "contract":
                 from .contract import run_checks
 

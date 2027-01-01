@@ -1844,8 +1844,14 @@ def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
     try:
         row = manager.record(worker)
         if row is None:
+            from . import compute_revive
+
             state = {"status": "observed", "checkpoint": "refused"}.get(action, "released")
             out.update(state=state, reason=NO_ACTIVE_RECORD)
+            if action == "status" and compute_revive.status(manager, worker, out):
+                return out, 1
+            if action == "down" and (code := compute_revive.down(manager, worker, out)):
+                return out, code
             # The lease timer can have given up a start without an answer before anybody asked.
             with suppress(OSError, ValueError, TypeError, AttributeError):  # A damaged receipt changes nothing.
                 until = (manager.released_status(worker) or {}).get("unseen_until", 0)
