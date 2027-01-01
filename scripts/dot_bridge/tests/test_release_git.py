@@ -2,6 +2,7 @@
 import hashlib
 import io
 import zlib
+from pathlib import Path
 
 import pytest
 
@@ -196,8 +197,10 @@ def test_healthy_api_needs_one_request(monkeypatch, ref):
 
 
 @pytest.mark.parametrize("ref", [COMMIT[:9], COMMIT[:9].upper(), COMMIT.upper()])
-def test_hash_selector_rejects_an_unrelated_api_commit(ref):
+def test_hash_selector_rejects_an_unrelated_api_commit(monkeypatch, ref):
     row = {"sha": "4" * 40, "commit": {"tree": {"sha": TREE}}}
+    refs = advertisement(("4" * 40, "refs/heads/main"), ("4" * 40, "refs/heads/" + COMMIT[:8]))
+    monkeypatch.setattr(archive, "open_release", lambda *_a, **_kw: io.BytesIO(refs))
     with pytest.raises(ValueError, match="commit"):
         archive.resolve_archive(ref, read=lambda _: row)
 
@@ -353,3 +356,62 @@ def test_a_bare_name_without_the_api_means_a_branch_or_a_tag(monkeypatch, ref, r
             archive.resolve_archive(ref, read=unavailable)
     else:
         assert archive.resolve_archive(ref, read=unavailable) == archive.archive_identity(COMMIT, TREE)
+
+
+OTHER = "4" * 40
+
+
+@pytest.mark.parametrize("ref", ["beef", "2024", "cafe123", "BEEF"])
+@pytest.mark.parametrize(
+    "refs,right",
+    [
+        ([(COMMIT, "refs/heads/{}")], True),
+        ([(COMMIT, "refs/tags/{}")], True),
+        ([("2" * 40, "refs/tags/{}"), (COMMIT, "refs/tags/{}^{{}}")], True),
+        ([(OTHER, "refs/heads/{}"), (COMMIT, "refs/tags/{}")], True),
+        ([(OTHER, "refs/heads/{}")], False),
+        ([(COMMIT, "refs/tags/{}"), (OTHER, "refs/tags/{}^{{}}")], False),
+        ([(COMMIT, "refs/heads/{}-2"), (COMMIT, "refs/heads/topic/{}")], False),
+    ],
+)
+def test_a_short_hex_word_can_name_a_branch_or_a_tag_of_the_commit(monkeypatch, ref, refs, right):
+    asked = []
+
+    def fetch(request, timeout):
+        asked.append(request)
+        return io.BytesIO(advertisement(*((oid, name.format(ref)) for oid, name in refs)))
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    row = {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}}
+    if right:
+        assert archive.resolve_archive(ref, read=lambda _: row) == archive.archive_identity(COMMIT, TREE)
+    else:
+        with pytest.raises(ValueError, match="Cannot verify the commit"):
+            archive.resolve_archive(ref, read=lambda _: row)
+    assert asked == [archive.REPOSITORY + "/info/refs?service=git-upload-pack"]
+
+
+def test_a_full_commit_is_never_the_name_of_a_branch(monkeypatch):
+    monkeypatch.setattr(archive, "open_release", lambda *_a, **_kw: pytest.fail("asked for the refs"))
+    row = {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}}
+    with pytest.raises(ValueError, match="Cannot verify the commit"):
+        archive.resolve_archive(OTHER, read=lambda _: row)
+    for ref in (COMMIT, COMMIT[:7]):
+        assert archive.resolve_archive(ref, read=lambda _: row) == archive.archive_identity(COMMIT, TREE)
+
+
+@pytest.mark.parametrize("fault", [archive.ReleaseUnavailable("away"), TimeoutError()])
+def test_a_short_hex_word_is_refused_while_the_refs_cannot_be_read(monkeypatch, fault):
+    def away(request, timeout):
+        raise fault
+
+    monkeypatch.setattr(archive, "open_release", away)
+    with pytest.raises(ValueError, match="Cannot verify the commit"):
+        archive.resolve_archive("beef", read=lambda _: {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}})
+
+
+@pytest.mark.parametrize("name", ["install.sh", "install.ps1"])
+def test_the_installers_carry_the_same_program(name):
+    root = Path(archive.__file__).parents[2]
+    text = (root / name).read_text(encoding="utf-8-sig")
+    assert Path(archive.__file__).read_text(encoding="utf-8") in text

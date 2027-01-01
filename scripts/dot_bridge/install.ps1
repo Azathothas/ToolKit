@@ -301,6 +301,17 @@ def git_tag_commit(tag):
 
 def git_ref_commit(*names):
     """Read the one advertised ref among the exact names, peeling annotated tags."""
+    found = git_ref_commits(*names)
+    short = names[0].removeprefix("refs/heads/")
+    if not found:
+        raise ValueError(f"Cannot find the Git ref {short}. Check the requested release.")
+    if len(found) > 1:
+        raise ValueError(f"{short} is a branch and a tag. Write refs/heads/{short} or refs/tags/{short}.")
+    return found[0]
+
+
+def git_ref_commits(*names):
+    """The commits of those exact names that are advertised, peeling annotated tags."""
     refs = [name.encode("ascii") for name in names]
     stream = BytesIO(git_reply(REPOSITORY + "/info/refs?service=git-upload-pack", 8 * 1024**2))
     if read_packet(stream) != b"# service=git-upload-pack\n" or read_packet(stream) is not None:
@@ -313,13 +324,9 @@ def git_ref_commit(*names):
             if name in matches or not re.fullmatch(b"[0-9a-f]{40}", oid):
                 raise ValueError("Invalid release tag identity. Check the tag and retry.")
             matches[name] = oid.decode("ascii")
-    found = [ref for ref in refs if ref in matches]
-    short = names[0].removeprefix("refs/heads/")
-    if stream.read(1) or not found:
-        raise ValueError(f"Cannot find the Git ref {short}. Check the requested release.")
-    if len(found) > 1:
-        raise ValueError(f"{short} is a branch and a tag. Write refs/heads/{short} or refs/tags/{short}.")
-    return matches.get(found[0] + b"^{}", matches[found[0]])
+    if stream.read(1):
+        raise ValueError("Invalid Git ref advertisement. Check the release site and retry.")
+    return [matches.get(ref + b"^{}", matches[ref]) for ref in refs if ref in matches]
 
 
 def git_commit_tree(commit):
@@ -432,8 +439,10 @@ def resolve_archive(ref, read=None):
         if not all(isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) for value in (commit, tree)):
             raise ValueError
         if commit_prefix and not commit.startswith(commit_prefix):
-            raise ValueError
-    except (KeyError, TypeError, ValueError):
+            # A short word of hex digits can also be the name of a branch or a tag. A full commit is only itself.
+            if len(commit_prefix) == 40 or commit not in git_ref_commits("refs/heads/" + ref, "refs/tags/" + ref):
+                raise ValueError
+    except (KeyError, TypeError, ValueError, HTTPException, OSError):
         raise ValueError(f"Cannot verify the commit and tree for {ref}. Check the release site and retry.") from None
     return checked_identity(ref if tag else None, commit, tree, "API")
 
