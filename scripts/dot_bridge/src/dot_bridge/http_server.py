@@ -7054,22 +7054,29 @@ def create_http_server(
 
     members = {m.profile.codex_home: m.profile.name for m in pool_config.members} if pool_config else {}
 
-    def second_payer_open():
-        """Codex credits can take a message of the pool now: a place may be open, a message is left, an account serves."""
+    def second_payer_opens():
+        """When Codex credits can take a message of the pool: a place may be open, a message is left, an account serves."""
         if not config.codex_fallback_model:
-            return False
+            return None
         try:
             if shares.policies().get(gateway_share.CODEX, (0, None))[0] <= 0:
-                return False
+                return None
             limit = config.codex_daily_limit
             if limit is not None and shares.fallback_usage(limit)["left"] <= 0:
-                return False
+                return None
         except pool_credits.UNREADABLE:
-            return False
-        return any(
-            not codex_closed(m) and not codex_limits.blocked(codex_limits.health(m.profile.codex_home))
-            for m in state.codex_pool.config.members
-        )
+            return None
+        now, times = codex_limits.time.time(), []
+        for member in state.codex_pool.config.members:
+            if not codex_closed(member):
+                evidence = codex_limits.health(member.profile.codex_home)
+                blocked = codex_limits.blocked(evidence)
+                times.append(dt.datetime.fromisoformat(evidence["retry_after"]).timestamp() if blocked else now)
+        return min(times, default=None)
+
+    def second_payer_open():
+        at = second_payer_opens()
+        return at is not None and at <= codex_limits.time.time()
 
     state.second_payer_open = second_payer_open
     state.limit_waits = limit_wait.LimitWaits(
@@ -7080,6 +7087,7 @@ def create_http_server(
         codex_paused=lambda home: shares.paused(members[home], "codex") if home in members else None,
     )
     state.limit_waits.second_payer_open = second_payer_open
+    state.limit_waits.second_payer_opens = second_payer_opens
     if config.dot_pool:
         grant_path = dispatcher.profile_ctx.codex_home / ".dot_bridge" / "dot-pools.json"
         observed = None

@@ -332,13 +332,13 @@ def admit(home):
                 check.pop("first", None)
                 check["trial"] = time.monotonic()
             elif (until := _deadline(current, check)) > time.time():
-                raise refusal(dict(retry_after=_stamp(until)))
+                raise refusal(dict(retry_after=_stamp(until), reset_at=current.get("named")))
             return key, current
     except _STORE_ERRORS as exc:
         # A damaged schedule cannot extend a refusal beyond its fallback deadline.
         if row["until"] <= time.time() and not blocked(health(home)):
             return None
-        raise refusal(dict(retry_after=_stamp(row["until"]))) from exc
+        raise refusal(dict(retry_after=_stamp(row["until"]), reset_at=row.get("named"))) from exc
 
 
 def served(before):
@@ -442,6 +442,7 @@ def refusal(evidence):
         f"The pool is waiting after a recorded Codex usage limit. Retry at {until}. Force one try with x-dot-bridge-force: 1."
     )
     error.retry_at = until
+    error.named = bool(evidence.get("reset_at"))  # Else the time is only our next try.
     error.retry_after = max(1, datetime.fromisoformat(until).timestamp() - time.time())
     return error
 

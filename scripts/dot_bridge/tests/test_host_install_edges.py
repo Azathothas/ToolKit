@@ -270,6 +270,39 @@ def test_a_client_that_never_ran_keeps_its_first_values(tmp_path, monkeypatch, b
     assert not install_claude(_ctx(tmp_path), "claude-code", tmp_path, "user", "workers", False, False)["changed"]
 
 
+@pytest.mark.parametrize("spoils", ["nothing", "another server", "another project"])
+def test_a_client_that_never_ran_in_a_project(tmp_path, monkeypatch, spoils):
+    """In the scope of a project it writes its first values beside our entry there, too."""
+    project, path = tmp_path / "project", tmp_path / ".claude.json"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    executable = tmp_path / "claude.exe"
+    executable.write_bytes(pe_header())
+    executable.chmod(0o755)
+    monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: str(executable))
+    place, inner = Path.cwd().as_posix(), {"allowedTools": [], "hasTrustDialogAccepted": False}
+
+    def fake_claude(command, **kwargs):
+        if command[1:] != ["--version"]:
+            here = {**inner, "mcpServers": {command[-2]: json.loads(command[-1])}}
+            if spoils == "another server":
+                here["mcpServers"]["another"] = {"command": "x"}
+            doc = {"machineID": "x", "projects": {place: here}}
+            if spoils == "another project":
+                doc["projects"]["/elsewhere"] = {}
+            path.write_text(json.dumps(doc))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("dot_bridge.hosts.subprocess.run", fake_claude)
+    if spoils != "nothing":
+        with pytest.raises(ValidationError, match="verification failed"):
+            install_claude(_ctx(tmp_path), "claude-code", tmp_path, "local", "workers", False, False)
+        return
+    result = install_claude(_ctx(tmp_path), "claude-code", tmp_path, "local", "workers", False, False)
+    here = {**inner, "mcpServers": {"dot_bridge": result["entry"]}}
+    assert json.loads(path.read_text()) == {"machineID": "x", "projects": {place: here}}
+
+
 def test_install_mcp_cli_takes_the_chat_folder_by_its_canonical_name(tmp_path, capsys, no_claude_cli):
     write_auth_json(tmp_path)
     base = ["--codex-home", str(tmp_path), "install-mcp", "--target", "claude-desktop", "--dry-run", "--json"]

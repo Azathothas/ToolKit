@@ -284,8 +284,11 @@ class Fallback:
             # Both are at their limit, and Codex often opens first. Dot's refusal alone names only its own time.
             refusal.second_payer_note = " Codex credits are at their limit too"
             if until := getattr(exc, "retry_at", None):
-                when = datetime.fromisoformat(until).astimezone(timezone.utc)
-                refusal.second_payer_note += f" until {when:%Y-%m-%d %H:%M} UTC"
+                when = f"{datetime.fromisoformat(until).astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC"
+                named = getattr(exc, "named", False)
+                refusal.second_payer_note += (
+                    f" until {when}" if named else f". The service named no time. The next try is at {when}"
+                )
             refusal.second_payer_note += "."
         from .http_server import _rpc_fields
 

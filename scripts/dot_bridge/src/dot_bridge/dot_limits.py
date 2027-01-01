@@ -1062,6 +1062,8 @@ def snapshot(home, *, now=None, records=None, scope=None, redact_members=False):
 WORKER_PLANES = ("worker", "dot_worker", "dot_worker_shared")
 WINDOW_SECONDS = 86400
 FALLBACK_TOKENS = 500_000_000
+# The smallest window that the service ever served was 65 times as large. Less before a refusal was none.
+FEW_TOKENS = FALLBACK_TOKENS // 100
 # What an estimate and the pairing of its rows look at. Whole rows take about four times the memory of the file.
 ESTIMATE_FIELDS = (
     "ts",
@@ -1228,7 +1230,7 @@ class WorkerUsage:
             self.reset()
         # The service names no size. It refused two accounts between 437 and 585 million tokens, and each of them once
         # after many more. So the usual full window counts. A few tokens before a refusal were no window.
-        full = [n for n in self.samples if n >= max(self.samples) / 4]
+        full = [n for n in self.samples if n >= max(FEW_TOKENS, max(self.samples) / 4)]
         level = round(statistics.median(full)) if full else FALLBACK_TOKENS
         beyond = self.start is not None and self.tokens >= level and not self.refused
         percent = None

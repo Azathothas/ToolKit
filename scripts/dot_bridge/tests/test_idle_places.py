@@ -17,7 +17,7 @@ from test_pool_fallback import LIMIT, enabled, pause, record_limits, restart, se
 from test_provider_bridge import completed
 from test_worker_plane import done, notif
 
-from dot_bridge import limit_wait
+from dot_bridge import codex_limits, dot_limits, limit_wait
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
 from dot_bridge.gateway_share import CODEX, ShareLimit, Shares
 
@@ -415,12 +415,39 @@ def test_the_refusal_says_that_codex_is_at_its_limit_too(enabled, tmp_path):
     r.full.update("ab")
     now = {"x-dot-bridge-limit-wait": "0"}
     for n in range(3):  # The service refuses each account once. Then the gateway knows it.
-        message = send(r, n, DOT_MODEL, **now).json()["error"]["message"]
-    asked = len(r.turns)
-    message = send(r, 9, DOT_MODEL, **now).json()["error"]["message"]
-    assert len(r.turns) == asked
-    assert message.startswith("Worker quota exhausted.")
-    assert re.search(r" Codex credits are at their limit too until \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$", message), message
+        send(r, n, DOT_MODEL, **now)
+    asked, clock = len(r.turns), r"\d{4}-\d\d-\d\d \d\d:\d\d UTC\.$"
+
+    def says(words):
+        message = send(r, 9, DOT_MODEL, **now).json()["error"]["message"]
+        assert len(r.turns) == asked and message.startswith("Worker quota exhausted.")
+        assert re.search(words + clock, message), message
+
+    says(r" Codex credits are at their limit too\. The service named no time\. The next try is at ")
+    for name in "ab":
+        codex_limits.remember(tmp_path / name, codex_limits._stamp(time.time() + 7200))
+    says(r" Codex credits are at their limit too until ")
+
+
+@pytest.mark.parametrize("opens", ["within the wait", "after it"])
+def test_a_stream_waits_for_the_credits_that_open_first(enabled, tmp_path, monkeypatch, opens):
+    """Dot named a reset hours away. The stream was refused at once, although Codex opened within its time."""
+    r, member = enabled, dot_limits.member_evidence
+    restart(r, codex_daily_limit=None)
+    monkeypatch.setattr(limit_wait, "LOOK_S", 0.2)
+    record_limits(tmp_path)
+    later = dot_limits._stamp(dot_limits.time.time() + 3 * 3600)
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda *a, **k: dict(member(*a, **k), reset_at=later))
+    real = codex_limits.remember
+    monkeypatch.setattr(codex_limits, "LEAST_S", 1)
+    for name in "ab":
+        real(tmp_path / name, codex_limits._stamp(time.time() + (4 if opens == "within the wait" else 60)))
+    began = time.monotonic()
+    reply = send(r, 1, DOT_MODEL, True, **{"x-dot-bridge-limit-wait": "20"})
+    if opens == "within the wait":
+        assert completed(reply)["output_text"] == "OK" and [c for _, c in r.turns] == ["codex"]
+    else:
+        assert time.monotonic() - began < 5 and not r.turns and "Worker quota exhausted" in reply.text
 
 
 @pytest.mark.parametrize("reason", ["number", "places"])

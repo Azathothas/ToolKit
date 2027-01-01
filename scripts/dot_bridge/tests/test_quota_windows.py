@@ -46,7 +46,8 @@ def test_windows_and_cached_display(tmp_path, capsys, services):
     assert json.loads(capsys.readouterr().out)["codex"]["window_week"]["limit_reached"]
 
 
-def test_profile_quota_estimates(tmp_path, capsys, services):
+def test_profile_quota_estimates(tmp_path, capsys, services, monkeypatch):
+    monkeypatch.setattr("dot_bridge.dot_limits.FEW_TOKENS", 1)
     from dot_bridge.analytics import AnalyticsLedger
     from dot_bridge.dot_limits import WORKER
 
@@ -303,6 +304,14 @@ def test_an_outlier_and_a_refusal_after_a_few_tokens_are_no_measure():
     from dot_bridge import dot_limits as limits
 
     rows, at = [], 1800000000
+    assert limits.FALLBACK_TOKENS // limits.FEW_TOKENS == 100
+    few = [
+        (at, dict(plane="worker", status="completed", total_tokens=10_000, usage_known=True)),
+        (at + 10, dict(plane="worker", status="failed", error_code=limits.WORKER)),
+        (at + 90000, dict(plane="worker", status="completed", total_tokens=10_000, usage_known=True)),
+    ]
+    usage = limits._worker_usage(few, {}, at + 90001)
+    assert usage["estimated_limit_tokens"] == limits.FALLBACK_TOKENS and usage["estimated_percent"] < 1
     for size in (940.7, 0.01, 520.6, 463.7, 485.8, 485.5, 584.9, 0.5, 437.2):
         rows.append((at, dict(plane="worker", status="completed", total_tokens=int(size * 1e6), usage_known=True)))
         rows.append((at + 10, dict(plane="worker", status="failed", error_code=limits.WORKER)))
@@ -348,7 +357,8 @@ def test_thresholds_once_per_window_and_surface(tmp_path):
     assert dot_limits.new_warnings(tmp_path, usage, "quota") == []
 
 
-def test_paired_start_and_usual_window(tmp_path):
+def test_paired_start_and_usual_window(tmp_path, monkeypatch):
+    monkeypatch.setattr("dot_bridge.dot_limits.FEW_TOKENS", 1)
     from dot_bridge import dot_limits
     from dot_bridge.analytics import AnalyticsLedger
 

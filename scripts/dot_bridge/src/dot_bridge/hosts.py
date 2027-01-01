@@ -484,14 +484,22 @@ def install_claude(
             existed = path.is_file()  # A client that did nothing leaves none.
             raw = read_shared_bytes(path) if existed else b"{}"
             # A client that never ran before writes its own first values beside the entry. They are its own and stay.
-            first = _config(path, raw).keys() - doc.keys()
-            written = {k: v for k, v in _config(path, raw, exact_numbers=True).items() if k not in first}
+            found, exact = _config(path, raw), _config(path, raw, exact_numbers=True)
+            first = found.keys() - doc.keys() - {"mcpServers"}
+            own = (found.get("projects") or {}).get(project) if project else None
+            # In the scope of a project it does the same there, and ours is the only entry that it had to make.
+            inner = own.keys() - host.keys() if isinstance(own, dict) else set()
+            written = {k: v for k, v in exact.items() if k not in first}
+            if inner:
+                place = {k: v for k, v in written["projects"][project].items() if k not in inner}
+                written["projects"] = {**written["projects"], project: place}
             # External writers may spell the same number as 1 or 1.0. Compare
             # exact numeric values before restoring the original tokens.
             if not same(written, _config(path, rendered.encode(), exact_numbers=True)):
                 raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
-            if first:
-                doc.update({k: v for k, v in _config(path, raw).items() if k in first})
+            if first or inner:
+                doc.update({k: v for k, v in found.items() if k in first})
+                host.update({k: own[k] for k in inner})
                 rendered = json_text(original, doc)
 
         if uninstall:
