@@ -123,9 +123,9 @@ See `group_door.py:46`, `group_door.py:178`, `group_door.py:247`, `group_door.py
 2. For podnet, send the source a configuration shaped like the example below. Set `source` and `server` false at the target.
    `streams` may be null for automatic selection. The copy identifier has 32 hex characters. Each try gets a fresh 64-character hex secret.
    `relay:true` selects rendezvous framing and requires `url` and `token` instead of `podnet`. See `compute_copy.py:363`, `compute_copy.py:381` and `compute_copy.py:731`.
-3. Read one readiness object per end. Ignore non-JSON login lines and `{"busy":"downloading podnet"}` while waiting. Send each end the other end's readiness object.
+3. Read one readiness object per end. Ignore non-JSON login lines and `{"busy":"downloading podnet"}` while waiting, and send each end the other end's object.
    The podnet target sends `{}`. The source supplies the manifest, PEM certificate, usable pairs and stream count.
-   Rendezvous readiness supplies the manifest at the source and the PEM certificate at the TLS server. See `copy_peer.py:327`, `compute_copy.py:311`, `compute_copy.py:407` and `copy_peer.py:227`, `copy_peer.py:251`.
+   With rendezvous, the source gives the manifest and the TLS server the PEM certificate. See `copy_peer.py:327`, `compute_copy.py:311`, `compute_copy.py:407` and `copy_peer.py:227`, `copy_peer.py:251`.
 4. Keep both control pipes open. After opening its usable streams the target reports, for example, `{"open":2,"pairs":1}`.
    It can send `{"notice":"<message>"}` and progress records. An error object contains up to 1024 diagnostic characters and an exit code. Setup refusal uses 69, interruption 75, and other errors 1.
    See `copy_peer.py:166`, `copy_peer.py:317`, `copy_peer.py:436` and `copy_files.py:853`, `copy_files.py:879`.
@@ -399,7 +399,7 @@ See `compute_share.py:173`, `compute_share.py:289`, `share_door.py:35`, `share_d
 
 Direct tailnet uses a tagged, single-start enrollment key. Its SSH dialer opens a direct road to the requested tailnet host and port.
 For a container proxy it writes `CONNECT <host>:<port> HTTP/1.1\r\nHost: <host>:<port>\r\n\r\n`.
-Consume the HTTP headers through the blank line and accept HTTP/1.0 or HTTP/1.1 status 200. Subsequent bytes belong to SSH.
+Consume the HTTP headers through the blank line and accept HTTP/1.0 or HTTP/1.1 status 200. The next bytes belong to SSH.
 
 A guest uses a socket through its router. On opening failure the dialer can invoke its own node's `nc`.
 The opening budget is three seconds with that alternative or ten seconds otherwise.

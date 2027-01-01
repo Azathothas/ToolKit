@@ -359,12 +359,10 @@ def test_a_bare_name_without_the_api_means_a_branch_or_a_tag(monkeypatch, ref, r
 
 
 OTHER = "4" * 40
-
-
-@pytest.mark.parametrize("ref", ["beef", "2024", "cafe123", "BEEF"])
 PEELED = "^" + "{" * 2 + "}" * 2  # After format(): the commit that a tag names.
 
 
+@pytest.mark.parametrize("ref", ["beef", "2024", "cafe123", "BEEF"])
 @pytest.mark.parametrize(
     "refs,right",
     [
