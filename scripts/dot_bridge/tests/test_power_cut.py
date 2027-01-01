@@ -159,3 +159,46 @@ def test_pooled_history_without_worker(h, completed, monkeypatch):
     reply = one.post()
     assert reply and reply["output_text"] == "finished after 0", (one.failures, one.message)
     assert len(h.asb.added) == (1 if completed else 2)
+
+
+@pytest.mark.parametrize("proof", ["answer", "idle", "unknown"])
+def test_unlisted_acknowledged_turn_without_worker(h, monkeypatch, proof):
+    one = pooled_request(h)
+    lost(h, one, silent=proof == "unknown")
+    home = h.members[0].profile.codex_home
+    (path,) = (home / ".dot_bridge/replay").glob("?" * 64 + ".json")
+    (turn,) = h.service.turns.values()
+    tid = turn["row"]["id"]
+    # The process received the turn ID and died before publishing its binding.
+    replay.Receipt(path).admitted(tid)
+    h.restart()
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 0)
+
+    def refuse_once():
+        del h.refuse["a"]
+        return BridgeError("Unavailable", code="worker_lost")
+
+    original_items = h.asb.list_items
+
+    def items(thread, *, turn_id, **kwargs):
+        if turn_id != tid:
+            return original_items(thread, turn_id=turn_id, **kwargs)
+        assert (thread, turn_id) == (turn["thread"], tid)
+        answer = dict(turnId=tid, item=dict(agentMessage=dict(id="reply", phase="final_answer", text="original")))
+        return {"data": {"values": [answer] if proof == "answer" else []}}
+
+    h.refuse["a"] = refuse_once
+    h.asb.list_items = items
+    h.asb.get_thread_execution_state = Mock(
+        return_value={"state": {"isIdle": True, "idleAfterTurnId": tid if proof == "idle" else "different"}}
+    )
+    reply = one.post()
+    if proof == "unknown":
+        assert reply is None and one.failures[-1][0] == 503
+        assert not h.asb.interrupts and len(h.asb.added) == 1
+    else:
+        assert reply and reply["output_text"] == ("original" if proof == "answer" else "finished after 0"), (
+            one.failures,
+            one.message,
+        )
+        assert len(h.asb.added) == (1 if proof == "answer" else 2)

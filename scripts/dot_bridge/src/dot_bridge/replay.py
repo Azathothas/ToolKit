@@ -435,8 +435,14 @@ def _lookup(asb, thread, saved, *, owner=False):
     else:
         return Lookup("incomplete")
     if pinned:
+        # A pooled receipt can outlive the worker and its ListTurns entry.
+        # Only items scoped to this turn or idleAfterTurnId can prove its end.
         if owner:
             return _pinned(asb, thread, pinned) or Lookup("unlisted")
+        if saved.get("pooled") and not saved.get("safe"):
+            found = _pinned(asb, thread, pinned)
+            if found and found.status in TERMINAL_STATUSES:
+                return found
         return Lookup()
     matches = []
     if "baseline" in saved and len(candidates) == 1 and (baseline is None or baseline in seen):
