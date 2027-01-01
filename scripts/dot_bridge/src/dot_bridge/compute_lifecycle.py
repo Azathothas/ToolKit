@@ -287,10 +287,15 @@ def profile_lead(home):
         return None, setting_warning(f"keep_lead cannot be read ({type(exc).__name__}).")
 
 
-def keep_lead(keep, home=None):
+def chosen_lead(keep, home=None, setting=None):
+    """The lead that the user chose for this lease or its profile, or None. `setting`: `profile_lead`, if known."""
     if "lead_seconds" in keep:
         return keep["lead_seconds"]
-    return (profile_lead(home)[0] if home is not None else None) or KEEP_LEAD_S
+    return (setting or profile_lead(home))[0] if home is not None else None
+
+
+def keep_lead(keep, home=None, setting=None):
+    return chosen_lead(keep, home, setting) or KEEP_LEAD_S
 
 
 def another_machine(member):
@@ -336,12 +341,11 @@ def span_text(seconds):
 
 def renewal_failing(member, grant):
     """The last try to renew failed or brought no later end, and nothing has succeeded since."""
-    attempt = member.get("renewal") or {}
+    attempt, noted = (v if isinstance(v, dict) else {} for v in (member.get("renewal"), member.get("timer")))
     if attempt.get("failure_type"):
         return True
     if attempt.get("dispatched") and attempt.get("verified_grant") == attempt.get("observed_grant") == grant:
         return True
-    noted = member.get("timer") or {}
     failed = noted.get("failed") or {}
     return (failed.get("step") == "renewal" or failed.get("reason") == "reauth_required") and failed.get("at", 0) > max(
         noted.get("last_tick") or 0, attempt.get("attempt_at") or 0
@@ -376,7 +380,7 @@ def pause_window(home, worker, row, grant, now, living=None, setting=None):
     until = promised(row)
     if row.get("state") != "running" or until is None or min(until, grant) <= service_time(now):
         return {}
-    lead = row["compute"]["keep"].get("lead_seconds") or (setting or profile_lead(home))[0] or KEEP_LEAD_S
+    lead = keep_lead(row["compute"]["keep"], home, setting)
     why = no_promise(home, worker, row, grant, now, lead, living)
     return {"ends_if_pc_off_at": utc(grant), **({"least_left_reason": why} if why else {"least_left_seconds": lead})}
 
@@ -452,7 +456,7 @@ def renewal_due(row, grant, now, ahead=0, home=None):
         requested = max(requested, kept_until(row))
         # The dedicated thread keeps running during repairs. Allow a minute for paced
         # starts without adding the entire repair budget to a five-hour lead.
-        chosen = member["keep"].get("lead_seconds") or (profile_lead(home)[0] if home is not None else None)
+        chosen = chosen_lead(member["keep"], home)
         lead = max(lead, (chosen or KEEP_LEAD_S) + min(ahead, KEEP_QUEUE_S))
         if chosen is None:
             lead = max(lead, max(own, QUIET_LEAD_S) + ahead)  # Never later than before there was a setting.
@@ -2007,7 +2011,8 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             grant = timestamp(report["service_expires_at"])
             for key in ("ends_if_pc_off_at", "least_left_seconds", "least_left_reason"):
                 report.pop(key, None)
-            report.update(pause_window(manager.home, handle, manager.record(handle), grant, time.time()))
+            if row := manager.record(handle):
+                report.update(pause_window(manager.home, handle, row, grant, time.time()))
             report.update(pause_summary([report], report.get("name") or worker))
         for key in STATUS_TIMES:
             value = report.get(key)

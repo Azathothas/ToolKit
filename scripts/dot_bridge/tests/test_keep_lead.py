@@ -23,7 +23,7 @@ def test_profile_and_override(running):  # noqa: F811
     assert life.renewal_due(row, 28_000, 10_000, home=manager.home)
 
 
-@pytest.mark.parametrize("bad", ["1799s", "331m", "soon", "6h"])
+@pytest.mark.parametrize("bad", ["1799s", "331m", "soon", "6h", False])
 def test_invalid_lead_preserves_keep(running, bad):  # noqa: F811
     manager = running.m
     report, code = life.keep(manager, HANDLE, renew_below=bad)
