@@ -71,7 +71,11 @@ MESSAGES = {
     "signin.ended": "the service ended the sign-in",
 }
 # These have a journal of their own: a program of an earlier version reads the other one.
-FITNESS = ("machine.unfit", "machine.fit", "machine.replaced_has_changes", "lease.revived")
+FITNESS = ("machine.unfit", "machine.fit", "machine.replaced_has_changes")
+
+
+# Share the auxiliary journal introduced in 0.2.5. Older processes never open it.
+AUXILIARY = (*ROUTE_EVENTS, "lease.revived", "lease.journal_failed")
 
 
 def journal(home, fitness=False):
@@ -219,7 +223,7 @@ def _recorded_period(path, previous, kind, start):
 
 
 def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, on_recorded=None):
-    path = journal(home, fitness="route" if kind in ROUTE_EVENTS else kind in FITNESS)
+    path = journal(home, fitness="route" if kind in AUXILIARY else kind in FITNESS)
     previous = path.with_suffix(".1")
     try:
         make_directory(path.parent, mode=0o700, parents=True, exist_ok=True)
@@ -587,9 +591,9 @@ def _run(args):
                 profile = homes[key][0]
                 stamp = datetime.fromtimestamp(row["at"], UTC).isoformat(timespec="seconds")
                 cursor = _cursor(positions)
-                if row["kind"] in ROUTE_EVENTS:
+                if key.endswith(".route"):
                     row["stream"] = "route"
-                if row["kind"] in FITNESS:
+                if key.endswith(".fitness"):
                     row["stream"] = "fitness"
                 if row["kind"] in ("machine.unfit", "machine.replaced_has_changes"):
                     row["next_argv"] = [

@@ -209,7 +209,7 @@ def test_an_end_without_a_renewal_costs_no_time_and_no_read(service, monkeypatch
 
 
 def kinds(s):
-    return [row["kind"] for row in events.read(s.m.home, None, fitness=True)]
+    return [row["kind"] for row in events.read(s.m.home, None, fitness="route")]
 
 
 @pytest.mark.parametrize("asleep", [0, 8 * HOUR], ids=["awake", "the PC slept"])

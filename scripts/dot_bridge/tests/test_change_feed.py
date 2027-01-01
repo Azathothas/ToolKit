@@ -560,3 +560,16 @@ def test_quota_retry_recovers_period_after_stamp_write_failed(tmp_path, monkeypa
     assert [r["seq"] for r in events.read(tmp_path, None)] == [1, 2]
     events._append(tmp_path, "quota.estimate80", "quota", since=period(300), at=310)
     assert events.read(tmp_path, 2)[0]["at"] == 310
+
+
+@pytest.mark.parametrize("kind,value", [("lease.journal_failed", 5), ("lease.revived", None)])
+def test_new_lease_notices_leave_both_released_journals_readable(tmp_path, monkeypatch, capsys, kind, value):
+    args = ["events", "--codex-home", str(tmp_path), "--json"]
+    events._append(tmp_path, kind, "unit", value)
+    assert events.quick(args) == 0
+    assert json.loads(capsys.readouterr().out)["kind"] == kind
+    # The released reader rejects unknown kinds, including the tail before an append.
+    monkeypatch.delitem(events.MESSAGES, kind)
+    for fitness, older in ((False, "lease.renewed"), (True, "machine.fit")):
+        events._append(tmp_path, older, "unit")
+        assert [row["kind"] for row in events.read(tmp_path, None, fitness=fitness)] == [older]

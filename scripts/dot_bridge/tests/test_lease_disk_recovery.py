@@ -226,4 +226,4 @@ def test_registry_lock_write_failure_leaves_verified_grant_visible(lease, monkey
     assert problem.value.verified_grant == now + 21600
     assert "I/O errors" in capsys.readouterr().err
     assert "journal volume" in life.projection(manager.home, HANDLE, manager.record(HANDLE))["warning"]
-    assert any(event["kind"] == "lease.journal_failed" for event in read(manager.home, None))
+    assert any(event["kind"] == "lease.journal_failed" for event in read(manager.home, None, fitness="route"))
