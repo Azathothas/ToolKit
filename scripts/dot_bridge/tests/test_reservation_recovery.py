@@ -97,7 +97,8 @@ def test_two_processes_release_once(tmp_path):
     slot, _, registry = registered(tmp_path)
     code = """
 from pathlib import Path
-from dot_bridge.reservations import claims, compute_root, Timeout
+from dot_bridge.container_lock import compute_root
+from dot_bridge.reservations import claims, Timeout
 from dot_bridge.env_access import Environments
 home=Path.home()
 claim=next(claims(Environments(home,None,None),compute_root(home,None)))
@@ -395,3 +396,15 @@ def test_a_row_without_a_mode_is_passed_over(tmp_path):
     ContainerLock.compute(root, "cfg").acquire(client="env", session=handle, worker=handle)
     row = dict(account=root.name, environment_config_id="cfg", state="running")
     assert list(claims(manager, root, leases={handle: row})) == []
+
+
+def test_the_account_is_looked_up_at_each_call(tmp_path, monkeypatch):
+    """The module is loaded late. It kept what container_lock held at that moment, for the life of the process."""
+    from dot_bridge import container_lock, reservations
+
+    slot, _, _ = registered(tmp_path)
+    monkeypatch.setattr(container_lock, "compute_root", lambda home, asb: home / "another")
+    assert reservations.command(Environments(tmp_path, None, None))[0]["reservations"] == []
+    monkeypatch.undo()
+    assert len(reservations.command(Environments(tmp_path, None, None))[0]["reservations"]) == 1
+    assert slot.holder()

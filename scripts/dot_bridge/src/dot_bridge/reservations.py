@@ -13,7 +13,8 @@ from pathlib import Path
 import httpx
 from filelock import Timeout
 
-from .container_lock import ContainerLock, compute_root, _hash
+from . import container_lock
+from .container_lock import ContainerLock, _hash
 from .errors import BridgeError
 from .profile_locks import FileLock
 from .slot_holders import holder, reservation_facts
@@ -198,7 +199,7 @@ def reconcile(manager, root, *, configs=None, workers_only=False, leases=None):
                     claim.release("interrupted release")
                 elif claim.kind == "worker" and claim.describe()["owner_liveness"] == "alive":
                     continue
-                elif claim.observe() == "deleted" and compute_root(manager.home, manager.asb) == root:
+                elif claim.observe() == "deleted" and container_lock.compute_root(manager.home, manager.asb) == root:
                     claim.release("service confirmed deletion")
 
 
@@ -213,7 +214,7 @@ def recover_dead(manager, root, key, *, lease=None, gate=None):
             if (
                 claim.describe()["owner_liveness"] == "dead"
                 and claim.observe() == "deleted"
-                and compute_root(manager.home, manager.asb) == root
+                and container_lock.compute_root(manager.home, manager.asb) == root
             ):
                 return claim.release("service confirmed deletion", gate)
     return False
@@ -227,7 +228,7 @@ def observed_deleted(manager, root, key, row):
                 claim.key == key
                 and claim.row == row
                 and row.get("member_digest") in (None, root.parent.name)
-                and compute_root(manager.home, manager.asb) == root
+                and container_lock.compute_root(manager.home, manager.asb) == root
             ):
                 return claim.release("service confirmed deletion")
 
@@ -312,7 +313,7 @@ def inspections(manager, root, leases=None):
 
 
 def command(manager, release=None, *, yes=False):
-    root = compute_root(manager.home, manager.asb)
+    root = container_lock.compute_root(manager.home, manager.asb)
     result, errors = [], {}
     for claim, changed in inspections(manager, root, manager.records(errors=errors)):
         info = dict(claim.describe(), account_changed=changed)
@@ -330,7 +331,7 @@ def command(manager, release=None, *, yes=False):
         info["phase"] = phase
         if (
             phase == "deleted"
-            and compute_root(manager.home, manager.asb) == root
+            and container_lock.compute_root(manager.home, manager.asb) == root
             and claim.release("service confirmed deletion")
         ):
             info.update(state="released")
