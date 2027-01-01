@@ -141,11 +141,6 @@ def _paused_drafts(workspace, published, shown, read):
         )
 
 
-def exit_code(report):
-    """1 for a source that could not be read, and for a machine that runs although its lease ended."""
-    return int(bool(report["errors"]) or any(row["kind"] == "ended_machine" for row in report.get("resources", ())))
-
-
 def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     root = home / ".dot_bridge"
     rows = []
@@ -671,7 +666,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         )
     if not offline:
         add_configurations()
-    for handle, name in ended.running() if ended else ():
+    again = ended.running() if ended else []
+    for handle, name in again:
         entry(
             "ended_machine",
             handle,
@@ -704,5 +700,10 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         errors=errors,
         error_classes=error_classes,
         **sign_in,
+        **(
+            {"warning": "Machines of ended leases run again and cost: " + ", ".join(h for h, _ in again)}
+            if again
+            else {}
+        ),
         configurations_source="skipped_offline" if offline else "profile-linked service configurations",
     )

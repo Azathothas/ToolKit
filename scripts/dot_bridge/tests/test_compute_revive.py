@@ -249,7 +249,7 @@ def test_an_ended_machine_is_looked_at_three_times(service):
 
 
 def test_the_commands_name_a_machine_that_cannot_be_ended(service, monkeypatch):
-    from dot_bridge import compute_machine, owned_compute
+    from dot_bridge import compute_calls, compute_machine, owned_compute
 
     s = service
     s.down(skip_copy=True)
@@ -262,8 +262,10 @@ def test_the_commands_name_a_machine_that_cannot_be_ended(service, monkeypatch):
     for offline in (True, False):
         report = owned_compute.inventory(s.m.home, s.lease.backend, s.m.asb, offline=offline)
         (row,) = [row for row in report["resources"] if row["kind"] == "ended_machine"]
-        assert row["action_argv"][-2:] == ["down", HANDLE] and owned_compute.exit_code(report) == 1
+        assert row["action_argv"][-2:] == ["down", HANDLE] and HANDLE in report["warning"]
         assert f"compute down {HANDLE}" in compute_machine.table(report)
+    # The exit code says only whether the listing is complete.
+    assert compute_calls.inventory(s.m, offline=True)[1] == 0
     out, code = s.down()
     assert code == 1 and out["state"] == "pending"
     s.fault = None

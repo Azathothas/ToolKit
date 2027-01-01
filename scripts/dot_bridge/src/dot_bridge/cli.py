@@ -5014,7 +5014,7 @@ def main(argv: list[str] | None = None) -> int:
                 return code
             if args.command == "compute" or (args.command == "configuration" and args.configuration_action == "list"):
                 from .compute_machine import table, wants_table
-                from .owned_compute import exit_code, inventory
+                from .owned_compute import inventory
 
                 report = inventory(
                     pctx.codex_home,
@@ -5030,7 +5030,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(
                     table(report) if args.command == "compute" and wants_table(args) else report, as_json=args.as_json
                 )
-                return exit_code(report)
+                return int(bool(report["errors"]))
             if args.command == "contract":
                 from .contract import run_checks
 

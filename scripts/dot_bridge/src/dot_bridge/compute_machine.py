@@ -785,7 +785,7 @@ def table(report):
         lines = ["No compute lease. dot_bridge compute up NAME starts one."]
     for resource in report["resources"]:
         if resource["kind"] == "ended_machine":
-            lines.append(f"{resource['name']}: {resource['reason']}")
+            lines.append(f"WARNING: {resource['reason']}")
         if resource.get("managed_here") is False and resource["kind"] in ("lease", "slot"):
             lines.append(f"{resource.get('configuration') or resource['name']}: {resource['reason']}")
     # The command itself says once that the sign-in was revoked, in place of a line for each source.
