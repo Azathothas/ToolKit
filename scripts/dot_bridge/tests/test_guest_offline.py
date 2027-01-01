@@ -189,3 +189,50 @@ def test_an_offline_guest_that_runs_keeps_the_proof_of_its_lease(monkeypatch):
         guest.control(manager, HANDLE, {"compute": member}, "up")
     assert caught.value.code == "upstream_unavailable"
     assert "keeps running" in str(caught.value) and compute_tls.report(member)["way"] == "offline"
+
+
+@posix
+def test_a_visit_between_two_lives_leaves_the_installer_to_its_retries(machine, monkeypatch):
+    machine.visit()
+    program, tries = machine.program, [True]
+
+    def gone():
+        raise guest_up.GuestStopped("guest kernel stopped")
+
+    monkeypatch.setattr(guest_up, "check_capacity", gone)
+    monkeypatch.setattr(guest_up, "installer_tries", lambda: tries[0])
+    for _ in range(3):
+        with pytest.raises(guest_up.NetworkOffline) as caught:
+            machine.visit()
+        assert not caught.value.running and program.poll() is None and machine.boots == 1
+    assert "compute guest kill " + machine.root.name in str(caught.value)
+    tries[0] = False  # Nothing tries any more: the guest is started again.
+    monkeypatch.setattr(guest_up, "check_capacity", lambda: None if machine.boots > 1 else gone())
+    machine.visit()
+    assert machine.boots == 2 and program.poll() is not None
+
+
+@posix
+def test_an_installer_is_known_by_its_run_word(tmp_path, monkeypatch):
+    (tmp_path / "run").mkdir()
+    monkeypatch.setattr(guest_up, "VM", tmp_path)
+    assert not guest_up.installer_tries()
+    program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "_run"])
+    try:
+        (tmp_path / "run/super.pid").write_text(str(program.pid))
+        assert guest_up.installer_tries()
+        (tmp_path / "run/off").touch()
+        assert not guest_up.installer_tries()
+    finally:
+        program.kill()
+        program.wait()
+
+
+@posix
+def test_the_report_of_a_running_guest_without_network_names_the_way_out(machine):
+    machine.visit()
+    machine.reach = machine.way = False
+    with pytest.raises(guest_up.NetworkOffline) as caught:
+        machine.visit()
+    name = machine.root.name
+    assert f"compute guest kill {name}, then compute guest up {name}. That ends its programs." in str(caught.value)

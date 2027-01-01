@@ -660,6 +660,24 @@ def watch_guest(network, config, observed=None):
         return {**seen, "engine": guest_engine(), "offline": detail}
 
 
+def installer_tries():
+    """The installer's supervisor in this namespace goes on trying to start the router and the guest."""
+    if (VM / "run/stop").exists() or (VM / "run/off").exists():
+        return False
+    try:
+        pid = int((VM / "run/super.pid").read_text())
+        return b"_run" in (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError):
+        return False
+
+
+def way_out(name):
+    return (
+        f"If it stays so, run dot_bridge compute guest kill {name}, then compute guest up {name}. "
+        "That ends its programs."
+    )
+
+
 def strict(root):
     try:
         return not json.loads((root / "settings.json").read_bytes()).get("fallback", True)
@@ -760,12 +778,19 @@ def supervisor():
                     elif action == "check":
                         if active:
                             verify.verify_kit(INBOX, podnet=active in ROUTES)
-                            check_capacity()
-                            if active == "passt":
-                                identity()
-                                start_forward()
-                            reply = watch_guest(active, settings)
-                            down = reply.get("offline")
+                            try:
+                                check_capacity()
+                            except GuestStopped:
+                                # Between two lives. A kill here would end the installer's own retries.
+                                if not (strict(LEASE) and installer_tries()):
+                                    raise
+                                reply = {"state": "starting"}
+                            else:
+                                if active == "passt":
+                                    identity()
+                                    start_forward()
+                                reply = watch_guest(active, settings)
+                                down = reply.get("offline")
                         else:
                             reply = {"state": "idle"}
                     elif action == "router":
@@ -1157,6 +1182,11 @@ def lifecycle(root, args):
             if saved.exists():
                 check_settings(json.loads(saved.read_bytes()), args)
             result = call(root, "check")
+            if result.get("state") == "starting":
+                raise NetworkOffline(
+                    "Guest has no network. Its installer starts the router and the guest again by itself. "
+                    + way_out(root.name)
+                )
             if result.get("state") != "idle":
                 # Its router has to open a WARP session, or to give up the one it has.
                 return call(root, "router") if changed and result.get("route") == "out" else result
@@ -1170,7 +1200,8 @@ def lifecycle(root, args):
             raise
         if strict(root):  # Only a running guest is asked to check: it stays.
             raise NetworkOffline(
-                f"Guest has no network. {str(exc)[:300]}. It keeps running and its router connects again by itself.",
+                f"Guest has no network. {str(exc)[:300]}. It keeps running and its router connects again by itself. "
+                + way_out(root.name),
                 running=True,
             ) from exc
         call(root, "kill")
