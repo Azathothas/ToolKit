@@ -3240,7 +3240,12 @@ def create_http_server(
                     dot_limited=False,
                     codex_credits=state.config.allow_codex_credits,
                 )
-                self._send_json(200 if snapshot["ready"] else 503, snapshot)
+                if snapshot["ready"]:
+                    self._send_json(200, snapshot)
+                else:
+                    # `dot_bridge doctor` runs on the computer of the gateway, and only there it can be repaired.
+                    step = {"code": snapshot["reasons"][0], "next": {"command": "dot_bridge doctor"}}
+                    self._send_json(503, {**snapshot, **step})
             except BridgeError as exc:
                 self._send_bridge_error(exc)
 

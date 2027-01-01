@@ -189,3 +189,11 @@ def test_a_client_that_takes_every_pipe_with_it(session, tmp_path):
     server.stdin.close()
     began = time.monotonic()
     assert server.wait(60) == 1 and time.monotonic() - began < 60
+
+
+def test_a_gateway_that_is_not_ready_names_a_step(remote):
+    client, _, _ = remote
+    answer = client.get("/readyz")
+    body = answer.json()
+    assert answer.status_code == 503 and body["reasons"] == ["auth_unavailable"]
+    assert body["code"] == "auth_unavailable" and body["next"] == {"command": "dot_bridge doctor"}
