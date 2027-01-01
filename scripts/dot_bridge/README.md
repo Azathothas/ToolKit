@@ -218,7 +218,7 @@ On Windows, `install.ps1` prepares the new version alongside the old one. It lea
 
 Routine cleanup waits at least 24 hours. Explicit uninstall removes idle versions immediately. Close the listed programs. Then run the installer again to retry cleanup.
 
-When install.ps1 reports `publication_deferred`, a launcher is in use. An update waiting for launcher replacement exits with 13. `dot_bridge update --json` reports `finished: true` after a successful update. Previews report `false`.
+When install.ps1 reports `publication_deferred`, a launcher is in use. An update waiting for launcher replacement exits with 13. `dot_bridge update --json` reports `finished: true` after a successful update. Previews report `false`. An update that 0.2.4 or an earlier version starts has no such field. It is complete with the new version in `path_version`, `profile_errors: 0` and no `status` of `publication_deferred`.
 
 Preview waiting launchers and their holders with `dot_bridge update --dry-run`. Use `dot_bridge update` while clients and gateways stay running. To roll back, use `dot_bridge update --to TAG`. Launchers forward immediately and finish replacement automatically when free. `dot_bridge version --json` reports any mixed launchers during rollback.
 
@@ -317,7 +317,7 @@ For removal, preview each CLI home with `dot_bridge post-install --uninstall --d
 
 Stop `serve` with Ctrl-C and close every client before you remove the tool. On Windows a running program leaves half of the tool behind. The uninstall preview names the clients that still need it. Check shortcuts too.
 
-On Windows run `install.ps1 -Uninstall`, because uv does not know the tool any more 24 hours after an update. On Linux and macOS run `install.sh --uninstall`. Without a bootstrap installation or an update, `uv tool uninstall dot-bridge` is enough.
+On Windows run `install.ps1 -Uninstall`, because uv does not know the tool any more 24 hours after an update. On Linux and macOS run `install.sh --uninstall`. Without write access to the command folder or the tool folder it changes nothing and names the folder. If a removal stopped half way, run it again: it removes the commands that are left. Without a bootstrap installation or an update, `uv tool uninstall dot-bridge` is enough.
 
 The bootstrap's `--uninstall` or `-Uninstall` combines the last home's detach and tool removal. It verifies the selected receipt and bin directory before detach and removal. Shared prerequisites stay installed.
 
