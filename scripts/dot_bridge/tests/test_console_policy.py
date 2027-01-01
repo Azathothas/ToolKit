@@ -19,6 +19,10 @@ POSIX = {
     "compute_clone_packages",
     "compute_clone_group",
     "compute_clone_link",
+    "compute_clone_pause",
+    # Sent to the lease by compute_spec_job and compute_spec_export.
+    "compute_spec_guest",
+    "compute_spec_inventory",
     "replace_repos",
     "env_docker_guest",
     "group_door",
