@@ -848,7 +848,18 @@ class ProviderRequest:
     # A pool member must confirm an automatically selected model in its service catalog.
     builtin_family: bool = False
 
+    # Called before each new turn of this request, and not for the result of a call. It can refuse the turn.
+    before_turn: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+
+    @contextmanager
+    def _counted_use(self, kind):
+        with self.account_use(kind) if self.account_use else nullcontext(lambda handle: None) as attach:
+            self.before_turn()
+            yield attach
+
     def turn_use(self, kind=None):
+        if self.before_turn:
+            return self._counted_use(kind or self.request_kind)
         if self.account_use:
             return self.account_use(kind or self.request_kind)
         return nullcontext(lambda handle: None)

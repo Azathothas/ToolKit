@@ -612,6 +612,8 @@ class HttpGatewayConfig:
     pool_slots: int = 8
     dot_model_members: tuple[str, ...] = ()
     pool_profiles: tuple[str, ...] = ()
+    codex_fallback_model: str | None = None
+    codex_daily_limit: int | None = None
     codex_models: tuple[str, ...] = ()  # In a pool: these spend Codex credits, up to `gateway share --codex`.
     hedge_first_output: float = 0
     # Seconds that a streaming request waits here for the end of a Dot usage limit. 0 answers at once.
@@ -1557,12 +1559,21 @@ def create_http_server(
         raise ValidationError("First-output hedging requires exclusive spare and handoff support.")
     if not 0 <= config.hedge_first_output < math.inf:
         raise ValidationError("Invalid hedge delay.")
+    if config.codex_daily_limit is not None and (
+        type(config.codex_daily_limit) is not int or config.codex_daily_limit < 1 or not config.codex_fallback_model
+    ):
+        raise ValidationError("Use a positive --codex-daily-limit with --codex-fallback-model.")
+    if config.codex_fallback_model is not None:
+        from .gateway import _MODEL_RE
+
+        if not config.dot_pool or not _MODEL_RE.fullmatch(config.codex_fallback_model):
+            raise ValidationError("Use --codex-fallback-model MODEL with --dot-pool NAME.")
     if config.pool_slots < 1:
         raise ValidationError("--pool-slots must be at least 1.")
     if config.dot_pool is not None or config.pool_profiles:
         if (
             config.allow_unauthenticated_loopback
-            or config.allow_codex_credits is not bool(config.codex_models)
+            or config.allow_codex_credits is not bool(config.codex_models or config.codex_fallback_model)
             or config.usage_passthrough
             or any(p.profile or not p.token_sha256 for p in config.principals)
         ):
@@ -4859,21 +4870,46 @@ def create_http_server(
                 self._pool_attempts_left = remaining
                 self._retrying_pool = False
                 try:
-                    return self._serve_pool_attempt(principal, req, log, started, environment, body, response_id)
+                    return self._serve_pool_attempt(
+                        principal,
+                        req,
+                        log,
+                        started,
+                        environment,
+                        body,
+                        response_id,
+                        fresh=remaining == attempts - 1 and not self._limit,
+                    )
                 except _RetryPoolMember:
                     if self._opened:
                         self._held_encoder, self._held_writer = self._opened
 
-        def _serve_pool_attempt(self, principal, req, log, started, environment, body, response_id):
+        def _serve_pool_attempt(self, principal, req, log, started, environment, body, response_id, *, fresh):
             router = self._router
 
-            def uses_codex(member):
-                return router.limits_for(member.profile.codex_home) is codex_limits
+            def use_router(codex):
+                nonlocal router
+                router = self._router = state.codex_pool if codex else state.dot_pool
+                plane = "subagent" if codex else "worker"
+                log.update(plane=plane, billing=billing_of(plane))
+                windows.clear()
+                largest.clear()
+                return router
 
             deadline = started + config.worker_turn_timeout_s
             refused = []
             windows = {}
             largest = {}
+            fallback = None
+            if config.codex_fallback_model and router is state.dot_pool:
+                from .pool_credits import Fallback
+
+                fallback = Fallback(
+                    config.codex_fallback_model, use_router, shares, config.codex_daily_limit, fresh=fresh
+                )
+
+            def uses_codex(member):
+                return router.limits_for(member.profile.codex_home) is codex_limits
 
             from .auth import revoked_sign_in
 
@@ -5270,6 +5306,7 @@ def create_http_server(
 
                 with router.dispatch(
                     req,
+                    fallback=fallback,
                     admit_member=admit_member,
                     admit_continuation=admit_continuation,
                     admit_incoming=partial(admit_member, require_open_account=True),
@@ -6804,7 +6841,7 @@ def create_http_server(
             test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),
             closed=lambda member: shares.closed("account", member.profile.name),
         )
-        if config.codex_models:
+        if config.codex_models or config.codex_fallback_model:
             state.codex_pool = pool.DotPool(
                 replace(
                     pool_config,

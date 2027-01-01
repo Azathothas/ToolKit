@@ -2246,8 +2246,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         add_idle_refresh_argument,
         add_limit_wait_argument,
         add_older_release_argument,
+        add_pool_fallback,
     )
 
+    add_pool_fallback(p_serve)
     add_idle_refresh_argument(p_serve)
     add_confirm_wait_argument(p_serve, managed=False)
     add_limit_wait_argument(p_serve, default=DEFAULT_LIMIT_WAIT)
@@ -2341,7 +2343,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "--allow-codex-credits",
         action="store_true",
         help="Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the "
-        "x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.",
+        "x-dot-bridge-plane header and in /mcp tools. A fallback only with --codex-fallback-model. Off by default.",
     )
     p_serve.add_argument(
         "--dots-only",
@@ -4449,6 +4451,8 @@ def main(argv: list[str] | None = None) -> int:
                 dot_pool=args.dot_pool,
                 pool_slots=args.pool_slots,
                 codex_models=tuple(args.codex_model),
+                codex_fallback_model=args.codex_fallback_model,
+                codex_daily_limit=args.codex_daily_limit,
                 dot_model_members=tuple(args.dot_model_member),
                 pool_profiles=tuple(s.strip() for s in args.pool_profiles.split(",")) if args.pool_profiles else (),
                 hedge_first_output=args.hedge_first_output or 0,

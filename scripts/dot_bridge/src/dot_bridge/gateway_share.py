@@ -794,6 +794,32 @@ class Shares:
                 )
             return result
 
+    def fallback_usage(self, limit, *, reason=None):
+        """Today's starts of pool requests on Codex credits. `reason` takes one. All gateways of this home share them."""
+        with self.transaction(preview=reason is None) as db:
+            now = time.time()
+            day = int(now // 86400)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS fallback(day INTEGER PRIMARY KEY, used INTEGER, since REAL, reason TEXT)"
+            )
+            row = db.execute("SELECT used,since,reason FROM fallback WHERE day=?", (day,)).fetchone()
+            used, since, why = row or (0, None, None)
+            reserved = bool(reason and used < limit)
+            if reserved:
+                used += 1
+                if not since or reason not in ("continuation", why):
+                    since, why = now, reason
+                db.execute("DELETE FROM fallback WHERE day<?", (day - 1,))
+                db.execute("INSERT OR REPLACE INTO fallback VALUES (?,?,?,?)", (day, used, since, why))
+            return dict(
+                limit=limit,
+                used=used,
+                since=timestamp(since) if since else None,
+                reason=why,
+                reset=timestamp((day + 1) * 86400),
+                **({"reserved": reserved} if reason else {}),
+            )
+
     def policies(self):
         """The active configured maxima. Visits and queue heartbeats do not change these."""
         with self.transaction() as db:

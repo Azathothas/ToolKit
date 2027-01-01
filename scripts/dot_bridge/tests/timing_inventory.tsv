@@ -1547,6 +1547,9 @@ test_pool_accounts.py	214	test_the_old_turn_ends_when_its_tool_result_moves	TOOL
 test_pool_accounts.py	261	test_who_waits_longest_gets_the_next_place	dot_bridge.http_server.SHARE_WAIT_S	0.4
 test_pool_accounts.py	390	test_request_waits_for_timed_reopening_beside_indefinite_closure	dot_bridge.http_server.SHARE_WAIT_S	0.01
 test_pool_accounts.py	445	test_voluntary_move_needs_no_catalog_fetch	dot_bridge.http_server.SHARE_WAIT_S	0.05
+test_pool_fallback.py	202	test_a_lost_dot_submission_never_reaches_codex	MAX_OUTAGE_S	2.0
+test_pool_fallback.py	203	test_a_lost_dot_submission_never_reaches_codex	MAX_UNCERTAIN_S	0.5
+test_pool_fallback.py	227	test_a_lost_dot_submission_never_reaches_codex	time.sleep	0.3
 test_pool_recovery.py	228	Service.attach	events.get(timeout)	0.02
 test_pool_recovery.py	279	Gateway.__init__	__init__(confirm_wait_seconds)	0.0
 test_pool_recovery.py	315	h	MAX_UNCERTAIN_S	1.0

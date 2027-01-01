@@ -167,11 +167,19 @@ def last_edge_block(home: Path) -> bool:
     return isinstance(report, dict) and report.get("code") == "edge_blocked"
 
 
+def _account_off(response):
+    """The text names the account itself as switched off. A plan, a region or a model is no such reason."""
+    words = re.sub(r"[_-]+", " ", response.text[:4096].lower())
+    return bool(re.search(r"\baccount (?:is |has been |was )?(?:disabled|deactivated|suspended)\b", words))
+
+
 def check_status(auth, response) -> None:
     if response.status_code == 403:
         code = classify_403(response)
         record_failure(auth, code)
-        raise UpstreamForbidden(code)
+        error = UpstreamForbidden(code)
+        error.account_off = code != "edge_blocked" and _account_off(response)
+        raise error
     if response.status_code >= 400:
         record_failure(auth, "http_error")
 

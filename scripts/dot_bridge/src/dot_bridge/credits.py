@@ -10,7 +10,8 @@ subagent`, project sessions with `plane=subagent`, MCP `worker_spawn backend=cod
 process with the explicit opt-in `--allow-codex-credits` (gateway key `allowCodexCredits: true`).
 
 A pool needs two more steps: `serve --codex-model MODEL` names the models that may spend them, and `gateway share set
---codex --max N` the number of conversations. Only a request for such a model uses them, and the operator can assign a member Dot credits for the same model with --dot-model-member.
+--codex --max N` the number of conversations. One exception to "never a fallback" exists, and only by name:
+`--codex-fallback-model` lets new pool requests go on when no member has Dot credits. Otherwise only a request for such a model uses them, and the operator can assign a member Dot credits for the same model with --dot-model-member.
 """
 
 from __future__ import annotations

@@ -21,8 +21,8 @@ from filelock import Timeout
 
 from .profile_locks import FileLock
 from . import dot_limits, model_health, placement, replay
-from .pool_credits import MemberCredits
-from .gateway_share import AccountPaused, ShareLimit
+from .pool_credits import MemberCredits, nothing_began, switched_off
+from .gateway_share import RETURN, AccountPaused, ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
 from .errors import (
@@ -34,7 +34,7 @@ from .errors import (
     ValidationError,
     refusal_reason,
 )
-from .profiles import Member, PoolConfig
+from .profiles import Member, ModelRoute, PoolConfig
 from .provider_bridge import (
     CALL_TYPES,
     OUTPUT_TYPES,
@@ -241,6 +241,7 @@ def _after(route: Route, environment: str) -> Route:
         environment=environment,
         pending=(),
         refused=False,
+        codex_at=(route.codex_at or time.time()) if prior.codex else 0,
     )
 
 
@@ -320,6 +321,7 @@ class Turn:
         tips = _prefixes(self._tip, output_items or ())
         route = replace(
             conv.route,
+            codex_at=time.time() if conv.route.intent.codex else 0,
             intent=None,
             open_since=0,
             open_clock=None,
@@ -344,7 +346,7 @@ class Turn:
             response=response,
             prefix=tips[-1] if tips else self._tip,
             detach=detach,
-            served=error_code is None,
+            served=error_code is None and not conv.route.intent.codex,  # It says nothing about Dot credits.
             finished_work=(not error_code and not repeatable) if self._track_work else None,
             completed=conv.route.intent if self.attempt.keyed and retained else None,
             resume_only=state == "active",
@@ -363,14 +365,24 @@ def _restart_once(dispatch):
     @contextmanager
     def route(self, req, **options):
         how = None
+        fallback = options.get("fallback")
         with ExitStack() as held:
             try:
-                turn = held.enter_context(dispatch(self, req, **options))
-            except _Restart as closed:
-                how = closed.how
-            if how:
-                turn = held.enter_context(dispatch(self, req, **options, dropped=how != "unsent"))
-                turn.restarted = how != "unsent"
+                try:
+                    turn = held.enter_context(dispatch(self, req, **options))
+                except _Restart as closed:
+                    how = closed.how
+                if how:
+                    if fallback:
+                        # The turn that closed can have begun. Its repeat does not change who pays.
+                        fallback.fresh = False
+                        fallback.leave()
+                    turn = held.enter_context(dispatch(self, req, **options, dropped=how != "unsent"))
+                    turn.restarted = how != "unsent"
+            except BridgeError as exc:
+                if fallback and (refusal := fallback.answer(exc)):
+                    raise refusal from exc
+                raise
             yield turn
 
     return route
@@ -757,8 +769,10 @@ class DotPool:
         starts_anew: Callable[[Attempt], bool] | None = None,
         signed_out: Callable[[Member], bool] | None = None,
         windows: Windows | None = None,
+        fallback=None,
     ) -> Iterator[Turn]:
         config = self.config  # One dispatch and its receipts use a single pool revision.
+        keeper = self  # It owns the conversation, also after `self` became the Codex router.
         self._validate(req, principal_id, pinned_profile, environment)
         if self._closed or (deadline is not None and time.monotonic() >= deadline):
             raise PoolError()
@@ -803,6 +817,8 @@ class DotPool:
             environment,
             artifact_account,
         )
+        # The same input is the same request here, also with another request id or after a change of the pool.
+        start = digest("start", scope, explicit, payload_digest or fingerprint)
         outputs = [digest(i.get("call_id")) for i in req.items if i.get("type") in OUTPUT_TYPES]
         whole = full_history is True and _whole_history(req)
         with (
@@ -835,7 +851,13 @@ class DotPool:
                     or conv.receipt_key != digest(seed, conv.account, explicit, fingerprint)
                 ):
                     raise ProfileIsolationError("Invalid receipt owner.")
+                if conv.codex:
+                    if not fallback:
+                        raise PoolError("pool_uncertain")
+                    fallback.select("replay")
                 attempt = replace(_attempt(owner, req, seed, conv), completed=not conv.resume_only)
+                if conv.codex:
+                    attempt.request.before_turn = fallback.reserve
                 try:
                     exchange = self._recover(reattach, attempt)
                 except _Restart as closed:
@@ -848,6 +870,9 @@ class DotPool:
                 yield Turn(exchange, attempt, None, "", False)
                 return
             route = conv.route
+            had_intent = bool(route.intent)
+            if fallback and had_intent and not route.intent.codex and route.intent.fingerprint == fingerprint:
+                fallback.mark(conv.store, start)  # Also for a submission from before the fallback was on.
             anew = whole and not previous and environment == "none"
             if dropped and anew and not route.intent and conv.prefix in tips:
                 # Only the history is left of this request, so any member can take it.
@@ -874,11 +899,11 @@ class DotPool:
                             conv.save(route)
                     how = self._settle(settle, req, digest(scope, route.revision), prior, waited)
                 except _Restart as closed:
-                    self._reopen(conv, route, closed, anew, environment, advancing=True)
+                    keeper._reopen(conv, route, closed, anew, environment, advancing=True)
                 except BridgeError as exc:
-                    self._still_open(conv, route, exc, anew, environment, advancing=True)
+                    keeper._still_open(conv, route, exc, anew, environment, advancing=True)
                 if how != "ended" or route.revision != config.revision:
-                    self._reopen(conv, route, _Restart(None, how), anew, environment, advancing=True)
+                    keeper._reopen(conv, route, _Restart(None, how), anew, environment, advancing=True)
                 route = _after(route, environment)
                 conv.save(route, response="", completed=prior if prior.keyed else None)
             matched = bool(conv.prefix and conv.prefix in tips)
@@ -939,6 +964,78 @@ class DotPool:
             can_move = not pinned and complete
             continuing = bool(route.pending and set(outputs).intersection(route.pending))
 
+            def portable_switch():
+                return (
+                    not had_intent
+                    and not dropped
+                    and can_move
+                    and anew
+                    and not bound
+                    and (not route.account or matched and route.replayable)
+                    and _portable(req)
+                )
+
+            def offers(m, candidate):
+                if m.account in off:
+                    return False
+                try:
+                    return compatible(m, candidate)
+                except BridgeError as exc:
+                    if not fallback or not switched_off(exc):
+                        raise
+                    off[m.account] = exc
+                    return False
+
+            def dot_offers(m):
+                """Does this member have the model on Dot credits? None: nobody knows."""
+                check = compatible
+                if isinstance(self._closed_member(m), AccountPaused):
+                    check = move_compatible or compatible  # A paused account gets no request, also none for its models.
+                try:
+                    if check(m, copy.deepcopy(req)):
+                        return True
+                    if route_rule := config.model_routes.get(req.model):
+                        if check(m, replace(copy.deepcopy(req), model=route_rule.model, effort=route_rule.effort)):
+                            return True
+                except (BridgeError, OSError):
+                    return None
+                return None if check is not compatible else False
+
+            def codex_rule(known):
+                """Another model only for one that Dot has. A misspelled name must not find a payer."""
+                if req.model == fallback.model or not known:
+                    return None
+                return ModelRoute("", fallback.model, req.effort)
+
+            def unrecorded():
+                until = min(self._store.health(account).until for account in rejected_limits)
+                return PoolError("pool_limited", status_code=429, retry_after=until - time.time())
+
+            rejected_limits = set()
+            off = {}  # Members that the service itself refused as switched off, with the refusal.
+            codex_route = None
+            # Keep the Dot lock, receipt indexes and history hashes across both payers.
+            # A new binding ensures that no worker state crosses the change.
+            if route.codex_at or (route.intent and route.intent.codex):
+                rested = not 0 <= time.time() - route.codex_at < RETURN
+                spent = bool(fallback and not route.intent and not continuing and fallback.spent())
+                if portable_switch() and (not fallback or rested or spent):
+                    route = Route(config.revision)
+                    revision_changed = True
+                elif not fallback:
+                    raise PoolError("pool_replay_required")
+                else:
+                    refusal = self._dot_refusal(digest(conv.scope, conv.key))
+                    if spent:
+                        raise fallback.over(refusal)
+                    known = (
+                        req.model == fallback.model
+                        or route.substituted_for == req.model
+                        or any(dot_offers(m) for m in config.members)
+                    )
+                    self = fallback.select("continuation", refusal)
+                    codex_route = codex_rule(known)
+
             def check_pause(refusal):
                 # A rewritten input can be enough to start over locally but cannot prove a complete handoff.
                 if route.intent or continuing:
@@ -989,11 +1086,11 @@ class DotPool:
 
             def takes(m):
                 candidate = copy.deepcopy(req)
-                if not compatible(m, candidate):
+                if not offers(m, candidate):
                     if not rule:
                         return False
                     candidate.model, candidate.effort = rule.model, rule.effort
-                    if not compatible(m, candidate):
+                    if not offers(m, candidate):
                         return False
                 return not (size := room(m, candidate)) or windows.fits(candidate, size)
 
@@ -1058,7 +1155,7 @@ class DotPool:
                         limited.append(evidence)
                 return earliest_refusal([refusal, *shut] if refusal else shut)
 
-            rule = config.model_routes.get(req.model)
+            rule = codex_route if fallback and fallback.reason else config.model_routes.get(req.model)
             limited = []
             shut = []
             incompatible = set()
@@ -1140,13 +1237,13 @@ class DotPool:
                         if (
                             continuing_substitute
                             or (m.account, req.model) in rejected_models
-                            or not compatible(m, candidate)
+                            or not offers(m, candidate)
                         ):
                             if not rule or (pinned or previous) and not continuing_substitute:
                                 incompatible.add(m)
                                 continue
                             candidate.model, candidate.effort = rule.model, rule.effort
-                            if (m.account, candidate.model) in rejected_models or not compatible(m, candidate):
+                            if (m.account, candidate.model) in rejected_models or not offers(m, candidate):
                                 incompatible.add(m)
                                 continue
                             choices[m.account] = rule
@@ -1186,8 +1283,39 @@ class DotPool:
                         ready = [m for m in ready if m not in tight and small[m.account] == most]
                     else:
                         ready = [m for m in ready if m.account not in small]
+                    if not ready and fallback and fallback.fresh and not fallback.reason and portable_switch():
+                        # Every member has to be out of Dot credits. A busy place, a missing sign-in, a model that
+                        # Dot does not have or a small window is no permission to spend others.
+                        def unpaid(m):
+                            if m.account in off:
+                                return "switched_off"
+                            if m.account in rejected_limits or dot_limits.blocked(
+                                dot_limits.health(m.profile.codex_home)
+                            ):
+                                return "limit"
+                            return "paused" if isinstance(self._closed_member(m), AccountPaused) else None
+
+                        reasons = {unpaid(m) for m in config.members}
+                        if None not in reasons and not fallback.began(conv.store, start) and not fallback.spent():
+                            known = {dot_offers(m) for m in config.members}
+                            if known != {False}:
+                                refusal = earliest_refusal(shut) if limited or shut else next(iter(off.values()), None)
+                                self = fallback.select(",".join(sorted(reasons)), refusal or unrecorded())
+                                route = Route(config.revision)
+                                rule = codex_rule(True in known)
+                                owner = ""
+                                failover = True
+                                limited, shut = [], []
+                                # Codex can still serve an account whose Dot credits alone are switched off.
+                                for seen in (skipped, incompatible, rejected_models, crowded, off):
+                                    seen.clear()
+                                continue
                     if not ready and (limited or shut):
                         raise earliest_refusal(shut)
+                    if not ready and off:
+                        raise next(iter(off.values()))
+                    if not ready and rejected_limits:
+                        raise unrecorded()
                     if limited:
                         failover = True
                     if crowded and not ready and not shorten:
@@ -1322,12 +1450,15 @@ class DotPool:
                         # A changed pool or a different owner also leaves the new worker without history.
                         failover or revision_changed or (fresh and bool(route.account)),
                         bool(identity),
+                        codex=bool(fallback and fallback.reason),
                         anew=advancing or dropped or bool(plan and plan.owner and fresh),
                         substitute=choices[member.account].model if member.account in choices else "",
                         effort=choices[member.account].effort if member.account in choices else "",
                     )
                     attempt = _attempt(member, req, seed, intent, retry_terminal=anew)
                     attempt.request.first_window = first or None
+                    if intent.codex:
+                        attempt.request.before_turn = fallback.reserve  # Also for a turn that replaces a lost one.
                     if crowded and not shorten and windows:
                         # It moves because its own window is too small. There it gets all that the account has.
                         attempt.request.first_window = windows.largest(member, req)
@@ -1336,16 +1467,31 @@ class DotPool:
                         try:
                             exchange = self._recover(reattach, attempt)
                         except _Restart as closed:
-                            self._reopen(conv, route, closed, anew, environment)
+                            keeper._reopen(conv, route, closed, anew, environment)
                         except PoolError as exc:
-                            self._still_open(conv, route, exc, anew, environment)
+                            keeper._still_open(conv, route, exc, anew, environment)
                     else:
                         conv.save(replace(route, intent=intent, open_since=0, open_clock=None), received=req.received)
                         if self._closed or (deadline is not None and time.monotonic() >= deadline):
                             conv.save(route)
                             raise PoolError()
+                        marked = False
+                        if fallback and not intent.codex:
+                            # Before the submission: a lost connection or a dead gateway leaves the turn on Dot.
+                            try:
+                                marked = fallback.mark(conv.store, start)
+                            except PoolError:
+                                conv.save(route)
+                                raise
                         try:
-                            exchange = self._submit(submit, reattach, attempt)
+                            try:
+                                exchange = self._submit(submit, reattach, attempt)
+                            except BridgeError as exc:
+                                if fallback and nothing_began(exc):
+                                    if marked:
+                                        fallback.unmark(conv.store, start)
+                                    fallback.started = False
+                                raise
                         except HistoryTooLarge:
                             conv.save(route)
                             if plan and plan.owner and fresh:
@@ -1390,6 +1536,10 @@ class DotPool:
                                 route = replace(route, refused=True)
                             conv.save(route)
                             skipped.add(member.account)
+                            if fallback and not intent.codex:
+                                rejected_limits.add(member.account)
+                                if not pinned and len(skipped) == len(config.members) and portable_switch():
+                                    continue
                             if pinned or len(skipped) == len(config.members):
                                 if limited:
                                     raise self._limits.refusal(min(limited, key=lambda r: r["retry_after"])) from exc
@@ -1401,18 +1551,33 @@ class DotPool:
                             continue
                         except _Restart as closed:
                             # The reply was lost, and the member then proved that nothing runs.
-                            self._reopen(conv, replace(route, intent=intent), closed, anew, environment)
+                            keeper._reopen(conv, replace(route, intent=intent), closed, anew, environment)
                         except BridgeError as exc:
                             if exc.code == "cyber_policy":
                                 conv.save(
                                     replace(
-                                        route, account=member.account, binding=intent.binding, environment=environment
+                                        route,
+                                        account=member.account,
+                                        binding=intent.binding,
+                                        environment=environment,
+                                        codex_at=time.time() if intent.codex else 0,
                                     ),
                                     prefix=tip,
                                     completed=intent if intent.keyed else None,
                                 )
                             elif _refused(exc):
                                 conv.save(route)
+                                if (
+                                    fallback
+                                    and switched_off(exc)
+                                    and nothing_began(exc)
+                                    and not pinned
+                                    and portable_switch()
+                                ):
+                                    off[member.account] = exc
+                                    skipped.add(member.account)
+                                    failover = True
+                                    continue
                                 if isinstance(exc, AccountPaused) and closed_turn(exc) == "unsent":
                                     # The pause won after reservation but before the first submission.
                                     if route.account:
@@ -1458,6 +1623,7 @@ class DotPool:
                                 binding=intent.binding,
                                 environment=environment,
                                 intent=intent,
+                                codex_at=time.time() if intent.codex else 0,
                                 substituted_for=req.model if intent.substitute else "",
                                 placed_at=time.time() if new_waiter else route.placed_at,
                                 refused=False,
@@ -1484,6 +1650,20 @@ class DotPool:
                         wait_exclusions=wait_exclusions if incompatible else None,
                     )
                     return
+
+    def _dot_refusal(self, conversation):
+        """The refusal of Dot for a new request, if each member is limited or closed. None: Dot can take one."""
+        shut, limited = [], []
+        for m in self.config.members:
+            if found := self._closed_member(m):
+                shut.append(found)
+            elif self._limits.blocked(evidence := self._limits.health(m.profile.codex_home)):
+                limited.append(evidence)
+            else:
+                return None
+        if limited:
+            return self._limits.refusal(min(limited, key=lambda row: row["retry_after"]))
+        return _all_full(shut, conversation)
 
     def _owner_signed_out(self, member: Member) -> PoolError:
         position = self.config.members.index(member) + 1

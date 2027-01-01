@@ -2219,6 +2219,29 @@ Add `--dot-model-member MODEL=PROFILE` for each member that should serve that mo
 Other members serve the named model on Codex credits. Other models use Dot credits.
 The gateway selects an available member within these assignments. A refusal cannot authorize a new payer.
 
+To let a pool go on with Codex credits when its Dot credits end, name a model for that case.
+Run `dot_bridge gateway configure --dot-pool business --allow-codex-credits --codex-fallback-model MODEL`.
+This is off by default. Turn it off again with `dot_bridge gateway configure --no-codex-fallback`.
+For a standalone pool, add `--allow-codex-credits --codex-fallback-model MODEL` to `dot_bridge serve`.
+
+The pool starts a new request on Codex credits only if every member is limited, paused or switched off at the service.
+A busy place, a missing sign-in, a lost connection or a model that Dot does not offer never changes the payer.
+Codex uses the requested model if it has it. Otherwise it uses MODEL, and the answer names that model.
+A request that Dot took, or may have taken, never runs again on Codex credits. The same holds for an equal
+request without a conversation for one hour.
+
+The conversation then stays on Codex credits. After 15 minutes without use it returns to Dot if the client sends its
+complete history. Each change starts a new worker from that history. An open tool call stays where it began.
+
+`--codex-daily-limit N` sets the most starts per UTC day, over all gateways of the home. The default is 5.
+It counts starts, not an amount. One start can cost any amount that the open Codex places allow.
+The result of a tool call is no start. After the last start the pool gives the usual Dot refusal with the time of its reset.
+A conversation on Codex credits then returns to Dot at once if it can.
+If the gateway cannot read or write the count, it starts nothing on Codex credits.
+
+`dot_bridge gateway status` shows under `codex_fallback` if it is on, when and why it started, and the starts of today.
+Each answer names its payer in the header `x-dot-bridge-billing`, as does `billing` in the access log.
+
 Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
 All members share that cap for Codex conversations. Dot conversations use the member's account cap.
 Changes take effect without restarting.
