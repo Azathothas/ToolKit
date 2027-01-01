@@ -416,3 +416,24 @@ def test_the_installers_carry_the_same_program(name):
     root = Path(archive.__file__).parents[2]
     text = (root / name).read_text(encoding="utf-8-sig")
     assert Path(archive.__file__).read_text(encoding="utf-8") in text
+
+
+@pytest.mark.parametrize("before_body", [False, True])
+def test_truncated_commit_api_uses_git(monkeypatch, before_body):
+    from http.client import IncompleteRead
+
+    class Truncated(io.BytesIO):
+        def read(self):
+            raise IncompleteRead(b"{", 30)
+
+    def fetch(request, timeout):
+        if isinstance(request, str) and request.startswith(archive.COMMIT_API):
+            if before_body:
+                raise IncompleteRead(b"", 30)
+            return Truncated()
+        if isinstance(request, str):
+            return io.BytesIO(advertisement((COMMIT, "refs/tags/" + TAG)))
+        return io.BytesIO(pack(COMMIT, OBJECT))
+
+    monkeypatch.setattr(archive.release_opener, "open", fetch)
+    assert archive.resolve_archive(TAG) == archive.archive_identity(COMMIT, TREE)

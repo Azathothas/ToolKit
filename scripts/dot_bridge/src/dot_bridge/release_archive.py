@@ -104,7 +104,7 @@ def open_release(url, timeout):
         error = ReleaseUnavailable if 500 <= exc.code < 600 else ValueError
         raise error(f"The release site returned HTTP {exc.code}. Check access, then retry.") from None
     except IncompleteRead:
-        raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
+        raise ReleaseUnavailable("The release site sent an incomplete reply. Retry the download.") from None
     except (OSError, HTTPException):
         raise ReleaseUnavailable("Cannot reach the release site. Check the connection and retry.") from None
 
@@ -117,7 +117,7 @@ def release_metadata(url):
                 raise ValueError("Release metadata left the release site.")
             return json.load(response)
     except IncompleteRead:
-        raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
+        raise ReleaseUnavailable("The release site sent an incomplete reply. Retry the download.") from None
     except (HTTPException, OSError):
         raise ReleaseUnavailable(
             "Could not finish reading the release reply. Check the connection and retry."
