@@ -77,7 +77,16 @@ class Computer:
 
     def record(self, pid, **fields):
         proof = hashlib.sha256(self.token.read_bytes()).hexdigest()
-        row = dict(pid=pid, port=PORT, token_file=str(self.token), token_sha256=proof, **fields)
+        row = dict(
+            pid=pid,
+            port=PORT,
+            token_file=str(self.token),
+            token_sha256=proof,
+            settings={},
+            instance=None,
+            mode="worker",
+            **fields,
+        )
         (self.root / f"serve-{PORT}.json").write_text(json.dumps(row))
 
     def find(self):
@@ -283,4 +292,18 @@ def test_a_refusal_during_the_first_half_second_expires_without_another_failure(
     machine_link.forget_gateway(computer.root)
     assert computer.find() and computer.looks == 1  # Simultaneous failures still share a lookup.
     now += machine_link.RECHECK_S
+    assert computer.find() is None
+
+
+@pytest.mark.parametrize(
+    "field,value", [("token_file", 1), ("settings", None), ("instance", "missing"), ("mode", "other")]
+)
+def test_incomplete_foreground_record_is_skipped(computer, field, value):
+    path = computer.root / f"serve-{PORT}.json"
+    row = json.loads(path.read_text()) | {"instance": None, "settings": {}}
+    if value == "missing":
+        del row[field]
+    else:
+        row[field] = value
+    path.write_text(json.dumps(row))
     assert computer.find() is None

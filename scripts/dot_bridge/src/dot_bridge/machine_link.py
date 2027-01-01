@@ -239,7 +239,14 @@ def foreground_gateway(root):
             # Before the reading: a file that changes in between then differs at the next look.
             files = [_stamp(path)]
             row = read_json(path)
-            if not row.get("token_file"):
+            if (
+                not isinstance(row.get("token_file"), str)
+                or row.get("mode") not in ("worker", "room")
+                or not isinstance(row.get("settings"), dict)
+                or "instance" not in row
+                or type(row.get("port")) is not int
+                or not 1 <= row["port"] <= 65535
+            ):
                 continue
             files.append(_stamp(row["token_file"]))
         except (OSError, TypeError, ValueError):
