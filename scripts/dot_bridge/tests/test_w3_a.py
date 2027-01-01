@@ -12,7 +12,6 @@ import wave
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-import av
 import httpx
 import pytest
 from PIL import Image, ImageDraw
@@ -34,7 +33,13 @@ def picture(fmt="PNG", **kwargs):
     return buf.getvalue()
 
 
+def sound_and_video():
+    """The library for sound and video. A Windows without a desktop lacks system files that it needs."""
+    return pytest.importorskip("av", reason="this system cannot load the media library", exc_type=ImportError)
+
+
 def wav_data():
+    sound_and_video()
     buf = io.BytesIO()
     with wave.open(buf, "wb") as writer:
         writer.setparams((1, 2, 16000, 0, "NONE", "NONE"))
@@ -227,6 +232,7 @@ def test_audio_decode():
 
 
 def test_sampled_video_preserves_audio():
+    av = sound_and_video()
     buf = io.BytesIO()
     with av.open(buf, "w", format="mp4") as container:
         stream = container.add_stream("mpeg4", rate=12)
