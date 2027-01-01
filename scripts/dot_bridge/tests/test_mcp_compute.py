@@ -1406,3 +1406,11 @@ def test_job_wait_counts_http_lease_authorization(lease, monkeypatch):  # noqa: 
         assert not failed and (report["reason"], now[0]) == ("wait_timeout", 11.0)
     finally:
         dispatcher.close()
+
+
+def test_compute_up_says_what_a_compute_configuration_is_named_by():
+    from dot_bridge.doc_spec import listings
+
+    found = [tool for _, tools in listings() for tool in tools if tool["name"] == "compute_up"]
+    said = [tool["inputSchema"]["properties"]["compute_configuration"].get("description") for tool in found]
+    assert found and said == ["Name."] * len(found)
