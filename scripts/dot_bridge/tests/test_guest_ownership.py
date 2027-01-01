@@ -387,6 +387,10 @@ def container(tmp_path, monkeypatch):
         (baked / name).write_bytes(name.encode())
         pins[name.upper().replace(".", "_")] = sha(name.encode())
     (baked / "podnet").write_bytes(b"old")
+    fetched = workspace / HANDLE / "fetched"  # compute_guest.fetch_files brings the current one before the first start.
+    fetched.mkdir(parents=True, mode=0o700)
+    (workspace / HANDLE).chmod(0o700)
+    (fetched / sha(b"new")).write_bytes(b"new")
     (baked / "proxy-ca.pem").write_bytes(b"pem")
     (baked / "proxy-ca.sha256").write_text("c" * 64)
     real = os.open
@@ -405,12 +409,18 @@ def container(tmp_path, monkeypatch):
 
 
 @posix
-def test_a_snapshot_with_the_previous_router_still_starts_and_a_moved_lease_keeps_the_new_one(container):
+def test_a_start_on_a_snapshot_with_the_previous_router_takes_the_current_one_or_nothing(container):
     root = container()
-    assert (root / "in/podnet").read_bytes() == b"old"
-    (root / "in/podnet").write_bytes(b"new")
+    assert (root / "in/podnet").read_bytes() == b"new"
+    (root / "in/podnet").write_bytes(b"old")
     container()
     assert (root / "in/podnet").read_bytes() == b"new"
+    for path in (root / "fetched").iterdir():
+        path.unlink()
+    container()  # The lease has it.
+    (root / "in/podnet").write_bytes(b"old")
+    with pytest.raises(ValueError, match="incorrect guest artifact: podnet"):
+        container()
 
 
 @contextmanager

@@ -18,7 +18,7 @@ from .cloud_env import check_command
 from .cloud_worker_env import require_compute_config
 from .compute_draft import local, operation, require
 from .compute_errors import stderr_detail
-from .compute_machine import OLD_BUILDS, OLD_KERNELS, old_kernel, old_kernel_lines  # noqa: F401
+from .compute_machine import OLD_BUILDS, OLD_KERNELS, old_kernel, old_kernel_lines, old_router  # noqa: F401
 from .compute_session import after_mark, handle_of
 from .errors import BridgeError
 
@@ -41,10 +41,11 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "944f5e178cc6894511b326a4ed92847a9e533ff9a49fa5436d2848d7463753a1"  # PinnedSha256
-STAGE_DIGEST = "16d694ba0c2db56da475724c55ee3bafe2cc3376f079ce69e9c8c6cfc43b8d60"  # PinnedSha256
+KIT_DIGEST = "6d582c927d1404b395715e45f9f9e72e529c0ef8181d68898333d3ecc70f98bb"  # PinnedSha256
+STAGE_DIGEST = "7f484187ca42eb156b988a63a54c2b76aaf879d7c25a014fc3dc166aa3e1d5b3"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "944f5e178cc6894511b326a4ed92847a9e533ff9a49fa5436d2848d7463753a1",  # PinnedSha256, 85f12e2b
     "e7e809b42c2ed4e9238e701c53076323b67e49f83e482ea3e52bafaceaa8f194",  # PinnedSha256, e3b40b21
     "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314",  # PinnedSha256, release 0.2.3 and 0.2.4
     "4b9af05e97e9911565961117e510f26c14e855bc369eae6c15de346f8db588d1",  # PinnedSha256, 1c8386aa
@@ -222,10 +223,14 @@ def execute(manager, row, argv, timeout, **kwargs):
     return reply["stdout"].strip()
 
 
+def kit_pins(files):
+    lines = (line.split()[0] for line in files["pins.env"].decode().splitlines() if line.startswith("PIN_"))
+    return dict(line.split("=", 1) for line in lines)
+
+
 def input_digests(files):
     """{name: digest} of the installer and the manifest that the pins of this kit name as current."""
-    lines = (line.split()[0] for line in files["pins.env"].decode().splitlines() if line.startswith("PIN_"))
-    pins = dict(line.split("=", 1) for line in lines)
+    pins = kit_pins(files)
     return {"setup.sh": pins["PIN_SETUP_SH"], "kit.pin": pins["PIN_KIT_PIN"]}
 
 
@@ -258,7 +263,8 @@ if hashlib.sha256(pin).hexdigest()!=files["uml/proxy-ca.sha256"][1]:
     raise ValueError("published guest proxy CA pin changed")
 pin=pin.decode("ascii").strip()
 older=[name for name,digest in json.loads(sys.argv[3]).items() if files["uml/"+name][1]!=digest]
-if older:
+router=sys.argv[5]
+if older or router and files.get("uml/podnet",[0,0])[1]!=router:
     import os,socket
     root=Path("/workspace")/sys.argv[2]
     with socket.socket(socket.AF_UNIX) as s:
@@ -272,7 +278,7 @@ if older:
     if not runs or sys.argv[4]=="restart":
         baked=Path("/workspace/compute-guest-in/releases")
         if baked.is_dir(): have.extend(p.name for p in baked.iterdir())
-        for p in (root/"vm/bin/linux",root/"vm/bin/passt"):
+        for p in (root/"vm/bin/linux",root/"vm/bin/passt",root/"in/podnet",Path("/workspace/compute-guest-in/podnet")):
             if p.is_file():
                 with p.open("rb") as stream: have.append(hashlib.file_digest(stream,"sha256").hexdigest())
         if (root/"vm/root.ext4").is_file(): have.append("root.ext4.zst")
@@ -287,7 +293,7 @@ print(pin)
 """
 
 
-def look_at_image(manager, worker, row, files, *, restarting=False):
+def look_at_image(manager, worker, row, files, net, *, restarting=False):
     """(the CA pin of the publication, what an image with older files has or None)."""
     spec = row["compute"]["publication"]["manifest"]
     argv = [
@@ -299,18 +305,21 @@ def look_at_image(manager, worker, row, files, *, restarting=False):
         worker,
         json.dumps(input_digests(files)),
         "restart" if restarting else "stage",
+        kit_pins(files)["PIN_PODNET"] if net == "podnet" else "",
     ]
     pin, _, older = execute(manager, row, argv, 60).partition(" ")
     return pin, json.loads(older) if older else None
 
 
-def fetch_files(manager, worker, row, seen, own, *, runs=False):
+def fetch_files(manager, worker, row, seen, own, net, *, runs=False):
     """Bring what the current manifest names and neither the image nor the lease has, checked by its digest."""
     from .compute_guest_bake import megabytes
     from .compute_repeat import tell
     from .guest_kit import release_cache
 
     files = release_cache.wanted(own["kit.pin"].decode("ascii"))
+    if net != "podnet":
+        files.pop("podnet", None)
     missing = {name: source for name, source in files.items() if not {name, source[0]} & set(seen["have"])}
     if not missing:
         return
@@ -353,10 +362,10 @@ def fetch_files(manager, worker, row, seen, own, *, runs=False):
 def stage_inputs(manager, worker, row, net):
     local(manager, worker, row)
     files, stage = read_kit()
-    published_pin, older = look_at_image(manager, worker, row, files)
+    published_pin, older = look_at_image(manager, worker, row, files, net)
     if older and not older["runs"]:  # A guest that runs keeps what it has.
         own = own_inputs(files)
-        fetch_files(manager, worker, row, older, own)
+        fetch_files(manager, worker, row, older, own, net)
         files.update({"in/" + name: own[name] for name in older["older"]})
     public = compute_keys.identity(manager.home, worker)
     # A lost reply can follow a successful write. Leave that outcome visible to an offline downgrade.
@@ -608,22 +617,27 @@ except (OSError,StopIteration,IndexError): pass
 
 
 def old_kernels(home):
-    """Those lines for the leases of one profile, as one text, or None."""
+    """The lines for guests with an old kernel or network program, for one profile, as one text, or None."""
     from .compute_session import alias_of
     from .env_access import Environments
 
     rows = Environments(home, None, None).records(errors={})
-    found = [(handle, row, old_kernel(row)) for handle, row in rows.items()]
-    found = [(alias_of(row["compute"]) or handle, seen) for handle, row, seen in found if seen != (False, False)]
+    found = [(handle, row, old_kernel(row), old_router(row)) for handle, row in rows.items()]
+    found = [
+        (alias_of(row["compute"]) or handle, seen, router)
+        for handle, row, seen, router in found
+        if seen != (False, False) or router
+    ]
     return " ".join(old_kernel_lines(found)) or None
 
 
 def fetch_before_stop(manager, worker, row):
     """What a restart needs beside the image, while the guest still runs. A failure changes nothing."""
     files, _ = read_kit()
-    _, seen = look_at_image(manager, worker, row, files, restarting=True)
+    net = row["compute"]["guest_options"]["net"]
+    _, seen = look_at_image(manager, worker, row, files, net, restarting=True)
     if seen:
-        fetch_files(manager, worker, row, seen, own_inputs(files), runs=True)
+        fetch_files(manager, worker, row, seen, own_inputs(files), net, runs=True)
 
 
 def start_current(manager, worker, row, action, *options, **environment):
@@ -646,6 +660,19 @@ def start_current(manager, worker, row, action, *options, **environment):
         member["guest_fetch_failed"] = {"at": time.time(), "detail": str(exc.__cause__)[:300]}
         manager._store(worker, row)
     return control(manager, worker, row, "up", *options, staged=True, **environment)
+
+
+def note_programs(member, data, kernel):
+    """Note the kernel and the network program of the guest that answered. True: something is new."""
+    if "host_key" not in data:
+        return False
+    noted = {"guest_kernel": json.loads(kernel)["kernel"]} if kernel else {}
+    if router := "passt" if data.get("network") == "passt" else data.get("podnet_sha256"):
+        noted["guest_router"] = router
+    if all(member.get(name) == value for name, value in noted.items()):
+        return False
+    member.update(noted)
+    return True
 
 
 def control(manager, worker, row, action, *options, staged=False, **environment):
@@ -680,8 +707,7 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
         raise
     require(isinstance(data, dict), "Invalid guest kit response.", "unreadable_answer")
     local(manager, worker, row)
-    if kernel and "host_key" in data and (kernel := json.loads(kernel)["kernel"]) != row["compute"].get("guest_kernel"):
-        row["compute"]["guest_kernel"] = kernel
+    if note_programs(row["compute"], data, kernel):
         manager._store(worker, row)
     if data.get("error") == "guest_network_offline":
         from . import compute_tls

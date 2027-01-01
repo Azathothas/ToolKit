@@ -74,6 +74,7 @@ KEYS = [
     "group",
     "kernel_old",
     "kernel_started_old",
+    "router_old",
     "tls",
     "warnings",
 ]

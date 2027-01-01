@@ -97,6 +97,7 @@ def machine(home, profile, handle, row, now, workers=None, **shared):
 
     `shared`: what `projection` takes, read once for all machines of the profile."""
     kernel_old, kernel_started_old = compute_machine.old_kernel(row)
+    router_old = compute_machine.old_router(row)
     lease = projection(home, handle, row, **shared)
     seen = lease["machine"] or {}
     name = lease["name"] or handle
@@ -168,6 +169,7 @@ def machine(home, profile, handle, row, now, workers=None, **shared):
         "group": lease["group"],
         "kernel_old": kernel_old,
         "kernel_started_old": kernel_started_old,
+        "router_old": router_old,
         "tls": lease.get("tls") or compute_tls.report({}),
         "warnings": found,
     }
@@ -304,7 +306,8 @@ def table(answer):
             told.append(f"Assigned to {who}.")
         lines += [f"{row['name'] or row['handle']}: {text}" for text in told]
     lines += compute_machine.old_kernel_lines(
-        (m["name"] or m["handle"], (m.get("kernel_old", False), m.get("kernel_started_old"))) for m in machines
+        (m["name"] or m["handle"], (m.get("kernel_old", False), m.get("kernel_started_old")), m.get("router_old"))
+        for m in machines
     )
     if pause := answer.get("before_pause"):
         lines.append(pause)

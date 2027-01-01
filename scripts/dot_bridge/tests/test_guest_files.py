@@ -38,6 +38,7 @@ ASSETS = {
 OLD_KERNEL = "e50f96ed036180240d4f1870450d1ba0e632e7737bce00b6585d30c64e2a984b"  # PinnedSha256
 FETCHED = ["linux", "passt", "linux.modules.builtin.modinfo"]
 sha = lambda data: hashlib.sha256(data).hexdigest()  # noqa: E731
+ROUTER, EARLIER_ROUTER, ROUTER_ASSET = b"podnet", b"an earlier podnet", "podnet-x86_64-unknown-linux-musl"
 
 # In place of /usr/bin/curl: it writes what the address names, or it fails as curl does.
 CURL = """#!{python}
@@ -53,14 +54,15 @@ Path(target).write_bytes(body.read_bytes())
 """
 # In place of guest_up.py: it notes each action and the kernel line that the guest would start with.
 GUEST_UP = b"""
-import json,sys
+import hashlib,json,sys
 from pathlib import Path
 def main(receipt):
     root=Path(__file__).parent.parent
     line=next(l for l in (root/"in/kit.pin").read_text().splitlines() if l.startswith("file=linux "))
     with (root/"actions").open("a") as log: log.write(sys.argv[1]+" "+line.split()[1]+"\\n")
     (root/"vm").mkdir(exist_ok=True); (root/"vm/engine").write_text("inproc\\n")
-    told={"state":"stopped"} if sys.argv[1]=="stop" else {"state":"up","host_key":"k"}
+    router=hashlib.sha256((root/"in/podnet").read_bytes()).hexdigest()
+    told={"state":"stopped"} if sys.argv[1]=="stop" else {"state":"up","host_key":"k","podnet_sha256":router}
     print(json.dumps(told))
 """
 
@@ -73,6 +75,7 @@ def program(monkeypatch):
     for name, body in ASSETS.items():
         line = re.search(rf"(?m)^file=\S+ \S+ {re.escape(name)} .*$", text)[0]
         text = text.replace(line, line.replace(line.split()[1], sha(body)))
+    text = re.sub(r"(?m)^podnet=\w{64}", "podnet=" + sha(ROUTER), text)
     own["kit.pin"] = text.encode()
     files = guest.payload()
     pins = files["pins.env"].decode()
@@ -106,10 +109,11 @@ def machine(lease, program, tmp_path, monkeypatch):  # noqa: F811
     def image(contents):
         for name, data in contents.items():
             (baked / name).write_bytes(data)
-        for digest, _ in release_cache.wanted(contents["kit.pin"].decode()).values():
-            (baked / "releases" / digest).write_bytes(b"cached")
+        for name, (digest, _) in release_cache.wanted(contents["kit.pin"].decode()).items():
+            if name != "podnet":  # It lies beside the installer.
+                (baked / "releases" / digest).write_bytes(b"cached")
         names = ("setup.sh", "kit.pin", "debugfs", "resize2fs", "e2fsck", "proxy-ca.pem", "proxy-ca.sha256")
-        entries = {"uml/" + name: [name, sha((baked / name).read_bytes())] for name in names}
+        entries = {"uml/" + name: [name, sha((baked / name).read_bytes())] for name in (*names, "podnet")}
         raw = json.dumps({"files": {**entries, "uml/bwrap": [], "uml/releases": []}}).encode()
         path = home / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,8 +132,20 @@ def machine(lease, program, tmp_path, monkeypatch):  # noqa: F811
     f.curl.mkdir()
     (f.curl / "curl").write_text(CURL.replace("{python}", sys.executable))
     (f.curl / "curl").chmod(0o755)
-    for name, body in ASSETS.items():
+    for name, body in (*ASSETS.items(), (ROUTER_ASSET, ROUTER)):
         (f.curl / name).write_bytes(body)
+
+    def earlier_router(contents):
+        """An image with these files, which was baked with an earlier network program."""
+        (baked / "podnet").write_bytes(EARLIER_ROUTER)
+        pins = program.files["pins.env"].decode()
+        pins = re.sub(r"(?m)^PIN_PODNET_PREVIOUS=\S+", f"PIN_PODNET_PREVIOUS={sha(EARLIER_ROUTER)}", pins)
+        program.files["pins.env"] = pins.encode()
+        monkeypatch.setattr(guest, "KIT_DIGEST", guest.kit_digest({n: sha(b) for n, b in program.files.items()}))
+        image(contents)
+        f.m._store(HANDLE, f.row)
+
+    f.earlier_router = earlier_router
     monkeypatch.setattr(guest, "payload", lambda: dict(program.files))
     monkeypatch.setattr(guest, "KIT_DIGEST", guest.kit_digest({n: sha(b) for n, b in program.files.items()}))
     monkeypatch.setattr(guest.compute_keys, "identity", lambda *a: "ssh-ed25519 " + "A" * 68)
@@ -249,6 +265,56 @@ def test_a_running_guest_keeps_its_files_until_its_restart(machine):
     assert f.actions()[3:] == [("restart", sha(KERNEL))]  # With current files it is one call, as before.
 
 
+@linux
+@pytest.mark.parametrize("image", ["of 0.2.4", "with every other file of today"])
+def test_a_start_never_takes_the_earlier_network_program_of_the_image(machine, image):
+    f, said = machine, []
+    f.earlier_router(f.old if image == "of 0.2.4" else f.program.own)
+    with compute_repeat.telling(said.append):
+        f.prepare()
+        assert (f.root / "in/podnet").read_bytes() == ROUTER
+        before = f.asked()
+        f.prepare()
+    assert (
+        before == [*(ASSETS if image == "of 0.2.4" else ()), ROUTER_ASSET] == f.asked()
+    )  # The second fetches nothing.
+    (line,) = said
+    assert "podnet" in line and ("113 MB" if image == "of 0.2.4" else "64 MB") in line
+    assert f.m.record(HANDLE)["compute"]["guest_fetch"]["files"][-1] == "podnet"
+
+
+@linux
+def test_without_the_network_program_of_today_nothing_starts(machine):
+    f = machine
+    f.earlier_router(f.program.own)
+    (f.curl / ROUTER_ASSET).unlink()
+    with pytest.raises(BridgeError, match="was not started: this program needs a newer podnet") as refused:
+        f.prepare()
+    assert refused.value.details["reason"] == "guest_files_unavailable" and not (f.root / "in").exists()
+    guest.prepare(f.m, HANDLE, f.row, "passt")  # That network does not use it.
+    assert not (f.root / "in/podnet").exists()
+
+
+@linux
+def test_a_restart_brings_the_network_program_and_a_running_guest_keeps_its_own(machine):
+    f = machine
+    f.earlier_router(f.program.own)
+    f.prepare()
+    (f.root / "in/podnet").write_bytes(EARLIER_ROUTER)
+    (f.root / "fetched" / sha(ROUTER)).unlink()
+    with guest_runs(f):
+        f.prepare()
+        assert (f.root / "in/podnet").read_bytes() == EARLIER_ROUTER and f.asked() == [ROUTER_ASSET]
+    (f.curl / ROUTER_ASSET).rename(f.curl / "away")
+    f.row["compute"]["guest_kit"] = "0" * 64
+    with guest_runs(f), pytest.raises(BridgeError, match="goes on as it is"):
+        guest.start_current(f.m, HANDLE, f.row, "restart")
+    assert (f.root / "in/podnet").read_bytes() == EARLIER_ROUTER and not (f.root / "actions").exists()
+    (f.curl / "away").rename(f.curl / ROUTER_ASSET)
+    guest.start_current(f.m, HANDLE, f.row, "restart")
+    assert (f.root / "in/podnet").read_bytes() == ROUTER and [what for what, _ in f.actions()] == ["stop", "up"]
+
+
 def old_release_runs(f):
     """A guest that 0.2.4 started and that runs: the files of its start, and a record without its kernel."""
     f.prepare()
@@ -303,16 +369,22 @@ def test_the_user_learns_that_a_guest_started_with_the_old_kernel(machine, monke
     f = machine
     old_release_runs(f)
     line = updater.old_kernels_line(f.m.home)
-    assert line.startswith("1 guest started with a kernel that can show old memory in a mapped file. ")
-    assert "has not looked at the running one" in line and "compute guest restart dev ends its programs" in line
+    assert line == (
+        "1 guest started with a kernel that can show old memory in a mapped file, and runs an older network program. "
+        "The lease timer has not looked at the running kernel since. dot_bridge compute guest restart dev ends its "
+        "programs in the guest and starts the new ones."
+    )
     monkeypatch.setattr(compute_top, "homes", lambda home: {home: "current"})
     with guest_runs(f):
         for action in ("ident", "up"):  # A look of the timer, and `compute guest up` of a guest that runs.
             guest.control(f.m, HANDLE, f.row, action)
         assert f.m.record(HANDLE)["compute"]["guest_kernel"] == OLD_KERNEL
-        assert updater.old_kernels_line(f.m.home) == line
+        line = updater.old_kernels_line(f.m.home)  # Now it is known that the network program is the current one.
+        assert line.startswith("1 guest started with a kernel that can show old memory in a mapped file. ")
+        assert "has not looked at the running one" in line and "compute guest restart dev ends its programs" in line
         answer = compute_top.look(f.m.home)
         row = answer["machines"][0]
+        assert row["router_old"] is False
         assert row["kernel_old"] is None and row["kernel_started_old"] is True
         assert compute_top.table(answer).splitlines()[-1] == line
     guest.control(f.m, HANDLE, f.row, "restart")
@@ -371,6 +443,17 @@ def test_the_look_of_the_timer_reads_the_running_kernel():
 
 def test_several_guests_share_one_line():
     (text,) = guest.old_kernel_lines([("b", (True, True)), ("a", (True, False)), ("c", (False, True))])
+    both = guest.old_kernel_lines([("dev", (True, True), True)])
+    assert both == [
+        "1 guest runs a kernel that can show old memory in a mapped file and an older network program. dot_bridge "
+        "compute guest restart dev ends its programs in the guest and starts the new ones."
+    ]
+    assert guest.old_kernel_lines(
+        [("a", (False, False), True), ("b", (False, False), False), ("c", (False, False), True)]
+    ) == [
+        "2 guests run an older network program. dot_bridge compute guest restart NAME ends the programs in the guest and "
+        "starts the new one. NAME: a, c."
+    ]
     assert text.startswith("2 guests run a kernel") and text.endswith("NAME: a, b.") and "\n" not in text
     assert len(guest.old_kernel_lines([("a", (True, True)), ("b", (None, True)), ("c", (None, False))])) == 2
     for member in ({"guest_engine": "smp"}, {"guest_kernel": "f" * 64}, {"guest_stopped": True}):
@@ -512,8 +595,8 @@ def test_verify_says_that_an_older_image_works_and_what_a_start_fetches(account,
     account.publish()
     report, code = account.verify()
     assert code == 0 and report["ok"] and report["checks"]["manifest_published"]
-    assert report["guest_image"] == {"state": "older", "start_fetches": FETCHED, "start_fetches_mb": 49}
-    assert "it works" in report["action"] and "49 MB more" in report["action"]
+    assert report["guest_image"] == {"state": "older", "start_fetches": [*FETCHED, "podnet"], "start_fetches_mb": 113}
+    assert "it works" in report["action"] and "113 MB more" in report["action"]
     assert report["next_argv"][-5:-1] == ["update", "--compute-configuration", NAME, "--if-release"]
     account.publish(guest_files={"setup.sh": sha(program.own["setup.sh"]), "kit.pin": sha(program.own["kit.pin"])})
     report, code = account.verify()
@@ -523,7 +606,7 @@ def test_verify_says_that_an_older_image_works_and_what_a_start_fetches(account,
 def test_an_update_names_the_older_images_once(account, program, capsys):
     account.publish()
     line = updater.older_images_line(account.home, "dot_bridge")
-    assert line.startswith("1 of 1 published images are older than this program. They work") and "49 MB" in line
+    assert line.startswith("1 of 1 published images are older than this program. They work") and "113 MB" in line
     assert "configuration update --compute-configuration" in line and "\n" not in line
     path = account.home / ".dot_bridge/cloud-readiness.json"
     saved = json.loads(path.read_text())
@@ -637,7 +720,7 @@ def test_full_supervisor_queue_still_counts_as_running(machine, monkeypatch, pro
         pending.connect("guest.sock")
         monkeypatch.setattr(subprocess, "run", partial(subprocess.run, timeout=20))
         if probe == "image":
-            _, status = guest.look_at_image(f.m, HANDLE, f.row, f.program.files)
+            _, status = guest.look_at_image(f.m, HANDLE, f.row, f.program.files, "podnet")
             assert status["runs"] is True
         else:
             guest.control(f.m, HANDLE, f.row, "up")
@@ -683,3 +766,29 @@ def test_restart_checks_a_damaged_cached_kernel_before_stopping(machine):
         guest.control(f.m, HANDLE, f.row, "restart")
     assert refused.value.details["reason"] == "guest_files_unavailable"
     assert not (f.root / "actions").exists()
+
+
+def test_the_record_of_a_guest_names_its_network_program():
+    from dot_bridge.compute_machine import OLD_ROUTERS, old_router
+    from dot_bridge.guest_kit import verify
+
+    pins = verify.read_pins()
+    assert OLD_ROUTERS == verify.accepted(pins, "PODNET") - {pins["PIN_PODNET"]}
+    member = {"guest_options": {"net": "podnet"}, "uml_identity": {"name": "g"}}
+    row = {"state": "running", "compute": member}
+    assert old_router(row)  # A version that did not note it started this guest.
+    for network, digest, old in (
+        ("podnet", pins["PIN_PODNET"], False),
+        ("podnet", pins["PIN_PODNET_PREVIOUS"], True),
+        ("passt", None, False),
+    ):
+        told = {"host_key": "k", "network": network, **({"podnet_sha256": digest} if digest else {})}
+        assert guest.note_programs(member, told, "") and old_router(row) is old
+        assert not guest.note_programs(member, told, "")
+    assert not guest.note_programs(member, {"state": "stopped"}, "")
+    assert not old_router(
+        {**row, "compute": {**member, "guest_router": next(iter(OLD_ROUTERS)), "guest_stopped": True}}
+    )
+    from dot_bridge import compute_admission
+
+    assert "guest_router" in compute_admission.PARALLEL

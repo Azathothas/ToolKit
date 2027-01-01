@@ -39,8 +39,8 @@ def releases(manifest):
 
 
 # The lines of a manifest for the router, in the order in which the bake tries them, and what each may name. The digest
-# in the manifest says which file it is, and the pins say which manifest. The previous router stays a pinned source: the
-# bake takes it only when both places of the current one fail.
+# in the manifest says which file it is, and the pins say which manifest. The previous router only has its name here, for
+# `compute guest status`: neither a bake nor a start takes it.
 REPOSITORY = r"(?:PodUtils/podnet|Azathothas/ToolKit)/releases"
 RELEASE = rf"https://github\.com/{REPOSITORY}/download/[\w.-]+/podnet-x86_64-unknown-linux-musl"
 ASSET = rf"https://api\.github\.com/repos/{REPOSITORY}/assets/\d+"
@@ -123,13 +123,19 @@ def router_sources(manifest):
     return sources
 
 
-def bake_router(directory, manifest):
+def current_router(manifest):
+    """The same for the current router alone, or nothing."""
     sources = router_sources(manifest)
+    return [source for source in sources if source[0] == sources[0][0]]
+
+
+def bake_router(directory, manifest):
+    sources = current_router(manifest)
     if not sources:
         return  # Earlier manifests supply the optional router through the inbox.
     target = directory / "podnet"
     if target.exists():
-        if binary_digest(target) not in {digest for digest, _ in sources}:
+        if binary_digest(target) not in {digest for digest, _ in router_sources(manifest)}:
             raise ValueError("podnet verification failed")
     else:
         partial = directory / "podnet.part"
@@ -404,7 +410,7 @@ def bake(directory):
     try:
         bake_router(directory, manifest)
     except ReleaseUnavailable as exc:
-        print(f"{exc} The guest can use the cached passt release.", file=sys.stderr)
+        print(f"{exc} Each start on this image fetches it.", file=sys.stderr)
     os.sync()
 
 
@@ -429,7 +435,8 @@ def wanted(manifest):
     """{name: (digest, address)} of what a first start installs. The kernels for other hosts are fetched when needed."""
     addresses = {digest: url for url, digest in releases(manifest).items()}
     rows = [line[5:].split() for line in manifest.splitlines() if line.startswith("file=")]
-    return {row[0]: (row[1], addresses[row[1]]) for row in rows if row[2] != "-"}
+    files = {row[0]: (row[1], addresses[row[1]]) for row in rows if row[2] != "-"}
+    return files | {"podnet": source for source in current_router(manifest)[:1]}
 
 
 def fetch_missing(root, missing, keep):

@@ -8534,8 +8534,9 @@ When verification offers an update, run its `next_call`. It uses the reported `u
 dot_bridge configuration update --compute-configuration "dot-bridge compute" --if-release REVISION
 ```
 
-An image of an earlier version still works. A start on it takes the installer and the kernel of this version.
-The bridge fetches what the image does not hold, usually about 48 MB, and says so. `guest_fetch` in the report has the size and the time.
+An image of an earlier version still works. A start on it takes the installer, the kernel and
+the network program of this version.
+The bridge fetches what the image does not hold, about 113 MB for an image of 0.2.4, and says so. `guest_fetch` in the report has the size and the time.
 If the fetch fails, the guest does not start, and the message names the file and the command.
 Only the lease timer then starts a guest that ran before with its earlier files. The next start tries the fetch again.
 
@@ -8549,7 +8550,8 @@ After the lease ends, verify again and run the offered update. New leases use th
 
 A waited create, update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer and
 release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet router. If both
-verified router downloads are unavailable, the bake still caches the VM and passt releases. The bake verifies
+verified router downloads are unavailable, the bake still caches the VM and passt releases, and each start
+fetches podnet. Neither takes an earlier podnet. The bake verifies
 bubblewrap from the host or the static release, with a pinned Debian package and apt mirror fallback.
 
 The public-trust path uses the stock guest trust bundle and the release-pinned ISRG Root X1 certificate. For a
@@ -8619,7 +8621,7 @@ namespaces.
 
 A guest keeps the files that started it. `compute guest restart LEASE` and a start by the lease timer take the current ones.
 `compute guest restart` ends the programs that run in the guest.
-A reboot inside the guest keeps its kernel. An old kernel can show old memory in a mapped file.
+A reboot inside the guest keeps its kernel and its network program. An old kernel can show old memory in a mapped file.
 `compute top`, `doctor` and the end of an update name the guests that run one. The lease timer reads the running kernel.
 "Started with" means that it has not looked since the last start.
 

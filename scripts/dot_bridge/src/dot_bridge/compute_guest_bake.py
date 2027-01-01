@@ -46,7 +46,7 @@ def packaged_inputs():
 
 
 # The size in MB of each file that a guest needs, for a forecast. A published digest says nothing about it.
-SIZES = {"linux": 48.3, "passt": 0.4, "root.ext4.zst": 431.5}
+SIZES = {"linux": 48.3, "passt": 0.4, "root.ext4.zst": 431.5, "podnet": 64.4}
 # What the images of 0.2.0 to 0.2.4 hold. Their receipts name no files.
 EARLIER_RELEASES = frozenset(
     {

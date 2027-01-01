@@ -680,21 +680,47 @@ OLD_KERNELS = frozenset(
 OLD_BUILDS = frozenset({"b10c63f1", "646fc802", "7a5171f6"})
 
 
+# The network programs of a guest before the current one, as the pins of the kit name them.
+OLD_ROUTERS = frozenset(
+    {
+        "2ced99e815f37d497493b190b97b1d80e97ce39df6603ae3139603f50d8830ea",  # PinnedSha256, podnet v0.4.0-beta.31
+        "5ccb7cf6e1e0f08313799578e5f575742f876df5eb5bc6a380be0f4e7913425c",  # PinnedSha256
+        "b59eb44580ea0c25a90fcf71c5a8eded7b8f8dccc6fd37da2bfc83773736b874",  # PinnedSha256
+        "952bd393d39aa1374fc5a04d021533cd9451b5f4373fe949e77c82d4ec933cd6",  # PinnedSha256
+    }
+)
+
+
+def guest_runs(row):
+    member = row.get("compute")
+    return (
+        row.get("state") == "running"
+        and isinstance(member, dict)
+        and "guest_options" in member
+        and bool(member.get("uml_identity"))
+        and not member.get("guest_stopped")
+        and not member.get("replaced")
+    )
+
+
+def old_router(row):
+    """Whether this guest runs an older network program. Versions before this one did not note which one it is."""
+    if not guest_runs(row):
+        return False
+    member = row["compute"]
+    if (router := member.get("guest_router")) is None:
+        return "passt" not in (member.get("guest_net"), member["guest_options"].get("net"))
+    return router in OLD_ROUTERS
+
+
 def old_kernel(row):
     """(whether the running kernel is an old one, whether the last start had one). None: nobody looked since that start.
 
     Only a look inside the guest knows the running kernel. A reboot inside keeps the file, and a file that somebody
     replaced runs from the next start on."""
-    member = row.get("compute")
-    if (
-        row.get("state") != "running"
-        or not isinstance(member, dict)
-        or "guest_options" not in member
-        or not member.get("uml_identity")
-        or member.get("guest_stopped")
-        or member.get("replaced")
-    ):
+    if not guest_runs(row):
         return False, False
+    member = row["compute"]
     if (kernel := member.get("guest_kernel")) is not None:
         started = kernel in OLD_KERNELS
     else:  # Versions before this one did not note the kernel, and the usual engine had one of these.
@@ -708,25 +734,30 @@ def old_kernel(row):
 
 
 def old_kernel_lines(found):
-    """For pairs of a name and its old_kernel(): calm lines for `compute top`, `doctor` and the end of an update."""
-    found, lines = list(found), []
-    for names, verb, more in (
-        (sorted(name for name, (runs, _) in found if runs), "run", ""),
-        (
-            sorted(name for name, (runs, started) in found if runs is None and started),
-            "started with",
-            " The lease timer has not looked at the running one since. If this line stays:",
-        ),
-    ):
-        if not names:
-            continue
-        one = len(names) == 1
+    """For a name, its old_kernel() and its old_router(): calm lines for `compute top`, `doctor` and the end of an
+    update. One restart brings both programs, so each guest is in one line."""
+    kernel, router, lines = "a kernel that can show old memory in a mapped file", "an older network program", []
+    groups = {}
+    for name, (runs, started), *old in found:
+        verb = "run" if runs else "started with" if runs is None and started else None
+        if verb or any(old):
+            groups.setdefault((verb, any(old)), []).append(name)
+    for (verb, old), names in sorted(groups.items(), key=lambda item: (item[0][0] or "~", item[0][1])):
+        names, one = sorted(names), len(names) == 1
         which = names[0] if one else "NAME"
         list_ = "" if one else f" NAME: {', '.join(names[:8])}{' and more' if len(names) > 8 else ''}."
+        run = "runs" if one else "run"
+        what = f"{run if verb == 'run' else verb} {kernel}" if verb else f"{run} {router}"
+        if verb and old:
+            what += f", and {run} {router}" if verb != "run" else f" and {router}"
+        more = ""
+        if verb == "started with":
+            more = f" The lease timer has not looked at the running {'kernel' if old else 'one'} since."
+            more += "" if old else " If this line stays:"
         lines.append(
-            f"{'1 guest' if one else f'{len(names)} guests'} {'runs' if one and verb == 'run' else verb} a kernel that "
-            f"can show old memory in a mapped file.{more} dot_bridge compute guest restart {which} ends "
-            f"{'its' if one else 'the'} programs in the guest and starts the new one.{list_}"
+            f"{'1 guest' if one else f'{len(names)} guests'} {what}.{more} dot_bridge compute guest restart {which} ends "
+            f"{'its' if one else 'the'} programs in the guest and starts the new {'ones' if verb and old else 'one'}."
+            f"{list_}"
         )
     return lines
 

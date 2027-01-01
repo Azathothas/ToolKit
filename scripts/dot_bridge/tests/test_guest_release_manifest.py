@@ -62,3 +62,18 @@ def test_alternate_router(tmp_path, monkeypatch):
         release_cache.bake_router(tmp_path, manifest.replace("PodUtils", "another"))
     release_cache.bake_router(tmp_path, manifest)
     assert calls == [URL, alternate]
+
+
+def test_a_bake_never_takes_the_previous_router(tmp_path, monkeypatch):
+    calls = []
+
+    def fetch(url, target):
+        calls.append(url)
+        raise subprocess.CalledProcessError(22, "curl")
+
+    monkeypatch.setattr(release_cache, "download", fetch)
+    manifest = (VM / "kit.pin").read_text()
+    with pytest.raises(release_cache.ReleaseUnavailable, match="Could not fetch"):
+        release_cache.bake_router(tmp_path, manifest)
+    assert calls == [URL, ALTERNATE] and not list(tmp_path.iterdir())
+    assert release_cache.wanted(manifest)["podnet"] == (DIGEST, URL)

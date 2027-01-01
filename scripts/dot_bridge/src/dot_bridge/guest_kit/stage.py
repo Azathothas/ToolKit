@@ -175,16 +175,26 @@ def stage(handle, public, payload, net, known, *, report_kit=False):
         }
         if net == "podnet":
             files["podnet"] = "PODNET"
+        try:
+            fetched = own(directory(lease, "fetched"))  # release_cache.fetch_missing puts a file there by its digest.
+        except FileNotFoundError:
+            fetched = None
         for name, key in () if running else files.items():
-            if name == "podnet" and held(inbox, name) == pins["PIN_PODNET"]:
-                continue  # The lease already has the current router, whatever its snapshot was baked with.
+            if name == "podnet":  # Always the current one, whatever the snapshot was baked with.
+                digest = pins["PIN_PODNET"]
+                if held(inbox, name) == digest:
+                    continue
+                if fetched is not None and held(fetched, digest) == digest:
+                    with os.fdopen(os.open(digest, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fetched), "rb") as stream:
+                        put(inbox, name, stream, digest, 0o700)
+                    continue
             if name in newer:
                 put(inbox, name, io.BytesIO(newer[name]), pins["PIN_" + key], 0o700)
                 continue
             try:
                 with source(name) as stream:
                     digest = pins["PIN_" + key]
-                    if key in {"SETUP_SH", "KIT_PIN", "PODNET"}:
+                    if key in {"SETUP_SH", "KIT_PIN"}:
                         accepted = {digest, pins.get("PIN_" + key + "_PREVIOUS")}
                         accepted.update(v for k, v in pins.items() if k.startswith("PIN_" + key + "_PACKAGED_"))
                         actual = hashlib.file_digest(stream, "sha256").hexdigest()
