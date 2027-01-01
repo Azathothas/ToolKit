@@ -250,6 +250,76 @@ def test_a_start_names_the_foreign_timer_and_goes_on_after_its_end(first, monkey
     assert code == 0 and out["state"] == "ready" and "warning" not in out, out
 
 
+def stored(first, monkeypatch, change, *, late=False):
+    """Another process, for example an app from before an update, stores `change` when the checks have passed: while
+    `up` waits for the timer, or `late`, between its last look and its last store."""
+    ticks, prove, left = admission.wait_for_timer, admission.live_proof, [change]
+
+    def write():
+        if left:
+            row = first.m.record(HANDLE)
+            left.pop()(row)
+            first.m._store(HANDLE, row)
+
+    def tick(manager, worker, timer):
+        ticks(manager, worker, timer)
+        if not late:
+            write()
+        return manager.record(worker)
+
+    def proof(*args, **kwargs):
+        seen = prove(*args, **kwargs)
+        if late and first.m.record(HANDLE)["compute"].get("checks_completed_at"):
+            write()
+        return seen
+
+    monkeypatch.setattr(admission, "wait_for_timer", tick)
+    monkeypatch.setattr(admission, "live_proof", proof)
+    return left
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["in the wait", "before the store"])
+def test_a_start_goes_on_when_another_process_looked_at_the_same_machine(first, monkeypatch, late):
+    """Seen live on 1 January: `up --resume` had passed every check in four minutes, then "retry the same command"."""
+
+    def look(row):
+        member, now = row["compute"], admission.time.time()
+        member.update(
+            network_hours={"1": {"at": now}},
+            network_cursor={"boot": "b", "guest_at": 1},
+            checks_completed_at=now,
+            checks={k: {**v, "at": now} for k, v in member["checks"].items()},
+            warned_deadline=1,
+        )
+
+    left = stored(first, monkeypatch, look, late=late)
+    out, code = first.up()
+    assert not left and code == 0 and out["state"] == "ready" and first.passes == 1, out
+    saved = first.m.record(HANDLE)["compute"]
+    assert saved["admission"] == "admitted" and saved["network_cursor"] == {"boot": "b", "guest_at": 1}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda row: row.update(environment_id="another-machine"),
+        lambda row: row["compute"].update(ssh={**row["compute"]["ssh"], "host_fingerprint": "SHA256:another"}),
+        lambda row: row["compute"].update(uml_identity={"machine_id": "f" * 32}),
+        lambda row: row["compute"].update(guest_options={"net": "passt"}),
+        lambda row: row["compute"].update(guest_stopped=True),
+        lambda row: row["compute"].update(admission_revision=row["compute"].get("admission_revision", 0) + 1),
+        lambda row: row["compute"].update(a_field_that_nobody_knows=1),
+    ],
+    ids=["machine", "host key", "guest", "options", "stopped", "refusal", "unknown"],
+)
+def test_a_start_never_goes_on_over_a_real_change(first, monkeypatch, change):
+    monkeypatch.setattr(admission.time, "sleep", lambda seconds: None)
+    left = stored(first, monkeypatch, change)
+    out, code = first.up()
+    assert not left and code == 1 and out["state"] != "ready", out
+    assert first.m.record(HANDLE)["compute"].get("admission") != "admitted"
+
+
 def given_up(first, monkeypatch, minutes):
     """`compute up --keep` ended without a visit of the timer. So long ago its checks passed, and the timer is back."""
     with monkeypatch.context() as patch:

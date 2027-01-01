@@ -1176,16 +1176,38 @@ PARALLEL = (
     "guest_kernel",
     "guest_fetch",
     "guest_fetch_failed",
+    "network_history",
+    "network_cursor",
+    "network_hours",
+)
+
+# What a look at this same machine by another process stores, for example by an app from before an update. A pass that
+# has just ended reads it and goes on. Not in this list: the machine, its guest, their keys and what the user asked for.
+OF_ANOTHER_LOOK = (
+    "admission",
+    "admitted_at",
+    "checks",
+    "checks_completed_at",
+    "core_checks",
+    "tool_checks",
+    "routes",
+    "relay_due",
+    "podportal",
+    "platform_key_of_last_boot",
+    "platform_port22_wildcard",
+    "host_setup",
+    "tailnet_wish",
+    "warned_deadline",
 )
 
 
-def _authority(row):
+def _authority(row, beside=()):
     # A change outside the timer/checkpoint and independently issued proof/tickets requires a fresh decision.
-    member = {k: v for k, v in row["compute"].items() if k not in PARALLEL}
+    member = {k: v for k, v in row["compute"].items() if k not in PARALLEL and k not in beside}
     return {**row, "compute": member}
 
 
-def current_observation(manager, worker, sampled, *, replacement=False, observed_grant=None, evidence=None):
+def current_observation(manager, worker, sampled, *, replacement=False, observed_grant=None, evidence=None, beside=()):
     if evidence is not None:
         replacement = isinstance(evidence.failure, compute_session.Replaced)
     current = manager.record(worker)
@@ -1202,7 +1224,11 @@ def current_observation(manager, worker, sampled, *, replacement=False, observed
         raise LeaseRowChanged("Compute generation changed.", code="environment_unverified")
     if observed_grant is not None:
         shorten_grant(manager, worker, current, observed_grant)
-    valid = replacement or (evidence is not None and evidence.invalidates) or _authority(current) == _authority(sampled)
+    valid = (
+        replacement
+        or (evidence is not None and evidence.invalidates)
+        or _authority(current, beside) == _authority(sampled, beside)
+    )
     if not valid and evidence is not None and evidence.grant is not None:
         # A changed check fences a successful read. Its independently observed
         # shorter deadline still binds this machine at the sampled revision.
@@ -1807,7 +1833,7 @@ def wait_for_timer(manager, worker, timer):
 
 def commit(manager, worker, before):
     """Admit the generation only with a complete core pass and a current profile timer."""
-    row = current_observation(manager, worker, before)
+    row = current_observation(manager, worker, before, beside=OF_ANOTHER_LOOK)
     member = row["compute"]
     require(
         member.get("admission_revision", 0) == before["compute"].get("admission_revision", 0),
@@ -1859,6 +1885,18 @@ def commit(manager, worker, before):
     member["core_checks"], member["tool_checks"] = check_groups(member, member["checks"])
     manager._store(worker, row)
     return row
+
+
+def commit_beside_others(manager, worker, before):
+    """`commit`, again if another process stored something in between. The pass before it took minutes. A machine, a
+    guest, an end or a replacement that changed is refused each time, and a refusal of the admission at once."""
+    for attempt in range(1, compute_lifecycle.ROW_CHANGE_TRIES + 1):
+        try:
+            return commit(manager, worker, before)
+        except LeaseRowChanged as exc:
+            if isinstance(exc, AdmissionChanged) or attempt == compute_lifecycle.ROW_CHANGE_TRIES:
+                raise
+        time.sleep(0.2 * attempt)
 
 
 def end_certification(manager, worker):
@@ -2464,7 +2502,7 @@ def launched(manager, args):
             say("checks passed; waiting for the first visit of the lease timer")
             if wait_for_timer(manager, worker, timer) is None:
                 return fenced(manager, worker), 1
-            row = commit(manager, worker, before)
+            row = commit_beside_others(manager, worker, before)
         else:
             row = manager.record(worker)
             if row is None:
