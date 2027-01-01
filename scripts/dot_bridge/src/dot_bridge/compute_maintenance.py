@@ -50,6 +50,8 @@ EMPTY_LOOKS = 2  # So many looks in a row have to find no lease before the timer
 # How long the visits may take to end after an update. A guest that boots right now cannot be interrupted.
 HAND_OVER_S = 120
 SUCCESSOR_S = 60
+FOREIGN_S = 2  # A publication can make the own timer look foreign for a moment.
+STARTS = 3  # So many timers are started one after the other, while nobody holds the lock.
 HAND_OVER_AGAIN_S = 300
 _in_timer = False
 
@@ -385,8 +387,9 @@ def restart_due(home, visits):
         return False
 
 
-def timer_will_stay(owner, home, *, compatible):
-    """A foreign timer, or the selected successor of a command that started before publication."""
+def timer_place(owner, home):
+    """Where another copy of the timer runs from: "elsewhere" in another installation, "selected" in the release that
+    this one has chosen by now. None for anything else."""
     from .release_layout import VERSIONS, install_root, selected
 
     with suppress(OSError, ValueError):
@@ -395,11 +398,12 @@ def timer_will_stay(owner, home, *, compatible):
             if (prefix / "pyvenv.cfg").is_file():
                 root = install_root()
                 if install_root(prefix) != root:
-                    return True
-                if compatible and prefix != Path(sys.prefix):
+                    return "elsewhere"
+                if prefix != Path(sys.prefix):
                     tag = selected(root / VERSIONS)
-                    return prefix == (root / VERSIONS / tag / "tools/dot-bridge" if tag else root)
-    return False
+                    if prefix == (root / VERSIONS / tag / "tools/dot-bridge" if tag else root):
+                        return "selected"
+    return None
 
 
 def held_original(owner, home):
@@ -419,11 +423,25 @@ def held_original(owner, home):
     return False
 
 
-def before_purchase(home, say):
-    """Let a released timer finish its renewals and yield its lock before dispatching a new guest."""
+def may_look_after(owner, home):
+    """This timer can take a machine of this program, whoever started it and from whichever copy of the release."""
     from .compute_draft import SCHEMA
-    from .compute_session import command_text
     from .distribution import running_build
+
+    if owner.get("schema") != SCHEMA:
+        return False
+    if owner.get("version") == __version__:
+        return owner.get("build") == running_build() or timer_place(owner, home) is not None
+    return held_original(owner, home)
+
+
+def before_purchase(home, say):
+    """Return when a timer runs that can look after a new machine, or when none ever ran or the last one ended in
+    order: the purchase starts it then.
+
+    An update publishes, hands over, ends and starts timers while this looks. One look can fall between two of these
+    steps, so only a timer that fits ends the wait, or a state that lasts, or a start that the system refuses."""
+    from .compute_session import command_text
     from .install_mcp import launcher_command
 
     lock = timer_lock(home)
@@ -435,48 +453,42 @@ def before_purchase(home, say):
                 return
     except Timeout:
         pass  # The timer still holds its lock. An unlocked note can also be a handover in progress.
-    began = time.monotonic()
-    until = began + HAND_OVER_S + 2 * PASS_S + SUCCESSOR_S
-    deadline = current_deadline()
-    if deadline is not None:
+    until = time.monotonic() + HAND_OVER_S + 2 * PASS_S + SUCCESSOR_S
+    if (deadline := current_deadline()) is not None:
         until = min(until, deadline)
-    child = ended = None
-    announced = False
+    child = seen = None
+    starts, lasts_since, fault, announced = 0, 0.0, "", False
     while True:
         owner = holder(lock.lock_file)
-        if owner and owner.get("action") == "lease timer":
-            compatible = owner.get("version") == __version__ and owner.get("schema") == SCHEMA
-            if compatible and owner.get("build") == running_build():
-                return
-            if owner.get("schema") == SCHEMA and held_original(owner, home):
-                return
-            if timer_will_stay(owner, home, compatible=compatible):
-                if compatible:
-                    return  # The same timer release in a different prefix has a different file fingerprint.
-                break
-        elapsed = time.monotonic() - began
-        if time.monotonic() >= until:
+        if owner and owner.get("action") != "lease timer":
+            owner = None
+        if owner and may_look_after(owner, home):
+            return
+        foreign = bool(owner) and timer_place(owner, home) == "elsewhere"
+        held = bool(owner) or alive(home)
+        starting = child is not None and child.poll() is None
+        now = time.monotonic()
+        if seen != (state := (owner and owner["pid"], foreign, held, starting, starts)):
+            seen, lasts_since = state, now
+        lasted = now - lasts_since
+        if now >= until or (foreign and lasted >= FOREIGN_S) or (held and not owner and lasted > 2 * PASS_S):
             break
-        if not owner and elapsed > 2 * PASS_S and alive(home):
-            break  # A timer that has not identified itself cannot authorize a purchase.
+        if not held and (not starts or (not starting and lasted >= PASS_S)):
+            if starts == STARTS:
+                break
+            try:
+                child = spawn(home)
+            except OSError as exc:
+                fault = f" ({exc})"
+                break
+            starts += 1
         if not announced:
             say("Waiting for lease timer handover before allocating a machine.")
             announced = True
-        if not alive(home):
-            if child is None:
-                try:
-                    child = spawn(home)
-                except OSError:
-                    break
-            elif child.poll():
-                break  # It failed.
-            elif child.returncode == 0:
-                # It ended in order: a switch of the release replaced it, and its successor takes the lock in a moment.
-                until = min(until, (ended := ended or time.monotonic()) + SUCCESSOR_S)
         time.sleep(0.2)
 
     command = [launcher_command(), "--codex-home", str(home.resolve()), "compute", "autostart"]
-    if owner and owner.get("action") == "lease timer":
+    if owner:
         next_argv = [*command, "stop"]
         detail = (
             f"Lease timer process {owner['pid']} has not handed this profile to {__version__}. No machine was requested. "
@@ -488,7 +500,7 @@ def before_purchase(home, say):
         detail = f"The timer lock for {home} has no verified owner. No machine was requested. Identify the process with {find}."
     else:
         next_argv = [*command, "check"]
-        detail = f"The replacement lease timer did not start. No machine was requested. Run {command_text(next_argv)}."
+        detail = f"The replacement lease timer did not start{fault}. No machine was requested. Run {command_text(next_argv)}."
     raise BridgeError(detail, code="lease_busy", details={"reason": "lease_timer_incompatible", "next_argv": next_argv})
 
 

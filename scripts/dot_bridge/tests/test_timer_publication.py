@@ -203,39 +203,3 @@ def test_held_original_024_can_serve_a_new_purchase(windows, tmp_path, monkeypat
         python = tmp_path / "other/Scripts/python.exe"
         with pytest.raises(BridgeError):
             timer.before_purchase(tmp_path, pytest.fail)
-
-
-@pytest.mark.parametrize("code, comes", [(0, True), (0, False), (1, True)])
-def test_a_purchase_waits_for_the_successor_of_the_timer_it_started(tmp_path, monkeypatch, code, comes):
-    """The timer that the command starts can be replaced at once by a release switch. It hands over and ends."""
-    from dot_bridge import __version__
-    from dot_bridge.compute_draft import SCHEMA
-    from dot_bridge.errors import BridgeError
-
-    clock = [1000.0]
-    monkeypatch.setattr(timer.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(timer.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
-    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
-    lock = timer.timer_lock(tmp_path)
-    timer.compute_record.note_path(lock.lock_file).write_text("{}")
-    started = []
-    child = SimpleNamespace(returncode=None)
-
-    def poll():
-        if clock[0] > started[0] + 1:
-            child.returncode = code
-        return child.returncode
-
-    child.poll = poll
-    monkeypatch.setattr(timer, "spawn", lambda home: started.append(clock[0]) or child)
-    successor = dict(action="lease timer", pid=7, schema=SCHEMA, version=__version__, build=distribution.running_build())
-    there = lambda: bool(started) and comes and clock[0] > started[0] + 4  # noqa: E731
-    monkeypatch.setattr(timer, "holder", lambda path: successor if there() else None)
-    monkeypatch.setattr(timer, "alive", lambda home: there())
-    if code == 0 and comes:
-        timer.before_purchase(tmp_path, lambda text: None)
-    else:
-        with pytest.raises(BridgeError, match="did not start"):
-            timer.before_purchase(tmp_path, lambda text: None)
-    waited = clock[0] - started[0]
-    assert len(started) == 1 and waited < (timer.SUCCESSOR_S + 3 if code == 0 else 3)

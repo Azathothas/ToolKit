@@ -1629,6 +1629,7 @@ test_profile_modes.py	169	test_lock_fallback_on_mount_without_flock_or_chmod	acq
 test_provider_bridge.py	436	test_client_disconnect_interrupts_the_turn_and_the_next_request_recovers	time.sleep	0.05
 test_provider_bridge.py	636	test_completed_room_stream_uses_the_dispatch_model	Harness(sse_keepalive_seconds)	0.0
 test_provider_bridge.py	649	test_completed_room_stream_writes_ready_events_together	Harness(sse_keepalive_seconds)	0.0
+test_purchase_orders.py	29	World.__init__	timer.time.sleep	replacement
 test_qa2_fix.py	38	test_mixed_batch	dict(timeout_s)	1.0
 test_qa2_fix.py	49	test_mixed_batch	tool(timeout)	0.0
 test_qa2_fix.py	73	test_mixed_batch	dict(timeout_s)	1.0
@@ -2092,7 +2093,6 @@ test_timer_handover.py	669	test_purchase_sees_the_published_timer_from_the_forwa
 test_timer_handover.py	675	test_purchase_sees_the_published_timer_from_the_forwarded_command	request_deadline(deadline)	0.0
 test_timer_liveness.py	82	test_resolver_obeys_deadline	time.monotonic() + offset	0.05
 test_timer_publication.py	196	test_held_original_024_can_serve_a_new_purchase	request_deadline(deadline)	0.0
-test_timer_publication.py	217	test_a_purchase_waits_for_the_successor_of_the_timer_it_started	timer.time.sleep	replacement
 test_timing_cases.py	8	test_imported_fixture_and_helper_are_attributed	embedded time.sleep	0.1
 test_timing_inventory.py	9	test_inventory_recognises_short_waits	embedded time.sleep	4.0
 test_timing_inventory.py	56	test_inventory_follows_helpers_and_deadline_expressions	embedded time.sleep	0.1
