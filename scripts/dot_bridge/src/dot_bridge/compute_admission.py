@@ -228,21 +228,17 @@ def certify(manager, worker, row, route, wrong, prepare):
         result = echo(observation, 100)
         require(result.returncode == 0 and result.stdout == nonce.encode(), "SSH login failed.")
     with phase(route, "wrong_key") as observation:
-        rejected = echo(observation, 15, identity=wrong)
+        rejected = echo(observation, 50, identity=wrong)
         if rejected.returncode == 0:
             raise BridgeError(
                 "The route accepted the wrong SSH client key.",
                 code="environment_unverified",
                 details={"reason": "wrong_client_key_accepted"},
             )
-        if not (
-            rejected.returncode == 255 and b"Permission denied (publickey" in rejected.stderr and not rejected.stdout
-        ):
-            raise BridgeError(
-                "The SSH connection ended without confirming rejection of the independent key.",
-                code="upstream_unavailable",
-                details={"reason": "key_refusal_unconfirmed"},
-            )
+        require(
+            rejected.returncode == 255 and b"Permission denied (publickey" in rejected.stderr and not rejected.stdout,
+            "The route did not refuse the independent wrong key.",
+        )
     with phase(route, "positive_control") as observation:
         probe = echo(observation, 30)
         require(

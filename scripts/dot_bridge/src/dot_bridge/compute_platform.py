@@ -619,8 +619,7 @@ def certify_instead(manager, worker, row, wrong, faults):
     from .compute_session import ticket
 
     passing = all(fault.get("error_class") == Outcome.TRANSIENT.value for fault in faults if "error_class" in fault)
-    lost_key_check = any(fault.get("phase") == "wrong_key" for fault in faults)
-    if PORTAL_COMES_BACK.get() and passing and not lost_key_check or program_argv(manager.home) is None:
+    if PORTAL_COMES_BACK.get() and passing or program_argv(manager.home) is None:
         return None
     local(manager, worker, row)
     token = issue(row["compute"], "certify")  # A route that was refused has ended the ticket of this pass.

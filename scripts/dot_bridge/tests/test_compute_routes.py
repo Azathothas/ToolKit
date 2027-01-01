@@ -1828,13 +1828,16 @@ def test_successful_session_skips_status_projection_but_refusal_keeps_it(lease, 
 
 
 def test_wrong_key_transport_loss_never_counts_as_rejection(monkeypatch):
+    """A refusal that needs 49 s still counts, and an end without one has the code of 0.2.5."""
     monkeypatch.setattr(session, "identity", lambda *a: {})
+    limits = []
 
     def ssh(*args, **options):
         if options.get("identity"):
+            limits.append(options["timeout"])
             return subprocess.CompletedProcess([], 255, b"", b"Connection closed")
         return subprocess.CompletedProcess([], 0, b"agent" if args[4][0] == "id" else args[4][-1].encode(), b"")
 
     monkeypatch.setattr(session, "ssh", ssh)
     result = admission.observe(lambda: admission.certify(None, HANDLE, {}, "portal", "wrong", lambda: None))
-    assert not result["ok"] and result["reason"] == "key_refusal_unconfirmed"
+    assert not result["ok"] and result["reason"] == "environment_unverified" and limits == [50]
