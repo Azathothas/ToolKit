@@ -198,13 +198,34 @@ def serve(peer, number):
         return subprocess.Popen(argv, stdin=peer, stdout=peer, stderr=subprocess.DEVNULL), log
 
 
+def holds_lock(pid, lock):
+    """A recorded daemon can still hold the original inode after the lock name is replaced."""
+    proc = Path(f"/proc/{pid}")
+    try:
+        for descriptor in (proc / "fd").iterdir():
+            with contextlib.suppress(OSError):
+                target = os.readlink(descriptor)
+                if target != str(lock) and not (target == f"{lock} (deleted)" and descriptor.stat().st_nlink == 0):
+                    continue
+                for line in door.read(proc / "fdinfo" / descriptor.name).splitlines():
+                    fields = line.split()
+                    if fields[:1] == ["lock:"] and fields[2:6] == ["FLOCK", "ADVISORY", "WRITE", str(pid)]:
+                        return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
 def running():
     """The process that holds the door, or None."""
-    program = TOP / "group_door.py"
+    program, lock = TOP / "group_door.py", TOP / "run.lock"
+    note = door.read(TOP / "runs").strip()
+    if (pid := door.door_pid(note, program, "run")) and holds_lock(pid, lock):
+        return pid
     # The daemon takes its exclusive flock before publishing runs. A lost note must not
     # hide the live door from shutdown or start a competing service.
     try:
-        info = (TOP / "run.lock").lstat()
+        info = lock.lstat()
     except FileNotFoundError:
         return None
     device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"

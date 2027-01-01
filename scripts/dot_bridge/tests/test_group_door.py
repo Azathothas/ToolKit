@@ -628,3 +628,24 @@ def test_recorded_group_command_must_own_the_daemon_lock(tmp_path, monkeypatch):
             assert group_door.running() is None
         finally:
             starter.communicate()
+
+
+def test_recorded_group_still_owns_its_unlinked_lock(tmp_path, monkeypatch):
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door, "TOP", tmp_path)
+    program = tmp_path / "group_door.py"
+    program.write_text(
+        "import fcntl, sys\nlock = open('run.lock', 'a')\nfcntl.flock(lock, fcntl.LOCK_EX)\n"
+        "print('locked', flush=True)\nsys.stdin.read()\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-IB", str(program), "run"], cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as group:
+        try:
+            assert group.stdout.readline() == b"locked\n"
+            (tmp_path / "runs").write_text(f"{group.pid}-{group_door.door.birth(group.pid)}")
+            (tmp_path / "run.lock").unlink()
+            assert group_door.running() == group.pid
+        finally:
+            group.communicate()
