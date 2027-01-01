@@ -775,7 +775,7 @@ class WorkerRegistry:
                 text = read_shared(self.path)
             except FileNotFoundError:
                 try:
-                    return _parse_registry(read_shared(self.backup))
+                    return self._copy()
                 except FileNotFoundError:
                     return {}
                 except _CorruptRegistry as exc:
@@ -788,9 +788,17 @@ class WorkerRegistry:
         except _CorruptRegistry as exc:
             return self._recover(str(exc), repair=repair)
 
+    def _copy(self):
+        """The rows of the copy. It can be from before a turn that runs now, and only the owner knows that none does."""
+        rows = _parse_registry(read_shared(self.backup))
+        for row in rows.values():
+            if row.get("status") == "idle" and row.get("owner"):
+                row["status"] = "active"
+        return rows
+
     def _recover(self, reason: str, *, repair=True) -> dict[str, dict[str, Any]]:
         try:
-            rows = _parse_registry(read_shared(self.backup))
+            rows = self._copy()
         except (OSError, _CorruptRegistry, BridgeError) as exc:
             raise BridgeError(
                 f"Worker registry is damaged ({reason}) and has no usable backup. Preserve it for recovery.",
@@ -842,20 +850,22 @@ class WorkerRegistry:
                     and rows[key].get("thread_id") != old.get("thread_id")
                 ):
                     rows[key_hash("retired:" + old["archive_claim"])] = old
-            self._save(rows, previous)
+            self._save(rows)
 
-    def _copy_due(self, rows, previous):
-        if {k: _owned(row) for k, row in rows.items()} != {k: _owned(row) for k, row in previous.items()}:
-            return True
+    def _copy_due(self, rows):
+        # Compared with the copy itself, so a write that failed is made up by the next save.
         try:
-            return not 0 <= time.time() - self.backup.stat().st_mtime < COPY_S
-        except OSError:
+            copy = _parse_registry(read_shared(self.backup))
+            age = time.time() - self.backup.stat().st_mtime
+        except (OSError, UnicodeError, _CorruptRegistry, BridgeError):
             return True
+        owners = [{key: _owned(row) for key, row in found.items()} for found in (rows, copy)]
+        return owners[0] != owners[1] or not 0 <= age < COPY_S
 
-    def _save(self, rows, previous):
+    def _save(self, rows):
         payload = {"schema_version": REGISTRY_SCHEMA_VERSION, "workers": rows}
         _atomic_write_json(self.path, payload)
-        if not self._copy_due(rows, previous):
+        if not self._copy_due(rows):
             return
         # The primary is the commit point. Never compensate a committed fork or spare transfer.
         try:

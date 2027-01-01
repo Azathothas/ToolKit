@@ -6,9 +6,14 @@ import os
 import sys
 import time
 from collections import Counter
+from unittest.mock import Mock
+
+import pytest
 
 from dot_bridge import model_health, worker_plane
+from dot_bridge.errors import BridgeError
 from test_limit_wait import CAP, PATH, clock, completed, h, person  # noqa: F401
+from test_worker_plane import FakeAsb, FakeBackend, make_pool, notif
 
 
 def record_forced(monkeypatch, rows):
@@ -88,6 +93,51 @@ def test_the_copy_of_the_registry_follows_each_owner_and_is_forced(tmp_path, mon
     assert copies("a", turns=4) == 0
     registry.path.write_bytes(b"")
     assert registry.load()["a"]["turns"] == 3 and registry.recovered
+
+
+def test_a_copy_that_failed_is_made_up_by_the_next_save(tmp_path, monkeypatch):
+    registry = worker_plane.WorkerRegistry(tmp_path)
+    registry.update("a", lambda _: dict(thread_id="t1", status="idle", owner="me"))
+    real = worker_plane._atomic_write_json
+
+    def refused(path, payload):
+        if path == registry.backup:
+            raise PermissionError("another program has it open")
+        real(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker_plane, "_atomic_write_json", refused)
+        patch.setattr(type(registry.backup), "unlink", Mock(side_effect=PermissionError("open")))
+        registry.update("b", lambda _: dict(thread_id="t2", status="active", owner="me"))
+    assert "b" not in json.loads(registry.backup.read_text())["workers"]
+    registry.update("a", lambda row: dict(row, turns=1))
+    assert json.loads(registry.backup.read_text())["workers"]["b"]["thread_id"] == "t2"
+
+
+def test_an_older_copy_never_gives_a_worker_away_during_its_turn(tmp_path):
+    asb, backend = FakeAsb(), FakeBackend()
+    options = dict(source_originators=("orbit_cca", "orbit_cca_web"), tool_deadline_s=900)
+    ours, other = (make_pool(tmp_path, backend, asb, **options) for _ in range(2))
+    wanted = dict(
+        model="gpt-6.3-astra", effort=None, context_window=272000, tools=[], developer_instructions="stay in one thread"
+    )
+    session = ours.acquire("conversation", **wanted)
+    asb.script = lambda thread, turn, text: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="half of the answer")
+    ]
+    turn = session.start_turn("work", model="gpt-6.3-astra", effort=None)
+    try:
+        (row,) = json.loads(ours.registry.backup.read_text())["workers"].values()
+        assert row["status"] == "idle"  # The copy is from before the turn.
+        ours.registry.path.write_bytes(b"{")
+        with pytest.raises(BridgeError) as refusal:
+            other.acquire("conversation", **wanted)
+        assert refusal.value.code == "busy"
+        assert len(asb.added) == 1
+    finally:
+        turn.interrupt()
+        ours.close()
+        other.close()
 
 
 def test_a_working_model_is_noted_once_a_minute(tmp_path, monkeypatch):
