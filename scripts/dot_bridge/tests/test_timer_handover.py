@@ -630,3 +630,47 @@ print(Leases.check(Path(sys.argv[1]), None)["timer"])
         if first.poll() is None:
             first.terminate()
             first.wait(30)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX first installation publication")
+def test_purchase_sees_the_published_timer_from_the_forwarded_command(tmp_path, monkeypatch):
+    from dot_bridge import __version__
+    from dot_bridge.compute_draft import SCHEMA
+    from dot_bridge.upstream import request_deadline
+
+    anchor = tmp_path / "tools/dot-bridge"
+    tag = f"dot-bridge-v{__version__}"
+    forwarded = anchor / VERSIONS / tag / "tools/dot-bridge"
+    forwarded.mkdir(parents=True)
+    (anchor / VERSIONS / "current").write_text(tag)
+    published = anchor / ".bridge-first/release-new/tools/dot-bridge"
+    public = tmp_path / "bin/dot_bridge"
+    public.parent.mkdir()
+    for prefix in (anchor, published):
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "bin/dot_bridge").touch()
+        (prefix / "pyvenv.cfg").touch()
+        (prefix / "uv-receipt.toml").write_text(f"[[tool.entrypoints]]\ninstall-path = {json.dumps(str(public))}\n")
+    # The command entered the selected release before the first installation was published.
+    monkeypatch.setattr(sys, "prefix", str(forwarded))
+    monkeypatch.setattr(distribution, "running_build", lambda: "forwarded")
+    pivot = anchor / ".bridge-first/commands"
+    pivot.symlink_to(published / "bin", target_is_directory=True)
+    public.symlink_to(pivot / "dot_bridge")
+    monkeypatch.setattr(maintenance, "timer_python", lambda owner, home: published / "bin/python")
+
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    lock = maintenance.timer_lock(tmp_path)
+    with (
+        lock,
+        compute_record.noted(lock.lock_file, "lease timer", schema=SCHEMA, version=__version__, build="published"),
+    ):
+        # The successor got the lock before the command next polled. That poll must authorize the purchase.
+        with request_deadline(0):
+            maintenance.before_purchase(tmp_path, pytest.fail)
+        # If another pin supersedes that timer, the same version and schema no longer suffice.
+        versions = published / VERSIONS
+        versions.mkdir()
+        (versions / "current").write_text(tag)
+        with request_deadline(0), pytest.raises(BridgeError, match="has not handed"):
+            maintenance.before_purchase(tmp_path, pytest.fail)

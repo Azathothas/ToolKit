@@ -385,14 +385,20 @@ def restart_due(home, visits):
         return False
 
 
-def timer_from_other_installation(owner, home):
-    """Released timers have no version in their note. Only our own release switch can wake one."""
-    from .release_layout import install_root
+def timer_will_stay(owner, home, *, compatible):
+    """A foreign timer, or the selected successor of a command that started before publication."""
+    from .release_layout import VERSIONS, install_root, selected
 
     with suppress(OSError, ValueError):
         if python := timer_python(owner, home):
             prefix = python.parent.parent
-            return (prefix / "pyvenv.cfg").is_file() and install_root(prefix) != install_root()
+            if (prefix / "pyvenv.cfg").is_file():
+                root = install_root()
+                if install_root(prefix) != root:
+                    return True
+                if compatible and prefix != Path(sys.prefix):
+                    tag = selected(root / VERSIONS)
+                    return prefix == (root / VERSIONS / tag / "tools/dot-bridge" if tag else root)
     return False
 
 
@@ -444,9 +450,9 @@ def before_purchase(home, say):
                 return
             if owner.get("schema") == SCHEMA and held_original(owner, home):
                 return
-            if timer_from_other_installation(owner, home):
+            if timer_will_stay(owner, home, compatible=compatible):
                 if compatible:
-                    return  # The same timer release installed elsewhere has a different file fingerprint.
+                    return  # The same timer release in a different prefix has a different file fingerprint.
                 break
         elapsed = time.monotonic() - began
         if time.monotonic() >= until:
