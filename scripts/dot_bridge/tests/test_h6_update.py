@@ -1159,9 +1159,9 @@ def test_pin_to_the_cloud_skill_keeps_the_receipt_for_the_compute_skill(tmp_path
         patch.setattr(documentation, "bundle", lambda *_: earlier)
         update_clients.repair([str(home)], str(launcher), True, False, False)
     assert json.loads(manifest.read_bytes())[name] == original
-    assert (home / name).read_text() == docs[name]
+    assert (home / name).read_text(encoding="utf-8") == docs[name]
     assert documentation.refresh(home, preview=True)[name]["status"] == "current"
-    (home / name).write_text(docs[name] + "a local edit")
+    (home / name).write_text(docs[name] + "a local edit", encoding="utf-8")
     assert documentation.refresh(home, preview=True)[name]["status"] == "modified"
 
 
