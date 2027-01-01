@@ -10,6 +10,16 @@ from .compute_session import alias_of
 from .env_access import Environments
 
 
+def skipped(profile, name, handle, why):
+    return {
+        "name": f"{profile}/{name}",
+        "handle": handle,
+        "exit_code": 0,
+        "skipped": True,
+        "detail": f"Skipped: {why}",
+    }
+
+
 def extend_kept(context, args):
     profiles = {profile.codex_home: profile.name for profile in context.discovered}
     profiles.setdefault(context.codex_home, context.name)
@@ -18,7 +28,8 @@ def extend_kept(context, args):
         names = {}
         try:
             errors = {}
-            rows = Environments(home, None, None).records(errors=errors)
+            local = Environments(home, None, None)
+            rows = local.records(errors=errors)
             for key, reason in errors.items():
                 results.append(dict(name=f"{profile}/{key}", exit_code=1, reason=reason))
             now = service_time()
@@ -42,7 +53,17 @@ def extend_kept(context, args):
                     and not other_build(row)
                     and active
                 ):
-                    names[handle] = alias_of(member) or handle
+                    name = alias_of(member) or handle
+                    if (
+                        local._stop_request(handle).exists()
+                        or row.get("release_pending")
+                        or member.get("replacement_old")
+                        or member.get("replacement_retire")
+                    ):
+                        why = f"its end or replacement has begun. For this one alone: compute extend {name} --to-most."
+                        results.append(skipped(profile, name, handle, why))
+                    else:
+                        names[handle] = name
             if not names:
                 continue
 

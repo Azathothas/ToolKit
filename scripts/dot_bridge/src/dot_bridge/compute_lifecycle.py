@@ -1028,6 +1028,7 @@ def ends_table(report):
         ends, left = row.get("service_expires_at"), row.get("remaining_seconds")
         done = "already at the most" if row.get("reason") == AT_MOST else "ok"
         result = done if not row["exit_code"] else row.get("reason") or row.get("state") or "failed"
+        result = "skipped" if row.get("skipped") else result
         return (
             row["name"],
             row.get("previous_expires_at") or "-",
