@@ -24,7 +24,8 @@ def test_extend_only_kept_leases_in_own_profiles(tmp_path, monkeypatch, capsys):
             )
             records[worker] = dict(mode="draft", state="running", compute=member)
         path.write_text(json.dumps(records))
-    calls = []
+    calls, timers = [], []
+    monkeypatch.setattr("dot_bridge.compute_maintenance.spawn", lambda home: timers.append(home.name) or object())
 
     def extend(manager, handle, ttl=None):
         assert manager.asb.auth.codex_home == manager.home
@@ -38,6 +39,7 @@ def test_extend_only_kept_leases_in_own_profiles(tmp_path, monkeypatch, capsys):
     rc = cli.main(["--codex-home", str(tmp_path / "first"), "--json", "compute", "extend", "--all", "--to-most"])
     report = json.loads(capsys.readouterr().out)
     assert rc == 1 and len(report["machines"]) == 4
+    assert sorted(timers) == sorted(profiles)
     assert sorted(calls) == sorted((n, h) for n in profiles for h in handles[::3])
     assert sum(r["exit_code"] for r in report["machines"]) == 1
 

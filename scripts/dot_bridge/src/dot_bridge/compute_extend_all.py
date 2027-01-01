@@ -7,6 +7,7 @@ from .auth import AuthManager
 from .backend import DotsBackendClient
 from .compute_admission import prefix
 from .compute_draft import other_build, service_time
+from .compute_maintenance import ensure_for_leases
 from .compute_session import alias_of
 from .env_access import Environments
 from .msys_paths import bridge_command
@@ -76,6 +77,7 @@ def extend_kept(context, args):
                         names[handle] = name
             if not names:
                 continue
+            ensure_for_leases(local, records=rows)
 
             def extend(manager, handle):
                 try:

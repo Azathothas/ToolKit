@@ -483,12 +483,12 @@ def before_purchase(home, say):
     raise BridgeError(detail, code="lease_busy", details={"reason": "lease_timer_incompatible", "next_argv": next_argv})
 
 
-def ensure_for_leases(manager):
+def ensure_for_leases(manager, *, records=None):
     """Before a command that relies on it: start a missing timer, if this profile has a lease to look after."""
     from .compute_revive import entries
 
     try:
-        if (rows := Visits(lambda: manager).leases()) or entries(manager.home):
+        if (rows := Visits(lambda: manager).leases(records)) or entries(manager.home):
             return ensure(manager.home, rows)
     except Exception:  # noqa: BLE001
         pass  # The command itself reports what is wrong with the lease.
@@ -715,14 +715,16 @@ class Visits:
         self.outage = None  # Since when the service restarts machines of this home, one after the other.
         self.signed_out = {}  # Leases that wait for a new sign-in: the auth.json that the service refused.
 
-    def leases(self):
+    def leases(self, records=None):
         from .compute_draft import other_build
 
         manager = self.manager()
         self.home = manager.home
+        if records is None:
+            records = manager.records(errors={})
         return {
             worker: row
-            for worker, row in manager.records(errors={}).items()
+            for worker, row in records.items()
             if isinstance(row.get("compute"), dict) and "admission" in row["compute"] and not other_build(row)
         }
 

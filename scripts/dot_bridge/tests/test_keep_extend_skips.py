@@ -31,6 +31,7 @@ def run(tmp_path, monkeypatch, capsys, answer, *, stop=False, grant=3600, words=
         calls.append(handle)
         return dict(answer), int(answer["reason"] != "lease_extended")
 
+    monkeypatch.setattr("dot_bridge.compute_maintenance.spawn", lambda home: None)
     monkeypatch.setattr(life, "compute_extend", extend)
     code = cli.main(["--codex-home", str(home), *words, "compute", "extend", "--all", "--to-most"])
     return code, calls, capsys.readouterr().out
