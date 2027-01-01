@@ -1046,3 +1046,18 @@ def test_expiry_guard_requires_the_handover_disk_identity(swapped, monkeypatch):
     monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
     finding = swap.compute_replace_old.check(swapped.manager, OLD, row, note)
     assert finding == "no verified replacement disk with a grant beyond this one"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The replacement workspace is on Linux")
+def test_late_internal_symlink_has_a_copyable_source(swapped, disks):
+    from dot_bridge import copy_files
+
+    project = disks[0][OLD] / "project"
+    (project / "latest").symlink_to("tracked")
+    result, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    machine = result["machines"][0]
+    assert code and machine["left_behind"]["changed_paths"] == ["project/latest"]
+    (command,) = machine["copy_commands"]
+    source = command.split("dev-old.dbr:/workspace/", 1)[1].split()[0]
+    rows = copy_files.inventory(disks[0][OLD] / source)
+    assert ["latest"] in [parts for parts, _, _ in rows]

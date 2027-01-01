@@ -415,7 +415,10 @@ def retirement_changes(root, manifest, expected, notice):
     sources = [name for name in changed if name in after]
     # Preserve a whole repository when a ref or a staged object changed. A folder can also cover many late files.
     if len(changed) > 3 or any(
-        ".git" in name.split("/") or (name.split("/", 1)[0] + "/HEAD") in after for name in sources
+        ".git" in name.split("/")
+        or (name.split("/", 1)[0] + "/HEAD") in after
+        or ("/" in name and (root / name).is_symlink())
+        for name in sources
     ):
         sources = sorted({name.split("/", 1)[0] for name in sources})
     return dict(changed=changed, sources=sources, copied=sorted(files.keys() - tops))
