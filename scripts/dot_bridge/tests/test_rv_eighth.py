@@ -308,3 +308,13 @@ def test_includes_outside_a_healthy_repository(machine, tmp_path, source):
     after = restored(machine, tmp_path)
     data = everything(after)
     assert MARK not in data and b"Chosen name" in data
+
+
+def test_a_private_include_keeps_its_credential_omission(machine, end):
+    app = pushed(machine.work / "app")
+    path = app / ".git/credentials"
+    path.write_text("[user]\n name = local\n")
+    git(app, "config", "include.path", "credentials")
+    ended, saved, rows = end()
+    assert not ended
+    assert (str(path), "credential", True) in rows

@@ -825,7 +825,9 @@ class Collection:
                     and not self.inside_remade(path.parent, tree)
                     and path.is_file()
                 )
-            if candidate and not self.exclusion(path):
+            if candidate and (why := self.exclusion(path)):
+                self.omit(path, *why)
+            elif candidate:
                 try:
                     info, data = read_included_settings(path, FILE_LIMIT)
                     name = f"git-config-include-{len(self.included) + 1}"
