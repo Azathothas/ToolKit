@@ -1915,7 +1915,6 @@ test_round3_core.py	198	test_room_fallback_survives_extraction_and_compact_pages
 test_round3_core.py	291	test_timeout_alias_and_compact_help	tool(timeout)	0.0
 test_round3_core.py	372	test_online_wait_reports_connecting_then_active	tool(timeout)	0.0
 test_round4_core.py	40	test_long_progress_keeps_redaction_context	time.sleep	0.01
-test_round4_core.py	48	test_long_progress_keeps_redaction_context	timeout	0.12
 test_round4_core.py	217	test_failed_spare_transfer_and_legacy_alias	other.gc(older_than_s)	0.0
 test_round4_core.py	552	test_direct_shell_gated_during_upload_and_setup_warning	wait	0.02
 test_round4_core.py	589	test_unrelated_stdio_roster_while_env_command_blocks	entered.wait	1.0
