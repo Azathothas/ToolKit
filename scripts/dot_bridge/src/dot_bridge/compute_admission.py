@@ -1896,10 +1896,11 @@ def commit(manager, worker, before):
     return row
 
 
-def commit_beside_others(manager, worker, before):
+def commit_beside_others(manager, worker, before, timer):
     """`commit`, again if another process stored something in between. The pass before it took minutes. A machine, a
     guest, an end or a replacement that changed is refused each time, and a refusal of the admission at once."""
     for attempt in range(1, compute_lifecycle.ROW_CHANGE_TRIES + 1):
+        wait_for_timer(manager, worker, timer)  # Newer checks of the other process need a visit after them, too.
         try:
             return commit(manager, worker, before)
         except LeaseRowChanged as exc:
@@ -2511,7 +2512,7 @@ def launched(manager, args):
             say("checks passed; waiting for the first visit of the lease timer")
             if wait_for_timer(manager, worker, timer) is None:
                 return fenced(manager, worker), 1
-            row = commit_beside_others(manager, worker, before)
+            row = commit_beside_others(manager, worker, before, timer)
         else:
             row = manager.record(worker)
             if row is None:
