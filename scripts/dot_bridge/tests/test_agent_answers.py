@@ -325,3 +325,24 @@ def test_a_server_tells_its_port_as_json(tmp_path, more):
         finally:
             server.kill()
             server.stdout.close()
+
+
+# --- answers that left out the one thing that mattered ---
+
+
+def test_a_missing_home_is_not_an_empty_one(tmp_path):
+    done = launch(tmp_path, "--codex-home", str(tmp_path / "absent"), "status", "--json")
+    answer = json.loads(done.stdout)
+    assert done.returncode == 0 and answer["profile_home"] == "missing" and "post-install" in answer["next_command"]
+    assert not (tmp_path / "absent").exists()
+    answer = json.loads(launch(tmp_path, "status", "--json").stdout)
+    assert "profile_home" not in answer
+    # The requests of a gateway are not in any of the three diagnostic files.
+    assert answer["gateway_access_log_file"].endswith("gateway-access.jsonl")
+
+
+def test_a_watcher_names_the_file_that_is_not_there(tmp_path):
+    (tmp_path / "one.jsonl").write_text("")
+    done = launch(tmp_path, "watch-codex", str(tmp_path / "one.jsonl"), str(tmp_path / "two.jsonl"), "--once", "--json")
+    answer = json.loads(done.stdout)
+    assert done.returncode == 1 and "two.jsonl" in answer["error"] and "one.jsonl" not in answer["error"]

@@ -5,6 +5,7 @@
   "log_file": "profile/.dot_bridge/logs/bridge.log",
   "gateway_log_file": "profile/.dot_bridge/logs/bridge.log",
   "mcp_log_file": "profile/.dot_bridge/logs/bridge.log",
+  "gateway_access_log_file": "profile/.dot_bridge/gateway-access.jsonl",
   "upstream_reachable": null,
   "connect_ms": {},
   "status": "partial",

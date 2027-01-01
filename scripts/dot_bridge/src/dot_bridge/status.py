@@ -313,12 +313,12 @@ def quick_status(argv):
 
 
 def first_setup(home):
-    """Give the setup command for an absent profile home."""
+    """Say that the profile home is absent, which is not the same as empty, and give the setup command."""
     if home.is_dir():
         return {}
     from .post_install import sign_in_step
 
-    return {"next_command": sign_in_step(home, None).command}
+    return {"profile_home": "missing", "next_command": sign_in_step(home, None).command}
 
 
 def wants_json(argv):
@@ -431,6 +431,8 @@ def status_screen(home, *, live=False):
         "log_file": str(reported_log_path(home)),
         "gateway_log_file": str(gateway_log_path(home)),
         "mcp_log_file": str(log_path(home)),
+        # Requests are here, one in each line. The three above hold diagnostics.
+        "gateway_access_log_file": str(root / "gateway-access.jsonl"),
         **last_sample(home),
         **sign_in,
         **first_setup(home),
