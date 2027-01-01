@@ -73,7 +73,7 @@ def test_hundred_failed_connections(tmp_path, monkeypatch):
 
     async def after_start(owner, name, row, port, child):
         # The connect deadline covers the exchange after the stand-in has spawned its proxy.
-        assert await child.stdout.readline() == b"ready\n"
+        assert await child.stdout.readline() == b"ready" + os.linesep.encode()
         return await exchange(owner, name, row, port, child)
 
     monkeypatch.setattr(supervisor.Supervisor, "exchange", after_start)

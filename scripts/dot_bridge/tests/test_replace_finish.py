@@ -1012,6 +1012,8 @@ def test_timer_uses_the_verified_manifest_after_git_refresh(swapped, disks, monk
 def test_retirement_reports_a_top_level_deletion_from_a_legacy_handover(swapped, disks):
     roots, _ = disks
     swapped.rows[OLD]["compute"]["replacement_old"].pop("handover_manifest")
+    for path in (roots[OLD] / "project").rglob("*"):
+        path.chmod(0o700)  # Windows deletes no read-only file, and Git makes its objects read-only.
     shutil.rmtree(roots[OLD] / "project")
     result, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
     assert code == 1 and OLD in swapped.rows
