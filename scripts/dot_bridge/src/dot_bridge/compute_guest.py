@@ -40,7 +40,7 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "821ea5469d0e47cada1763e4c1ac147b156eeca3c7936d5f3c00e961215305a6"  # PinnedSha256
+KIT_DIGEST = "3d49fe9eafafb1df3d3495afd1e28fe6b39dea67c6925a7b96039039872c8cae"  # PinnedSha256
 STAGE_DIGEST = "16d694ba0c2db56da475724c55ee3bafe2cc3376f079ce69e9c8c6cfc43b8d60"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
@@ -100,8 +100,8 @@ def route_settings(home, args):
     fallback = getattr(args, "guest_fallback", profile.get("guest_fallback", True))
     if getattr(args, "no_fallback", False):
         fallback = False
-    require(type(fallback) is bool, "Invalid guest_fallback. Use true or false.")
-    require(via in ("warp", "out"), "Invalid guest_via. Choose warp or out.")
+    require(type(fallback) is bool, "Invalid guest_fallback in config.toml. Use true or false.")
+    require(via in ("warp", "out"), "Invalid guest_via in config.toml. Choose warp or out.")
     require(getattr(args, "net", None) != "passt" or via != "warp", "WARP needs podnet. Omit --net passt.")
     return {"via": via, "fallback": fallback}
 
