@@ -5,7 +5,7 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_repair import running  # noqa: F401
 
-from dot_bridge import cli, compute_lifecycle as life, compute_maintenance as timer
+from dot_bridge import cli, compute_lifecycle as life, compute_maintenance as timer, runtime_env
 
 
 def test_profile_and_override(running):  # noqa: F811
@@ -57,6 +57,7 @@ def test_five_kept_for_two_days(running, monkeypatch, guest, lead):  # noqa: F81
     lowest = 21600
     for elapsed in range(0, 48 * 3600 + 1, timer.PASS_S):
         now = running.now[0] = start + elapsed
+        runtime_env.note_clock_offset(0, "date_header")  # Each answer of the service gives its time.
         lowest = min(lowest, *(row["compute"]["grant"] - now for row in rows.values()))
         visits.begin_renewals(rows, now)
     print(f"{guest=} {lead=} {lowest=} {counts=}")

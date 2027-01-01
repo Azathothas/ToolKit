@@ -297,6 +297,7 @@ def test_a_failed_start_by_the_user_leaves_the_guest_to_the_timer(monkeypatch, a
     from dot_bridge import compute_admission, compute_draft, compute_lifecycle, compute_session
 
     member = {"guest_options": {"net": "podnet", "fallback": False}, "admitted_at": 1, "admission": "admitted"}
+    member["guest_kit"] = guest.KIT_DIGEST
     member["guest_stopped"] = before
     manager = Mock()
     manager.record.return_value = {"state": "running", "compute": member}

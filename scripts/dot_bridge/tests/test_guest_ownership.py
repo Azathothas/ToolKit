@@ -868,6 +868,7 @@ def test_legacy_route_receipt_reads_disk_policy_without_restart(tmp_path, saved,
     digest = guest.kit_digest({"guest_up.py": hashlib.sha256(program.encode()).hexdigest()})
     monkeypatch.setattr(guest, "FILES", ["guest_up.py"])
     monkeypatch.setattr(guest, "known_kits", lambda member: [guest.KIT_DIGEST, digest])
+    monkeypatch.setattr(guest, "input_digests", lambda files: {"setup.sh": "0" * 64})  # Newer ones than it has.
     monkeypatch.setattr(guest, "local", lambda *args: None)
 
     def execute(manager, row, argv, timeout):
@@ -914,6 +915,7 @@ def test_verified_receipt_reads_only_the_active_network(tmp_path, active, expect
     digest = guest.kit_digest({"guest_up.py": hashlib.sha256(program.encode()).hexdigest()})
     monkeypatch.setattr(guest, "FILES", ["guest_up.py"])
     monkeypatch.setattr(guest, "known_kits", lambda member: [digest])
+    monkeypatch.setattr(guest, "input_digests", lambda files: {})
     monkeypatch.setattr(guest, "local", lambda *args: None)
 
     def execute(manager, row, argv, timeout):

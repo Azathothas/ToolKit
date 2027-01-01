@@ -203,7 +203,7 @@ def test_via_warp_restart_records_engine_and_way(monkeypatch, network, route):
     from dot_bridge import compute_admission, compute_draft, compute_lifecycle
 
     manager = Mock()
-    member = {"guest_options": {}, "guest_net": "passt"}
+    member = {"guest_options": {}, "guest_net": "passt", "guest_kit": guest.KIT_DIGEST}
     manager.record.return_value = {"state": "running", "compute": member}
     for module, name in [
         (guest, "operation"),

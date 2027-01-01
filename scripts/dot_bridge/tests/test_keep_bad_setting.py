@@ -11,7 +11,7 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_repair import running  # noqa: F401
 
-from dot_bridge import compute_admission, compute_autostart, compute_draft, compute_top, events
+from dot_bridge import compute_admission, compute_autostart, compute_draft, compute_top, events, runtime_env
 from dot_bridge import compute_lifecycle as life
 from dot_bridge import compute_maintenance as timer
 from dot_bridge.env_access import Environments
@@ -38,6 +38,8 @@ def test_every_kept_lease_is_renewed_over_seven_hours(tmp_path, monkeypatch, bad
     pc = SimpleNamespace(time=lambda: now[0], monotonic=lambda: mono + now[0] - start)
     for module in (compute_draft, life, timer, events):
         monkeypatch.setattr(module, "time", pc)
+    monkeypatch.setattr(runtime_env, "time", pc)
+    runtime_env.note_clock_offset(0, "date_header")
 
     class Task:
         def __init__(self, *, target, args, **options):
@@ -79,6 +81,7 @@ def test_every_kept_lease_is_renewed_over_seven_hours(tmp_path, monkeypatch, bad
         assert now[0] < grants[worker]
         grants[worker] = now[0] + 6 * hour
         renewed[worker] += 1
+        runtime_env.note_clock_offset(0, "date_header")
         return {}
 
     manager = Environments(tmp_path, None, SimpleNamespace(unary=resume))

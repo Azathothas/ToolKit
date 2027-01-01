@@ -40,6 +40,7 @@ WHERE = {
     "env_access.py": "_verified_computers",
 }
 PASSES = {
+    "upstream_unavailable": "{}",  # A guest without fallback: its router or the timer tries again.
     "lease_restarted": """
         The machine restarted and its portal is not open again yet. The lease timer admits it again.
         The machine restarted with its environment and host key. Its programs ended. *
@@ -79,6 +80,7 @@ PASSES = {
         Guest listener unverified.""",
 }
 NEEDS_SOMEBODY = {
+    "guest_network_offline": "{}",  # Its first start found no network, and nothing repeats that.
     "conflict": "The copy destination is no longer reserved. See both leases in dot_bridge compute list.",
     "environment_replaced": """
         The lease machine or its SSH daemon was replaced.

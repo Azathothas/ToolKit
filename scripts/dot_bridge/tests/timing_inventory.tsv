@@ -468,6 +468,8 @@ test_compute_socket.py	174	test_what_crosses_an_upload_on_its_way_does_not_short
 test_compute_socket.py	201	test_a_machine_that_stands_still_keeps_its_session.session	time.sleep	0.3
 test_compute_socket.py	210	test_a_machine_that_stands_still_keeps_its_session.session	peer.stop.wait	0.05
 test_compute_switch.py	53	test_a_tunnel_is_ended_too	LOOK_S	0.1
+test_compute_tls.py	65	server	listener.settimeout	0.1
+test_compute_tls.py	106	connect_proxy	listener.settimeout	0.1
 test_compute_top.py	93	facts	dict(answer_s)	0.6
 test_compute_top.py	179	test_thirty_machines_on_three_profiles_and_one_that_cannot_be_read	dot_bridge.env_access.REGISTRY_READ_WAIT_S	0.0
 test_compute_top.py	310	test_watch_shows_it_again_until_ctrl_c	compute_top.time.sleep	replacement
@@ -1094,6 +1096,10 @@ test_group_door.py	250	test_a_machine_that_leaves_opens_nothing_any_more_and_its
 test_group_door.py	309	test_a_restart_keeps_names_and_keys_and_the_door_comes_back	time.sleep	2.0
 test_group_door.py	419	test_removing_an_unreachable_member_keeps_other_logins_and_detached_work	shell sleep	120.0
 test_group_door.py	419	test_removing_an_unreachable_member_keeps_other_logins_and_detached_work	shell sleep	120.0
+test_guest_offline.py	93	Machine.boot	embedded time.sleep	600.0
+test_guest_offline.py	119	Machine.spawn	time.sleep	0.01
+test_guest_offline.py	132	Machine.call	time.sleep	0.01
+test_guest_offline.py	235	test_an_installer_is_known_by_its_run_word	embedded time.sleep	60.0
 test_guest_ownership.py	543	enrolled	NODE_WAIT_S	0.0
 test_guest_router_restart.py	52	link	time.sleep	1.0
 test_guest_router_restart.py	67	test_the_guest_connects_its_link_again_once_for_each_new_router	time.sleep	3.0
@@ -1150,6 +1156,10 @@ test_guest_supervisor.py	605	test_the_installer_starts_restarts_and_stops_a_mach
 test_guest_supervisor.py	650	test_the_installer_starts_restarts_and_stops_a_machine	time.sleep	0.2
 test_guest_supervisor.py	652	test_the_installer_starts_restarts_and_stops_a_machine	time.sleep	1.0
 test_guest_supervisor.py	702	test_the_supervisor_of_a_guest_from_an_earlier_release_is_known	shell sleep	0.1
+test_guest_supervisor.py	717	test_a_router_that_cannot_join_leaves_a_strict_guest_running	shell sleep	0.5
+test_guest_supervisor.py	717	test_a_router_that_cannot_join_leaves_a_strict_guest_running	shell sleep	2.0
+test_guest_supervisor.py	717	test_a_router_that_cannot_join_leaves_a_strict_guest_running	shell sleep	4.0
+test_guest_supervisor.py	717	test_a_router_that_cannot_join_leaves_a_strict_guest_running	shell sleep	8.0
 test_guest_wall.py	215	test_the_question_itself_against_a_real_listener.listen.serve	time.sleep	0.2
 test_h16_worker_clock.py	82	test_worker_explicit_retry_after	parametrize(delay)	0.0
 test_h6_update.py	460	test_same_number_gateway_is_kept_only_for_the_target_build	dict(idle_seconds)	0.0

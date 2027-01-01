@@ -265,13 +265,13 @@ def test_duplicate_env_handles_adopt_and_stop_only_in_named_account(tmp_path, mo
         # Pin both tool listings, including route options on compute_up and skip_copy on compute_down.
         (
             False,
-            "44b6b32fb0769c5c7bed3c22e23a952ecfbd7ce6fb7ac1560880b1a59f65c555",  # PinnedSha256
-            "ece6118cba9812fcef2580fa8048e2fbe04e7409d8f3eab839b2d073d1d5c3f2",  # PinnedSha256
+            "1285c70fb3c83fdeb2b4e942ba3beb39198f6ef1f9c610bacb59f509146b90bb",  # PinnedSha256
+            "6c267b7ee5af373b6b326ababdd1d484e23fadb0ee9b50c10cb9bed0bd303f73",  # PinnedSha256
         ),
         (
             True,
-            "76776d5d86aab1e8866b2ef42b968aa194a4bf28f2fc6ac7599e5eb39426dd49",  # PinnedSha256
-            "60b6bcf765f2ccec51c2485521f6879a74c954a3ef39b4d52a0e5a4b0e6cfd0c",  # PinnedSha256
+            "47c84d93a80cb4a611353b335f5b2f118e2b8e69d21750b99421be7c72a10d9e",  # PinnedSha256
+            "e41ad653921a8cae46971f5766682238c91c1aa3b37c32e27ee7492ec60c9dc7",  # PinnedSha256
         ),
     ],
 )
