@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=3a281f3893a2776f97670d40763b145d9077e790b96c30bbeb8351e4346f0e82 -->
+<!-- bridge-sha256: PinnedSha256=a48e86ea81aeaf82c6e3debe0a3b4cbb6a4a515a2f22f7c2568372a0e4d030c4 -->
 
 # dot-bridge-operator
 
@@ -1068,7 +1068,7 @@ dot_bridge dot mark-read
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--last-read-at LAST_READ_AT` | `optional` | `last read at` |
+| `--last-read-at LAST_READ_AT` | `optional` | `Time in UTC up to which it is read, like 2030-12-31T18:00:00Z (default: now).` |
 
 ### dot upload
 
@@ -1123,7 +1123,7 @@ dot_bridge dot threads
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
 | `--thread-id THREAD_ID` | `optional` | `Reverse-lookup Dot by thread id.` |
-| `--root-only` | `optional` | `root only` |
+| `--root-only` | `optional` | `Show the one root thread of the Dot and not the list.` |
 | `--start` | `optional` | `start` |
 | `--limit N` | `optional, default 100` | `limit` |
 
@@ -1138,7 +1138,7 @@ dot_bridge dot computers
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--include-cloud` | `optional` | `include cloud` |
+| `--include-cloud` | `optional` | `Also list computers in the cloud, not only linked ones.` |
 | `--action {connect,connect-and-replace,disconnect}` | `optional` | `Attach the computer of --environment-id, attach it in place of the attached ones, or detach it.` |
 | `--environment-id ENVIRONMENT_ID` | `optional` | `environment id` |
 
@@ -1193,7 +1193,7 @@ dot_bridge dot activity
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--topic-id TOPIC_ID` | `optional` | `topic id` |
+| `--topic-id TOPIC_ID` | `optional` | `List the items of this topic. Without it the command lists the topics with their ids.` |
 
 ### dot plugins
 
@@ -1220,7 +1220,7 @@ dot_bridge dot watch
 | `--dot DOT` | `optional` | `dot` |
 | `--route-to-thread ROUTE_TO_THREAD` | `optional` | `Deliver Dot replies into a local Codex thread id.` |
 | `--timeout N` | `optional` | `Stop watching after N seconds.` |
-| `--heartbeat N` | `optional, default 30.0` | `heartbeat` |
+| `--heartbeat N` | `optional, default 30.0` | `Seconds without an event after which one line says that the watch lives (default: 30, 0: never).` |
 | `--max-events N` | `optional` | `max events` |
 
 ### local-work
@@ -1563,7 +1563,7 @@ dot_bridge project reset alpha
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `PROJECT_ID` | `required` | `project id` |
-| `--no-archive-remote` | `optional` | `no archive remote` |
+| `--no-archive-remote` | `optional` | `Forget the session here only. Its thread stays open at the service instead of being archived.` |
 
 ### project archive
 
@@ -1589,7 +1589,7 @@ dot_bridge project gc
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--max-age-hours N` | `optional, default 168.0` | `max age hours` |
-| `--no-archive-remote` | `optional` | `no archive remote` |
+| `--no-archive-remote` | `optional` | `Forget the session here only. Its thread stays open at the service instead of being archived.` |
 
 ### delegate
 

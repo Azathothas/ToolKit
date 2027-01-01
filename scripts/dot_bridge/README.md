@@ -143,6 +143,8 @@ With `--json`, a refused command prints one JSON object on stdout. Decide by its
 - Each refusal and partial answer of a `compute` command has `code` beside its `state`, `reason` and `detail`. In a list, each part that failed has its own `code`. The whole has the same one, or `partial_result` when the parts differ. A command of yours that ended badly on a machine has its `exit_code` and no `code`, because nothing was refused.
 - `compute list` with `status: partial` still shows what it could read. Its `code` is the cause of the missing part, for example `auth_error`, and `errors` names the sources.
 - `--json` behind `--` belongs to the command that you run on the other machine.
+- Without `--json`, most `compute` commands still print JSON when stdout is no terminal, also for a refusal. A command line that the parser refuses is text on stderr. Ask for `--json` and read stdout only.
+- An empty `--profile` or `--codex-home` counts as not given. Of a repeated option the last one wins.
 - `events --json` writes one event on each line. A refused argument is one line with `code` on stdout. An expired cursor or an unreadable journal leaves stdout empty and puts `code` on stderr.
 - `serve --json` prints one line on stdout when it listens, with `url` and `port`. With `--port 0` that is the port it chose. A graceful restart prints it again.
 - `--help` prints text, also with `--json`.
@@ -153,6 +155,7 @@ The MCP server answers in two forms.
 - A request that is no valid call is a JSON-RPC error: `-32600` for a wrong version or an `id` that is no string or integer, `-32601` for an unknown method and `-32602` for an unknown tool, a wrong field of `initialize` or a cursor. Every list comes whole, so no cursor is valid.
 - The server also answers a request before `initialize`, a second `initialize`, a request without `jsonrpc` and `arguments: null`. Tools that need an MCP session over HTTP refuse without one.
 - `correlation_id` names an incident in the logs. The same refusal within a minute keeps the same one, so match answers by the JSON-RPC `id`.
+- Over HTTP, a body that is no JSON gets status 400 with `invalid_json`, a wrong token 401 and an ended session 404 with `session_not_found`. On stdio a line that is no JSON gets `-32700`, and the server reads on.
 - A stdio server exits with 0 when its input ends and with 1 when its client no longer reads. It writes one line to stderr either way.
 
 ---
@@ -455,7 +458,7 @@ The gateway refreshes the managed file at startup and whenever its upstream cata
 
 With a configured `gateway`, `cg_profile` manages the loopback gateway. To switch back from OpenAI, run `cg_profile backend NAME dots`. The [cg_profile README](../cg_profile/README.md) owns those keys.
 
-`dot_bridge gateway status --mode worker --port 18426` is the entry point that `cg_profile` calls. `--mode` defaults to `worker`. `--mode subagent` needs `--allow-codex-credits`, which the gateway passes on to `serve`. It starts a `serve` child that holds a lease file, keeps a token in `managed-token.txt` and reports `healthy`, `settings_match`, `advisories` and `backend`.
+`dot_bridge gateway status --mode worker --port 18426` is the entry point that `cg_profile` calls. `--mode` defaults to `worker`. `--mode subagent` needs `--allow-codex-credits`, which the gateway passes on to `serve`. `gateway start` starts a `serve` child that holds a lease file, keeps a token in `managed-token.txt` and reports `healthy`, `settings_match`, `advisories` and `backend`.
 
 Use `configure` with a port to save settings. Only `status` takes `--owner-only`. Only `stop` takes `--if-unused`.
 
@@ -548,7 +551,7 @@ Run `dot_bridge acceptance --clients desktop` for the app-server probes. The pic
 
 Disposable folders live under `~/.cache/dot_bridge-acceptance` (outside `%TEMP%`, because codex refuses its helper binaries there) and are removed afterwards. Live turns spend a few small Dot-credit turns.
 
-For ChatGPT Desktop 26.1209.5187 with bundled Codex 0.177.4, use these checks. See `TOOL-57` for the measurements.
+For ChatGPT Desktop 26.1209.5187 with bundled Codex 0.177.4, use these checks.
 
 - The app runs `codex.exe -c features.code_mode_host=true app-server` with `CODEX_HOME` set to the profile home.
 - Set `model_catalog_json` at the top level for custom providers. With only `model_catalog_url`, `model/list` stays empty even if `models_cache.json` exists. Check for an empty picker and `Unknown model ... fallback model metadata` in the log.
@@ -602,6 +605,8 @@ Doctor checks each skill and the managed hint against the package. It normalizes
 2. Use `--profile` when given. Names and aliases come from `~/.cg_profiles.json`.
 3. Use `CODEX_HOME` when set. Fail if the folder is missing.
 4. Use `~/.codex` only when no target was requested.
+
+Commands that only look at local records, such as `status`, `events` and `backups list`, also answer for a missing folder. `status --json` and `backups list --json` then say `profile_home: missing` and give the setup command in `next_command`.
 
 ⛔ An MCP server or gateway bound to one profile refuses other profiles unless `--allow-cross-profile` is set.
 
@@ -1286,7 +1291,7 @@ Check `settings.confirmed` for the effective context window. A catalog limit of 
 
 **Writes.** By default the sandbox makes the entire container read-only, including `/tmp` and `~`. To install tools, enable `allow_writes` or `--environment-allow-writes`. The bridge requests workspace writes on each turn and sets `SANDBOX_MODE_WORKSPACE_WRITE` on the thread through `UpdateConfig`. Check `environment_config.thread_sandbox` for `workspace_write` or `refused:<code>`.
 
-If `/workspace` becomes read-only, the preamble directs the worker to stop with `WRITE_ACCESS_LOST`. Check the result for `write_access_lost`. The cause of the observed failure remains uncertain (`TOOL-57`).
+If `/workspace` becomes read-only, the preamble directs the worker to stop with `WRITE_ACCESS_LOST`. Check the result for `write_access_lost`. The cause of the observed failure remains uncertain.
 
 **Network.** The online configuration can still reach the egress proxy through `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` when `network_access` is off. The gateway flag `--environment-network` controls the turn policy and preamble only.
 
@@ -1306,7 +1311,7 @@ A missing cloud configuration builds in the background during `preparing cloud e
 
 Each managed batch assignment can release its container after the bridge verifies its required outputs. A single worker keeps the container for follow-ups until another job needs the slot or you close it. After release, read saved results with `worker_result` and spawn a fresh worker for more work. Busy managed requests through the provider API can return HTTP 429. The MCP queue also applies to `/mcp` over HTTP.
 
-**Worker setup.** The default online selection is the private [dot-bridge cloud worker](cloud_worker/README.md) configuration. See `cloud_worker_env.resolve`. Check `settings.confirmed.*.environment_config` for `cwd`, `source`, the configuration hash in `config` (eight characters) and the name when available. A base fallback shows `config: asenvcfg_base` and `fallback: true`. Check `detail` for the reason.
+**Worker setup.** The default online selection is the private [dot-bridge cloud worker](cloud_worker/README.md) configuration. Check `settings.confirmed.*.environment_config` for `cwd`, `source`, the configuration hash in `config` (eight characters) and the name when available. A base fallback shows `config: asenvcfg_base` and `fallback: true`. Check `detail` for the reason.
 
 A fork inherits the source thread's skill list. The bridge supplies the start skill and paths to `~/.agents/skills/cloud-worker-ops/SKILL.md` and `~/.agents/skills/tailbridge/SKILL.md` in the preamble. After the first turn it runs `bootstrap` and `cw-session-start` for the bridge environment. Check `environment_setup` and `setup_warning`.
 
@@ -1353,7 +1358,7 @@ MEASURED with `ExecuteCommand`. The direct output cap accepted 1 MiB and rejecte
 
 MEASURED with `ExecuteCommand`. With `timeout_ms=960000` on a direct service call, a 15-minute job finished in 903.619 seconds. With a ten-minute timeout, it returned 124.
 
-ASSUMED for planning. The table preserves the `TOOL-57` inventory sample (original date and call unverified). Check the selected image with `dot_bridge env info --worker HANDLE`.
+ASSUMED for planning. The table preserves an older inventory sample (original date and call unverified). Check the selected image with `dot_bridge env info --worker HANDLE`.
 
 | | Managed container | Dot workspace |
 | --- | --- | --- |
@@ -1867,7 +1872,7 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | `registry_unavailable` | The bridge could not write the registry. Restore storage access. End the session and adopt from a new one. |
 | `invalid_registry` | Preserve the damaged registry or backup. Restore a verified copy before retrying. |
 
-The skill's Errors table gives default guidance from `agent_spec.ERROR_CODES`. A result can include more specific instructions.
+The Errors table of the `dot-bridge` skill gives default guidance. A result can include more specific instructions.
 
 Errors and logs are redacted. Bearer tokens, JWTs, API keys, Tailscale keys, account and organization identifiers, emails, signed URLs and private keys are replaced before they print.
 
@@ -2672,7 +2677,7 @@ dot_bridge dot mark-read
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--last-read-at LAST_READ_AT` | `optional` | `last read at` |
+| `--last-read-at LAST_READ_AT` | `optional` | `Time in UTC up to which it is read, like 2030-12-31T18:00:00Z (default: now).` |
 
 ### dot upload
 
@@ -2727,7 +2732,7 @@ dot_bridge dot threads
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
 | `--thread-id THREAD_ID` | `optional` | `Reverse-lookup Dot by thread id.` |
-| `--root-only` | `optional` | `root only` |
+| `--root-only` | `optional` | `Show the one root thread of the Dot and not the list.` |
 | `--start` | `optional` | `start` |
 | `--limit N` | `optional, default 100` | `limit` |
 
@@ -2742,7 +2747,7 @@ dot_bridge dot computers
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--include-cloud` | `optional` | `include cloud` |
+| `--include-cloud` | `optional` | `Also list computers in the cloud, not only linked ones.` |
 | `--action {connect,connect-and-replace,disconnect}` | `optional` | `Attach the computer of --environment-id, attach it in place of the attached ones, or detach it.` |
 | `--environment-id ENVIRONMENT_ID` | `optional` | `environment id` |
 
@@ -2797,7 +2802,7 @@ dot_bridge dot activity
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--topic-id TOPIC_ID` | `optional` | `topic id` |
+| `--topic-id TOPIC_ID` | `optional` | `List the items of this topic. Without it the command lists the topics with their ids.` |
 
 ### dot plugins
 
@@ -2824,7 +2829,7 @@ dot_bridge dot watch
 | `--dot DOT` | `optional` | `dot` |
 | `--route-to-thread ROUTE_TO_THREAD` | `optional` | `Deliver Dot replies into a local Codex thread id.` |
 | `--timeout N` | `optional` | `Stop watching after N seconds.` |
-| `--heartbeat N` | `optional, default 30.0` | `heartbeat` |
+| `--heartbeat N` | `optional, default 30.0` | `Seconds without an event after which one line says that the watch lives (default: 30, 0: never).` |
 | `--max-events N` | `optional` | `max events` |
 
 ### local-work
@@ -3200,7 +3205,7 @@ dot_bridge compute ssh-config
 | --- | --- | --- |
 | `[NAME]` | `optional` | `Print only this lease's SSH stanza.` |
 | `--all-profiles` | `optional` | `Write one Host block per running lease across profiles. Repeat after changing leases.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Way of the connections. A file cannot use tailnet: connect with compute ssh LEASE --route tailnet.` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
 ### compute list
@@ -3597,7 +3602,7 @@ dot_bridge compute keep LEASE --for 48h --json
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--renew-below DURATION` | `optional` | `Renew this lease with 30m to 330m left (default: 3h).` |
 | `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
-| `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
+| `--until TIME` | `at most one in group 1` | `Keep it until a time such as 2030-12-31T18:00 (local) or 2030-12-31T18:00Z (UTC).` |
 | `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
 
 ### models
@@ -3747,7 +3752,7 @@ dot_bridge project reset alpha
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `PROJECT_ID` | `required` | `project id` |
-| `--no-archive-remote` | `optional` | `no archive remote` |
+| `--no-archive-remote` | `optional` | `Forget the session here only. Its thread stays open at the service instead of being archived.` |
 
 ### project archive
 
@@ -3773,7 +3778,7 @@ dot_bridge project gc
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--max-age-hours N` | `optional, default 168.0` | `max age hours` |
-| `--no-archive-remote` | `optional` | `no archive remote` |
+| `--no-archive-remote` | `optional` | `Forget the session here only. Its thread stays open at the service instead of being archived.` |
 
 ### delegate
 
@@ -4670,7 +4675,7 @@ dot_bridge mcp
 | `--default-model DEFAULT_MODEL` | `optional, environment, then built-in default` | `Dot worker model when omitted (DOT_BRIDGE_DEFAULT_MODEL, then built-in).` |
 | `--fork-seed {auto,room,prewarm,off}` | `optional` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
 | `--max-wait-seconds N` | `optional, default 30` | `Bridge limit for worker_wait: accept 1 to 120 seconds, cap each wait at 30.` |
-| `--max-result-chars N` | `optional, default 6000` | `max result chars` |
+| `--max-result-chars N` | `optional, default 6000` | `Characters of one worker_result page, 1 to 100000 (default: 6000).` |
 | `--allow-workspace-write` | `optional` | `Allow Codex workers to write in the absolute workspace_root from the request or DOT_BRIDGE_WORKSPACE_ROOT.` |
 | `--allow-codex-credits` | `optional` | `Allow tools to spend Codex credits (worker_spawn backend=codex, dot_delegate mode=subagent, project plane=subagent). Without it every tool uses Dot credits only.` |
 | `--allowed-file-root ALLOWED_FILE_ROOT` | `optional` | `Root directory permitted for dot_upload_file/dot_download_file (default: CWD).` |
@@ -7573,7 +7578,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Read the proposed action before running it. In PowerShell, with the parsed receipt in `$receipt`,
      use `$exe, $arguments = $receipt.next_argv` then `& $exe @arguments`. This preserves the selected
      profile and paths containing spaces.
-3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
+3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. The MCP tool for it is `compute_exec`.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
      A profile path can contain a dollar sign or an ampersand. Git's SSH can misread it. On Windows, use Windows OpenSSH then.

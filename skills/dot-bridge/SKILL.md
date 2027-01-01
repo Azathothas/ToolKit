@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=e084333283c2c973774f104cf111c1a9b7815d472039e5d722f15f7a40cc3154 -->
+<!-- bridge-sha256: PinnedSha256=08ecd493690c17cf82e912a051168083f4910b919aae751b539312cdc55001ca -->
 
 # dot-bridge
 
@@ -981,7 +981,7 @@ dot_bridge mcp
 | `--default-model DEFAULT_MODEL` | `optional, environment, then built-in default` | `Dot worker model when omitted (DOT_BRIDGE_DEFAULT_MODEL, then built-in).` |
 | `--fork-seed {auto,room,prewarm,off}` | `optional` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
 | `--max-wait-seconds N` | `optional, default 30` | `Bridge limit for worker_wait: accept 1 to 120 seconds, cap each wait at 30.` |
-| `--max-result-chars N` | `optional, default 6000` | `max result chars` |
+| `--max-result-chars N` | `optional, default 6000` | `Characters of one worker_result page, 1 to 100000 (default: 6000).` |
 | `--allow-workspace-write` | `optional` | `Allow Codex workers to write in the absolute workspace_root from the request or DOT_BRIDGE_WORKSPACE_ROOT.` |
 | `--allow-codex-credits` | `optional` | `Allow tools to spend Codex credits (worker_spawn backend=codex, dot_delegate mode=subagent, project plane=subagent). Without it every tool uses Dot credits only.` |
 | `--allowed-file-root ALLOWED_FILE_ROOT` | `optional` | `Root directory permitted for dot_upload_file/dot_download_file (default: CWD).` |

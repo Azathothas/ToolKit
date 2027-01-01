@@ -583,7 +583,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     p_mark = _dot("mark-read", "Mark a Dot room read.")
     p_mark.add_argument("--dot")
-    p_mark.add_argument("--last-read-at")
+    p_mark.add_argument(
+        "--last-read-at", help="Time in UTC up to which it is read, like 2030-12-31T18:00:00Z (default: now)."
+    )
 
     p_up = _dot("upload", "Upload a file to a Dot room.")
     p_up.add_argument("path")
@@ -602,7 +604,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     p_threads = _dot("threads", "List a Dot's threads, or start a new thread owned by the Dot.")
     p_threads.add_argument("--dot")
     p_threads.add_argument("--thread-id", help="Reverse-lookup Dot by thread id.")
-    p_threads.add_argument("--root-only", action="store_true")
+    p_threads.add_argument(
+        "--root-only", action="store_true", help="Show the one root thread of the Dot and not the list."
+    )
     p_threads.add_argument("--start", action="store_true")
     p_threads.add_argument("--limit", type=int, default=100)
 
@@ -610,7 +614,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "computers", "List or act on a Dot's computers: linked PCs, the Dot cloud computer and Local Work hosts."
     )
     p_comp.add_argument("--dot")
-    p_comp.add_argument("--include-cloud", action="store_true")
+    p_comp.add_argument(
+        "--include-cloud", action="store_true", help="Also list computers in the cloud, not only linked ones."
+    )
     p_comp.add_argument(
         "--action",
         choices=["connect", "connect-and-replace", "disconnect"],
@@ -672,7 +678,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     p_act = _dot("activity", "List Dot activity topics or items.")
     p_act.add_argument("--dot")
-    p_act.add_argument("--topic-id")
+    p_act.add_argument(
+        "--topic-id", help="List the items of this topic. Without it the command lists the topics with their ids."
+    )
 
     p_plug = _dot("plugins", "List installed plugins visible to this profile's sign-in.")
     p_plug.add_argument("--dot", help="Validate this Dot before listing account plugins. The list covers every Dot.")
@@ -1386,7 +1394,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     keep.add_argument("--renew-below", metavar="DURATION", help="Renew this lease with 30m to 330m left (default: 3h).")
     span = keep.add_mutually_exclusive_group()
     span.add_argument("--for", dest="keep_for", metavar="DURATION", help="Keep it from now, for example 48h.")
-    span.add_argument("--until", metavar="TIME", help="Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.")
+    span.add_argument("--until", metavar="TIME", help="Keep it until a time such as 2030-12-31T18:00 (local) or 2030-12-31T18:00Z (UTC).")
     span.add_argument("--off", action="store_true", help="Stop renewing. The lease ends with its service grant.")
     p_models = _add(
         "models",
@@ -1519,7 +1527,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     p_prst = psub.add_parser("reset", help="Reset a project's remote thread binding.", parents=[sub_globals])
     p_prst.add_argument("project_id")
-    p_prst.add_argument("--no-archive-remote", action="store_true")
+    p_prst.add_argument(
+        "--no-archive-remote",
+        action="store_true",
+        help="Forget the session here only. Its thread stays open at the service instead of being archived.",
+    )
 
     p_parc = psub.add_parser("archive", help="Archive a project's remote thread.", parents=[sub_globals])
     p_parc.add_argument("project_id")
@@ -1527,7 +1539,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     p_pgc = psub.add_parser("gc", help="Archive and prune stale project sessions.", parents=[sub_globals])
     p_pgc.add_argument("--max-age-hours", type=float, default=168.0)
-    p_pgc.add_argument("--no-archive-remote", action="store_true")
+    p_pgc.add_argument(
+        "--no-archive-remote",
+        action="store_true",
+        help="Forget the session here only. Its thread stays open at the service instead of being archived.",
+    )
 
     p_del = _add("delegate", "Delegate a task to the Dot room (Dot credits) or an aeon_child subagent (opt-in).")
     p_del.add_argument("task", help="Task text, list, or status/wait/cancel followed by a delegation ID.")
@@ -1569,7 +1585,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     p_watch.add_argument("--dot")
     p_watch.add_argument("--route-to-thread", help="Deliver Dot replies into a local Codex thread id.")
     p_watch.add_argument("--timeout", type=float, help="Stop watching after N seconds.")
-    p_watch.add_argument("--heartbeat", type=float, default=30.0)
+    p_watch.add_argument(
+        "--heartbeat",
+        type=float,
+        default=30.0,
+        help="Seconds without an event after which one line says that the watch lives (default: 30, 0: never).",
+    )
     p_watch.add_argument("--max-events", type=int)
 
     p_doc = _add(

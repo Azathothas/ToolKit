@@ -1108,7 +1108,7 @@ def parse_until(value):
         return moment.timestamp()
     except (ValueError, OverflowError, OSError) as exc:
         raise BridgeError(
-            "Use a time such as 2026-12-31T18:00 (local time) or 2026-12-31T18:00Z.", code="invalid_input"
+            "Use a time such as 2030-12-31T18:00 (local time) or 2030-12-31T18:00Z (UTC).", code="invalid_input"
         ) from exc
 
 
