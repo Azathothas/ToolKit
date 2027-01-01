@@ -466,9 +466,9 @@ def test_staging_writes_down_the_kit_and_its_files(running_guest, monkeypatch, n
 def test_an_app_still_ends_a_machine_that_its_owner_ends(running_guest):
     """`down` leaves a request if it cannot store the state. Any program that sees it goes on with the end."""
     of_newer(running_guest)
-    assert running_guest.m._of_another_version(HANDLE)
+    assert env_access.newer_looks_after(running_guest.m, HANDLE)
     running_guest.m._stop_request(HANDLE).touch()
-    assert not running_guest.m._of_another_version(HANDLE)
+    assert not env_access.newer_looks_after(running_guest.m, HANDLE)
 
 
 @pytest.mark.parametrize("ours_first", [True, False])

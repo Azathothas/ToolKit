@@ -1613,6 +1613,22 @@ def undone(exc):
     return momentary(exc) and rejected_before_commit(exc)
 
 
+def newer_looks_after(manager, worker):
+    """A newer program of this PC put a kit into this guest that we do not know. An app or a gateway from before the
+    update then does not even take the lock. The lease timer goes on with what needs no kit, the renewal first."""
+    from . import compute_record
+    from .compute_guest import of_another_version
+
+    row = manager.record(worker) or {}
+    return bool(
+        not compute_record.in_timer
+        and row.get("state") == "running"
+        and isinstance(row.get("compute"), dict)
+        and of_another_version(row["compute"])
+        and not manager._stop_request(worker).exists()
+    )
+
+
 class Environments:
     """Direct EnvironmentService leases. Never acquire a worker or submit a model turn."""
 
@@ -3448,28 +3464,13 @@ class Environments:
                 text = "Another operation holds this lease. The stop is stored. dot_bridge env gc or a gateway ends it."
             raise BridgeError(text, code="cleanup_pending") from exc
 
-    def _of_another_version(self, worker):
-        """A newer program of this PC put a kit into this guest that we do not know. An app or a gateway from before the
-        update then does not even take the lock. The lease timer goes on with what needs no kit, the renewal first."""
-        from . import compute_record
-        from .compute_guest import of_another_version
-
-        row = self.record(worker) or {}
-        return bool(
-            not compute_record.in_timer
-            and row.get("state") == "running"
-            and isinstance(row.get("compute"), dict)
-            and of_another_version(row["compute"])
-            and not self._stop_request(worker).exists()
-        )
-
     def _check_lease(self, worker, expected, *, force=False, wait=0):
         """Probe one generation. A running orphan is never stopped by the probe."""
         from .compute_draft import operation, service_time
         from .compute_lifecycle import CHECK_WORK
 
         compute = "compute" in expected
-        if compute and not force and self._of_another_version(worker):
+        if compute and not force and newer_looks_after(self, worker):
             return False
         with operation(self, worker, wait, CHECK_WORK) if compute else self._operation(worker):
             row = self.record(worker)
