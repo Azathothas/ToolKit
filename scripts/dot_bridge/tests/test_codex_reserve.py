@@ -461,6 +461,7 @@ def test_machine_stream_waits_in_order(reserve, monkeypatch):
     from test_provider_bridge import completed
 
     monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.25)
+    monkeypatch.setattr("dot_bridge.limit_wait.POLL_S", 0.25)  # Both have to be seen waiting at once.
     wall = Clock(monkeypatch)
     reserve.shares.set(*CODEX, 1, None)
     assert reserve.ask("first").status_code == 200

@@ -263,6 +263,10 @@ def install(root: Path, port: int):
     worker_plane.WorkerPool.__init__ = start
     if wait := os.environ.get("TWO_GATEWAYS_WAIT"):
         http_server.SHARE_WAIT_S = float(wait)
+    if os.environ.get("TWO_GATEWAYS_IDLE_YIELDS") == "0":
+        from dot_bridge.gateway_share import Shares
+
+        Shares._rest = staticmethod(lambda *args: None)
 
     def clients(self, target):
         bundle, base = MagicMock(), FakeBackend()

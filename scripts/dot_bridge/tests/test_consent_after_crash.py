@@ -223,6 +223,55 @@ def test_a_crash_during_the_start_keeps_what_was_asked(home):
     assert spends() == [True]
 
 
+def test_the_mark_of_a_start_does_not_outlive_what_was_saved_since(home):
+    """The program that started the gateway ended early, so the mark stayed. Then somebody took the consent back."""
+    root = home / ".dot_bridge"
+    (root / "gateway-settings.json").unlink()
+    row = json.loads((root / "managed.json").read_text())
+    (root / "managed.json").write_text(json.dumps(dict(row, starting=True)))
+    os.utime(root / "managed.json", ns=(1, time.time_ns() - 10**9))
+    write(root, saved=OFF)
+    crash(begin(home, crashes=1))
+    assert spends() == [False] and "starting" not in json.loads((root / "managed.json").read_text())
+
+
+def test_a_graceful_restart_does_not_open_a_gateway_that_nobody_pays_for(home):
+    root = home / ".dot_bridge"
+    for name in ("managed.json", "gateway-settings.json"):
+        (root / name).unlink()
+    runs = begin(home, CODEX_ONLY, crashes=1)
+    with pytest.raises(gateway_restart.BridgeError, match="nobody knows who may pay.*dot_bridge gateway start --port"):
+        gateway_restart.request_restart(home, 1234)
+    assert len(Process.begun) == 1 and runs.is_alive()
+    write(root, saved=OFF)  # The user chooses Dot.
+    gateway_restart.request_restart(home, 1234)
+    assert len(Process.begun) == 2 and "after_crash" not in json.loads((root / "managed.json").read_text())
+    crash(runs)
+
+
+@pytest.mark.parametrize("since", ["nothing", "a newer one", "one of another gateway"])
+def test_the_memory_never_covers_a_newer_record(home, monkeypatch, since):
+    """A write failed. Before the next try somebody else wrote the file."""
+    path = home / ".dot_bridge/managed.json"
+    known = gateway_restart._Known(path, INSTANCE)
+    row = json.loads(path.read_text())
+    real = gateway_restart.atomic_write_text
+
+    def refused(*args, **kwargs):
+        raise PermissionError("another program has it open")
+
+    monkeypatch.setattr(gateway_restart, "atomic_write_text", refused)
+    assert not known.put(dict(row, code_version="from memory"))
+    monkeypatch.setattr(gateway_restart, "atomic_write_text", real)
+    if since != "nothing":
+        other = dict(row, code_version="newer", **({} if since == "a newer one" else {"instance": "b" * 32}))
+        path.write_text(json.dumps(other))
+    known.check()
+    now = json.loads(path.read_text())
+    assert now["code_version"] == ("from memory" if since == "nothing" else "newer")
+    assert now["instance"] == ("b" * 32 if since == "one of another gateway" else INSTANCE)
+
+
 @pytest.mark.parametrize("damage", ["{", "gone", "wrong type"])
 def test_a_running_gateway_writes_its_damaged_record_again(home, damage):
     path = home / ".dot_bridge/managed.json"

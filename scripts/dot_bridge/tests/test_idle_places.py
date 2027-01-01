@@ -7,14 +7,16 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import pytest
 from provider_harness import TOKEN
 from test_codex_reserve import CODEX_MODEL, DOT_MODEL, clock, ended, h, reserve  # noqa: F401
 from test_limit_wait import PATH, until
-from test_pool_fallback import enabled, pause, record_limits  # noqa: F401
+from test_pool_fallback import LIMIT, enabled, pause, record_limits, service_shows  # noqa: F401
 from test_provider_bridge import completed
 
 from dot_bridge import limit_wait
+from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
 from dot_bridge.gateway_share import CODEX, ShareLimit, Shares
 
 
@@ -118,15 +120,93 @@ def test_a_place_at_work_is_never_taken(tmp_path):
         shares.admit([subject], "one", run="r1" + subject[0])
         with pytest.raises(ShareLimit):
             shares.admit([subject], "two", run="r2" + subject[0])
-        # A reader that lost its stream is no proof that the turn is over.
-        shares.end_place("r1" + subject[0], False, False)
-        with pytest.raises(ShareLimit):
-            shares.admit([subject], "two", run="r2" + subject[0])
-        shares.admit([subject], "one", run="r3" + subject[0])
-        shares.end_place("r3" + subject[0], True, True)
+        shares.end_place("r1" + subject[0], True, True)
         shares.admit([subject], "two", run="r4" + subject[0])
         with pytest.raises(ShareLimit):
             shares.admit([subject], "one", run="r5" + subject[0])
+
+
+@pytest.mark.parametrize("subject", [CODEX, ("account", "a"), ("client", "c")], ids=["codex", "account", "client"])
+@pytest.mark.parametrize("lost", ["reader", "gateway", "older gateway"])
+def test_the_end_of_another_turn_proves_nothing_about_a_lost_one(tmp_path, monkeypatch, subject, lost):
+    """Its place went to somebody else as soon as the next message of the conversation was over or refused."""
+    from types import SimpleNamespace
+
+    from dot_bridge import gateway_share
+
+    shares = Shares(tmp_path)
+    shares.set(*subject, 1, None)
+    if lost == "reader":
+        shares.admit([subject], "one", run="first")
+        shares.end_place("first", False, False)
+    elif lost == "gateway":
+        ended = Shares(tmp_path)
+        ended.admit([subject], "one", run="first")
+        ended.close()
+    else:
+        shares.admit([subject], "one")  # It writes the visit, and no word about the turn.
+    for run in ("answered", "refused before it ran"):
+        shares.admit([subject], "one", run=run)
+        shares.end_place(run, run == "answered", True)
+        with pytest.raises(ShareLimit):
+            shares.admit([subject], "two", run="two")
+    # After its usual time nobody waits for it any more.
+    later = time.time() + gateway_share.RETURN + 1
+    monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: later))
+    shares.admit([subject], "two", run="two")
+    shares.end_place("two", True, True)
+    shares.admit([subject], "one", run="again")
+    shares.end_place("again", True, True)
+    shares.admit([subject], "two", run="last")
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "free"),
+    [
+        (429, {"code": 429, "message": "Too many requests"}, True),
+        (409, {"codexErrorInfo": LIMIT, "message": "limit"}, False),
+        (200, {"codexErrorInfo": LIMIT, "message": "limit", "code": "ABORTED"}, False),
+        (
+            200,
+            {"error": {"codexErrorInfo": LIMIT, "message": "limit", "code": "RESOURCE_EXHAUSTED"}, "turnId": "t"},
+            False,
+        ),
+        (504, {"message": "gateway timeout"}, False),
+    ],
+    ids=["refused", "conflict", "aborted", "names a turn", "timeout"],
+)
+def test_only_a_plain_refusal_frees_the_place(enabled, status, answer, free):
+    """The service took the message and ran it, and its answer only looked like a refusal. The place went away."""
+    r, asb = enabled, enabled.h.asb
+    pause(r)
+    r.shares.set(*CODEX, 1, None)
+    send_it, once = asb.add_user_message, []
+
+    def taken(*args, **kwargs):
+        reply = send_it(*args, **kwargs)
+        if once:
+            return reply
+        once.append(1)
+        raise _unwrap_asb_error(RPC_METHODS["ADD_USER_MESSAGE"], status, answer)
+
+    asb.add_user_message = taken
+    now = {"x-dot-bridge-limit-wait": "0"}
+    assert send(r, 1, DOT_MODEL, **now).status_code != 200
+    until(lambda: not open_places(r.shares))
+    assert (send(r, 2, DOT_MODEL, **now).status_code == 200) is free
+
+
+def test_a_lost_turn_beside_a_proven_one_keeps_the_place(tmp_path):
+    shares = Shares(tmp_path)
+    for subject in (CODEX, ("account", "a")):
+        shares.set(*subject, 1, None)
+        name = subject[0]
+        shares.admit([subject], "one", run=name + "lost")
+        shares.admit([subject], "one", run=name + "good")
+        shares.end_place(name + "lost", False, False)
+        shares.end_place(name + "good", True, True)
+        with pytest.raises(ShareLimit):
+            shares.admit([subject], "two", run=name + "two")
 
 
 def test_two_turns_of_one_conversation_hold_one_place_until_both_end(tmp_path):
@@ -180,9 +260,78 @@ def test_the_wait_is_visible_and_ends_with_the_time_of_the_client(request, reser
     assert send(r, 2, model).status_code == 200
 
 
-def test_a_client_that_leaves_the_queue_costs_nothing(enabled):
-    import httpx
+@pytest.mark.parametrize("keyed", [False, True])
+@pytest.mark.parametrize("stream", [True, False], ids=["stream", "plain"])
+def test_a_message_that_dot_ended_gets_the_place_that_opens(enabled, keyed, stream):
+    """It waited with the proof that Dot did nothing. Then it got the old refusal instead of the free place."""
+    r = enabled
+    service_shows(r)
+    r.shares.set(*CODEX, 1, None)
+    r.shares.admit([CODEX], "works", run="held")
+    headers = {"x-dot-bridge-limit-wait": "20", **({"turn-id": "t1", "x-codex-turn-id": "t1"} if keyed else {})}
+    with ThreadPoolExecutor(1) as pool:
+        asked = pool.submit(send, r, 1, DOT_MODEL, stream, **headers)
+        until(lambda: (r.h.server.state.limit_waits.snapshot() or {}).get("reasons") == {"codex_full": 1})
+        time.sleep(0.3)
+        r.shares.end_place("held", True, True)
+        reply = asked.result(20)
+    assert reply.status_code == 200 and text_of(reply, stream) == "OK"
+    assert sorted(c for _, c in r.turns) == ["codex", "dot", "dot"]
 
+
+@pytest.mark.parametrize("dot", ["paused", "limited"])
+def test_a_wait_for_a_place_asks_calmly(enabled, monkeypatch, tmp_path, dot):
+    """With paused accounts it asked again at once, all the time, and took half a processor."""
+    from dot_bridge import pool as pools
+
+    r, asked, dispatch = enabled, [], pools.DotPool.dispatch
+    monkeypatch.setattr(limit_wait, "POLL_S", 0.5)
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.5)
+    pause(r) if dot == "paused" else record_limits(tmp_path)
+    r.shares.set(*CODEX, 1, None)
+    r.shares.admit([CODEX], "works", run="held")
+
+    def noted(self, req, **options):
+        asked.append(1)
+        return dispatch(self, req, **options)
+
+    monkeypatch.setattr(pools.DotPool, "dispatch", noted)
+    send(r, 1, DOT_MODEL, **{"x-dot-bridge-limit-wait": "4"})
+    assert 2 <= len(asked) <= 10 and not r.turns
+
+
+def test_a_client_that_leaves_while_its_message_asks_again(enabled, monkeypatch):
+    """The place opened in the very moment in which it hung up. Codex then answered nobody."""
+    from dot_bridge import pool as pools
+
+    r, dispatch = enabled, pools.DotPool.dispatch
+    pause(r)
+    r.shares.set(*CODEX, 1, None)
+    r.shares.admit([CODEX], "works", run="held")
+    gone, again = threading.Event(), threading.Event()
+
+    def slow(self, req, **options):
+        if options.get("waited") or r.h.server.state.limit_waits.snapshot() is None and again.is_set():
+            gone.wait(10)
+        again.set()
+        return dispatch(self, req, **options)
+
+    monkeypatch.setattr(pools.DotPool, "dispatch", slow)
+    with pytest.raises(httpx.ReadTimeout):
+        httpx.post(
+            r.h.base + PATH,
+            json=dict(model=DOT_MODEL, input="hello"),
+            headers={"Authorization": f"Bearer {TOKEN}", "thread-id": "gone"},
+            timeout=1.5,
+        )
+    r.shares.end_place("held", True, True)
+    time.sleep(0.3)
+    gone.set()
+    time.sleep(1)
+    assert not r.turns and not open_places(r.shares)
+
+
+def test_a_client_that_leaves_the_queue_costs_nothing(enabled):
     r = enabled
     pause(r)
     r.shares.set(*CODEX, 1, None)

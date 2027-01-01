@@ -372,7 +372,7 @@ class _Known:
     def __init__(self, path, instance):
         self.path, self.instance = path, instance
         self.text = self.seen = None
-        self.pending = False  # The text here is newer than the file.
+        self.pending = False  # The text here is newer than the file, which then had the stamp `seen`.
         self.check()
 
     def _stamp(self):
@@ -383,13 +383,17 @@ class _Known:
         return stat.st_mtime_ns, stat.st_size
 
     def put(self, record):
-        self.text, self.pending = json.dumps(record), True
+        self.text, self.pending, self.seen = json.dumps(record), True, self._stamp()
         return self.check()
 
     def check(self):
         """True if the file is good now."""
         from .gateway import _read_record
 
+        if self.pending and self._stamp() != self.seen:
+            with suppress(*UNREADABLE):
+                _read_record(self.path)
+                self.pending = False  # Somebody wrote a good record since. It is newer, or not ours.
         if not self.pending:
             if self.text and self._stamp() == self.seen:
                 return True
@@ -410,7 +414,7 @@ class _Known:
         try:
             atomic_write_text(self.path, self.text, private=True)
         except OSError as exc:
-            self.pending, self.error = True, exc
+            self.pending, self.error, self.seen = True, exc, self._stamp()
             return False
         self.seen, self.pending = self._stamp(), False
         return True
@@ -489,7 +493,12 @@ def _after_crash(root, instance, args):
     before = (record or {}).get("after_crash")
     # A gateway for which nobody pays wrote its record itself. That is nobody's word.
     now = record["settings"] if record and not (before and before["pays"] == "nobody") else None
-    if now and record.get("starting"):
+    starting = bool(now and record.get("starting"))
+    with suppress(OSError):
+        # The program that started it can have ended before it took this mark away. What was saved since counts.
+        file, kept = root / "managed.json", root / "gateway-settings.json"
+        starting = starting and not (kept.exists() and kept.stat().st_mtime_ns > file.stat().st_mtime_ns)
+    if starting:
         # It crashed before its start could save anything. The record is a minute old and says what was asked.
         allowed, pays = now, True
     else:
@@ -505,7 +514,7 @@ def _after_crash(root, instance, args):
         if pays and now and saved and now["mode"] == "subagent" != saved["mode"]:
             allowed = _both_allow(saved, {})  # The user chose Dot since.
     settings = gateway_settings(**{"mode": "worker", **allowed, "port": int(port)}, environ={})[0]
-    asked = [s for s in (now, not (now and record.get("starting")) and saved) if s]
+    asked = [s for s in (now, not starting and saved) if s]
     note = None if settings.allow_codex_credits else before
     if not pays:
         mode = (asked[-1] if asked else {"mode": first})["mode"]
@@ -553,6 +562,8 @@ def _after_crash(root, instance, args):
         )
     record = dict(record, mode=settings.mode, settings=settings.serve_settings())
     record.pop("after_crash", None)
+    if not starting:
+        record.pop("starting", None)
     if note:
         record["after_crash"] = note
         print(f"{note['why']} Paid by: {note['pays']}. Run {note['command']}", file=sys.stderr)
@@ -601,7 +612,10 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
                     candidate, owner, env = args, None, overrides
                     if known:
                         known.check()
-                    if instance and (root / "gateway-settings.json").is_file():
+                    if instance and not (root / "gateway-settings.json").is_file():
+                        if note and note["pays"] == "nobody":
+                            raise BridgeError(f"{note['why']} Run {note['command']}")
+                    elif instance:
                         candidate, owner, env = _managed_args(root, instance, port, saved=True)
                     replacement = active.replace(candidate, deadline, env)
                 except (EOFError, *UNREADABLE) as exc:
@@ -619,7 +633,7 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
                     stop_by = time.monotonic() + drain + CLOSE_SECONDS
                     previous, active = active, replacement
                     # A later restart or a missing file goes on from here, not from the first start.
-                    args, overrides = candidate, env
+                    args, overrides, note = candidate, env, None
                     draining.append((previous, stop_by))
                     for left in reversed(range(5 if owner else 0)):
                         if known.put(owner):

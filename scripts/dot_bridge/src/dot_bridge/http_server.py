@@ -4171,7 +4171,8 @@ def create_http_server(
                             if self._router
                             else [(ctx, credits) for ctx in contexts]
                         )
-                        if shares.all_paused_indefinitely(profiles):
+                        # A place on Codex credits can still open. Asking at once each time would only turn in circles.
+                        if not wait.for_codex and shares.all_paused_indefinitely(profiles):
                             # Ask the router for the account refusal instead of waiting for an unrelated quota reset.
                             wait.go.set()
                     self._note_wait(exc)
@@ -4327,7 +4328,9 @@ def create_http_server(
             # A resumed stream may be refused locally before it selects its next account.
             self._codex_quota = self._codex_member = self._codex_ticket = None
             self._turn_exclusions, self._incompatible_homes, self._pinned_home = None, {}, None
-            self._turn_did_nothing, self._second_payer, self._may_change_payer = None, {}, False
+            self._turn_did_nothing, self._second_payer = None, {}
+            # A message that waits for a place on the other credits keeps the proof that its turn on Dot did nothing.
+            self._may_change_payer = bool(self._limit and self._limit.for_codex and self._may_change_payer)
             self._unproven = False
             started = time.monotonic()
             # Generation owns the log from here, including errors sent before its finalizer.
@@ -4979,6 +4982,7 @@ def create_http_server(
             deadline = started + config.worker_turn_timeout_s
             refused = []
             receipts = []
+            submissions = dict(sent=0, refused=0)
             windows = {}
             largest = {}
             fallback = None
@@ -5243,6 +5247,7 @@ def create_http_server(
                     )
                     if not saved:
                         self._record_ledger(ctx, bundle, **fields, status="started", winner=True)
+                    submissions["sent"] += 1
                     try:
                         ex = self._open_attempt(
                             log,
@@ -5257,10 +5262,12 @@ def create_http_server(
                             resume_only=bool(saved),
                         )
                     except replay.AnswerRecovered:
+                        submissions["refused"] += 1  # The turn is over, and its answer is here.
                         if "settled_text" in receipt.data:
                             receipt.render_settled(request, self._messages)
                         return receipt
                     except BridgeError as exc:
+                        submissions["refused"] += replay.undispatched(receipt.data) or pool_credits.nothing_began(exc)
                         if isinstance(exc, PolicyRefusal):
                             if not exc.replayed:
                                 refused.append((ctx, bundle, fields, exc))
@@ -5310,8 +5317,10 @@ def create_http_server(
 
                 def end_run():
                     if ex is None or isinstance(ex, replay.Receipt):
-                        # Without an open receipt nothing of this request runs at the service.
-                        free(False, not any(r.data.get("state") in ("submitting", "active") for r in receipts))
+                        # Nothing of this request runs at the service only if no receipt is open and each submission
+                        # was provably refused. A receipt alone is closed by a weaker word.
+                        still = any(r.data.get("state") in ("submitting", "active") for r in receipts)
+                        free(False, not still and submissions["sent"] == submissions["refused"])
                         return
                     handle = ex.handle
 
@@ -5331,6 +5340,9 @@ def create_http_server(
                         run = secrets.token_hex(16)
                         claims.callback(end_run)
                     subjects.append(gateway_share.CODEX if codex else ("account", member.profile.name))
+                    if self._limit and self._disconnected():
+                        # It waited, and its client left while it asked again. Nobody would read the answer.
+                        raise _GenerationCancelled("The client left while its request waited.")
                     shares.admit(
                         subjects,
                         conversation,

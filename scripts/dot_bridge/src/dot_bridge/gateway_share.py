@@ -319,8 +319,8 @@ class Shares:
 
     @staticmethod
     def _places(db):
-        """Older gateways of this home do not know these two. They only keep an idle place longer."""
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='resting'").fetchone():
+        """Older gateways of this home do not know these. They only keep an idle place longer."""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='doubtful'").fetchone():
             return
         # A turn that runs at a place, and the gateway that serves it. `running` has the ones on Codex credits.
         db.execute(
@@ -332,6 +332,16 @@ class Shares:
             "CREATE TABLE IF NOT EXISTS resting (kind TEXT, name TEXT, conversation TEXT, seen REAL, since REAL, "
             "PRIMARY KEY(kind,name,conversation))"
         )
+        # A turn of this conversation was lost and can still run. The end of another turn says nothing about it.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS doubtful (kind TEXT, name TEXT, conversation TEXT, until REAL, "
+            "PRIMARY KEY(kind,name,conversation))"
+        )
+
+    @staticmethod
+    def _doubt(db, subject, conversation, now):
+        db.execute("INSERT OR REPLACE INTO doubtful VALUES(?,?,?,?)", (*subject, conversation, now + RETURN))
+        db.execute("DELETE FROM resting WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
 
     def start(self):
         # A busy writer must not hold up server startup. Admission will retry
@@ -463,16 +473,29 @@ class Shares:
         for (holder,) in db.execute("SELECT DISTINCT holder FROM running").fetchall():
             if not self._lives(holder):
                 # Nobody reads its turns now. Their clients have the usual time to come back.
+                for (name,) in db.execute("SELECT conversation FROM running WHERE holder=?", (holder,)).fetchall():
+                    self._doubt(db, CODEX, name, now)
                 db.execute("DELETE FROM running WHERE holder=?", (holder,))
         for (holder,) in db.execute("SELECT DISTINCT holder FROM places").fetchall():
             if not self._lives(holder):
+                for *subject, name in db.execute(
+                    "SELECT kind,name,conversation FROM places WHERE holder=?", (holder,)
+                ).fetchall():
+                    self._doubt(db, subject, name, now)
                 db.execute("DELETE FROM places WHERE holder=?", (holder,))
+        db.execute("DELETE FROM doubtful WHERE until<=?", (now,))
+        db.execute("UPDATE doubtful SET until=? WHERE until>?", (now + RETURN, now + RETURN))
         db.execute("UPDATE visits SET seen=? WHERE seen>?", (now, now))
         db.execute("UPDATE resting SET seen=min(seen,?),since=min(since,?) WHERE seen>? OR since>?", (now,) * 4)
         return ended
 
     @staticmethod
     def _rest(db, subject, conversation, now):
+        if db.execute(
+            "SELECT 1 FROM doubtful WHERE kind=? AND name=? AND conversation=? AND until>?",
+            (*subject, conversation, now),
+        ).fetchone():
+            return
         db.execute(
             "INSERT OR REPLACE INTO resting SELECT kind,name,conversation,seen,? FROM visits "
             "WHERE kind=? AND name=? AND conversation=?",
@@ -497,12 +520,16 @@ class Shares:
             others = db.execute(
                 "SELECT 1 FROM places WHERE kind=? AND name=? AND conversation=?", (*subject, conversation)
             ).fetchone()
-            if idle and not others:
+            if not idle:
+                cls._doubt(db, subject, conversation, now)
+            elif not others:
                 cls._rest(db, subject, conversation, now)
         row = db.execute("SELECT conversation FROM running WHERE run=?", (run,)).fetchone()
         if not row:
             return
         db.execute("DELETE FROM running WHERE run=?", (run,))
+        if not idle:
+            cls._doubt(db, CODEX, *row, now)
         if not db.execute("SELECT 1 FROM running WHERE conversation=?", row).fetchone():
             seen = now - RETURN + REST if rest else now
             db.execute("UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?", (seen, *CODEX, *row))
@@ -1061,6 +1088,22 @@ class Shares:
         )
         return [name for (name,) in rows]
 
+    @staticmethod
+    def _unproven(db, subject, conversation):
+        """It holds a place, no gateway runs a turn of it, and nothing proves that the last one ended."""
+        key = (*subject, conversation)
+        seen = db.execute("SELECT seen FROM visits WHERE kind=? AND name=? AND conversation=?", key).fetchone()
+        if not seen:
+            return False
+        at_work = db.execute("SELECT 1 FROM places WHERE kind=? AND name=? AND conversation=?", key).fetchone() or (
+            tuple(subject) == CODEX
+            and db.execute("SELECT 1 FROM running WHERE conversation=?", (conversation,)).fetchone()
+        )
+        rests = db.execute(
+            "SELECT 1 FROM resting WHERE kind=? AND name=? AND conversation=? AND seen=?", (*key, *seen)
+        ).fetchone()
+        return not at_work and not rests
+
     def _take(self, db, subjects, conversations, now, require_open_account):
         db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
         db.execute(
@@ -1072,6 +1115,8 @@ class Shares:
             # Every return in this batch takes its place before we count room for new visits.
             new = []
             for conversation in conversations:
+                if self._unproven(db, subject, conversation):
+                    self._doubt(db, subject, conversation, now)  # Its last turn was lost, or an older gateway ran it.
                 db.execute("DELETE FROM resting WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
                 updated = db.execute(
                     "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?",
