@@ -1469,7 +1469,7 @@ def receive_at(
             uncertain = set()
             for index in batch:
                 current = regular[index]
-                if current is not None and verified_link_count(index, current):
+                if current is not None and verified_link_count(index, current) == current.st_nlink:
                     parts, size = rows[index]
                     if not stat.S_ISREG(current.st_mode) or redirects(current) or current.st_size != size:
                         continue

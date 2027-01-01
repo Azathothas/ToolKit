@@ -411,3 +411,22 @@ def test_small_copy_keeps_edit_made_while_request_is_in_flight(tmp_path, monkeyp
     with pytest.raises(OSError, match="Destination changed"):
         transfer(src, dst)
     assert target.read_bytes() == b"edited locally"
+
+
+def test_external_hardlink_requires_staging_room_before_mkdir(tmp_path, monkeypatch):
+    from dot_bridge import copy_space
+
+    src, dst = tmp_path / "source", tmp_path / "target"
+    src.mkdir()
+    dst.mkdir()
+    (src / "sub").mkdir()
+    (src / "item").write_bytes(b"same")
+    (dst / "item").write_bytes(b"same")
+    outside = tmp_path / "other"
+    os.link(dst / "item", outside)
+    monkeypatch.setattr(copy_space, "available", lambda _: copy_space.Room(0, 10, 4096))
+    with pytest.raises(OSError) as error:
+        transfer(src, dst)
+    assert error.value.errno == errno.ENOSPC
+    assert not (dst / "sub").exists()
+    assert outside.samefile(dst / "item")
