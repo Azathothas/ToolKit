@@ -166,7 +166,7 @@ def lock_holder(home):
     return f"Process {note['pid']} holds compute-timer.lock since {clock_text(note['since'])} and has not visited this lease yet"
 
 
-def silent(home, rows):
+def silent(home, rows, *, progress=None):
     """Return the live timer and generations for which it has no recent evidence of a visit."""
     from .compute_draft import service_time
     from .compute_machine import STALE_S
@@ -201,9 +201,16 @@ def silent(home, rows):
         return None
     for worker in rows:
         work = holder(home / ".dot_bridge/env" / (worker + ".lock"))
-        if work and work["pid"] == owner["pid"] and now - work["since"] <= REPAIR_BUDGET_S:
-            if work.get("repairing") or work.get("step") in ("copying the declared outputs", "starting the guest"):
+        if (
+            work
+            and work["pid"] == owner["pid"]
+            and (work.get("repairing") or work.get("step") in ("copying the declared outputs", "starting the guest"))
+        ):
+            if now - work["since"] <= REPAIR_BUDGET_S:
                 return None
+            if progress is not None:
+                copy = rows[worker]["compute"].get("copy_progress") or {}
+                progress[worker] = [work["since"], work.get("step"), copy.get("archive"), len(copy.get("hashes", ()))]
     return owner, missing
 
 
@@ -232,36 +239,88 @@ def restart_path(home):
     return home / ".dot_bridge/env/compute-timer.restart"
 
 
+# Allow a full visit budget, including a pass (5 s comparison), handover (120 + 60 s)
+# and the pause before another look. A blocked local read has no such deadline.
+RESTART_GRACE_S = VISIT_BUDGET_S
+
+
 def ensure(home, rows=None):
-    """Ask only a silent timer of this installation to replace itself between passes."""
+    """Ask a silent timer to hand over first. A later check can recover a blocked main loop."""
+    if spawn(home) is not None:
+        return "started"
+    if _in_timer:
+        return "running"
+    try:
+        if rows is None:
+            rows = Visits(lambda: Environments(home, None, None)).leases()
+        progress = {}
+        if (problem := silent(home, rows, progress=progress)) and our_timer(problem[0], home):
+            path = restart_path(home)
+            with compute_record.LeaseFileLock(str(path) + ".lock", timeout=0, mode=0o600):
+                return request_restart(home, path, *problem, progress)
+    except (BridgeError, OSError, ValueError, TypeError, AttributeError, KeyError, Timeout):
+        if not alive(home):
+            return "started" if spawn(home) is not None else "running"
+    return "running"
+
+
+def request_restart(home, path, owner, missing, progress):
     import json
     from .fileio import atomic_write_text, read_shared
 
-    if spawn(home) is not None:
-        return "started"
-    if not _in_timer:
-        try:
-            if rows is None:
-                rows = Visits(lambda: Environments(home, None, None)).leases()
-            if (problem := silent(home, rows)) and our_timer(problem[0], home):
-                owner, missing = problem
-                path = restart_path(home)
-                request = dict(pid=owner["pid"], since=owner["since"], workers=missing)
-                with suppress(FileNotFoundError, ValueError, AttributeError, TypeError):
-                    prior = json.loads(read_shared(path))
-                    if prior == request:
-                        return "restart_requested"
-                    # Give a successor a full repair window before retrying the same generation.
-                    if (
-                        set(missing).issubset(prior.get("workers", ()))
-                        and 0 <= time.time() - path.stat().st_mtime < REPAIR_BUDGET_S
-                    ):
-                        return "running"
-                atomic_write_text(path, json.dumps(request), private=True)
+    prior = {}
+    with suppress(FileNotFoundError, ValueError):
+        saved = json.loads(read_shared(path))
+        if isinstance(saved, dict):
+            prior = saved
+    now = time.time()
+    recent = {key: when for key, when in prior.get("recent", {}).items() if 0 <= now - when < REPAIR_BUDGET_S}
+    missing = [key for key in missing if key not in recent]
+    if not missing:
+        return "running"
+    same = prior.get("pid") == owner["pid"] and prior.get("since") == owner["since"]
+    causes = set(missing).intersection(prior.get("workers", ()))
+    if same and causes and progress == prior.get("progress", {}):
+        if now - path.stat().st_mtime < RESTART_GRACE_S:
+            return "restart_requested"
+        from .compute_autostart import leases, log, stop_timer
+
+        # The first snapshot may predate a visit, a new repair or a renewal.
+        rows = leases(home)
+        current = {}
+        problem = silent(home, rows, progress=current)
+        if not problem or problem[0] != owner or causes.isdisjoint(problem[1]) or current != progress:
+            return "running"
+        for row in rows.values():
+            renewal = row["compute"].get("renewal") or {}
+            if now - renewal.get("attempt_at", 0) <= RENEW_BUDGET_S + LOCK_WAIT_S:
                 return "restart_requested"
-        except (BridgeError, OSError, ValueError, TypeError, AttributeError):
-            pass  # The lock is still held. Never guess which process to end.
-    return "running"
+        if stop_timer(home, False, expected=owner)["timer"] != "stopped":
+            return "running"
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            record_restart(home, owner["pid"])
+        started = spawn(home) is not None
+        log(
+            home,
+            f"Stopped unresponsive lease timer {owner['pid']} after five minutes without handover. "
+            + ("Started a replacement." if started else "Another timer holds the lock."),
+        )
+        return "restarted" if started else "running"
+    request = dict(pid=owner["pid"], since=owner["since"], workers=missing, progress=progress, recent=recent)
+    atomic_write_text(path, json.dumps(request), private=True)
+    return "restart_requested"
+
+
+def record_restart(home, pid):
+    """Give each affected generation a repair window from replacement, even after a long wait."""
+    import json
+    from .fileio import atomic_write_text, read_shared
+
+    path = restart_path(home)
+    request = json.loads(read_shared(path))
+    if request["pid"] == pid:
+        request.setdefault("recent", {}).update(dict.fromkeys(request["workers"], time.time()))
+        atomic_write_text(path, json.dumps(request), private=True)
 
 
 def restart_due(home, visits):
@@ -1062,6 +1121,13 @@ def hand_over(home, lock, visits, *, restart=False):
             if time.monotonic() >= until:
                 return False
             time.sleep(0.2)
+        if restart:
+            # A concurrent check may already be replacing us. Do not overwrite its decision.
+            try:
+                with compute_record.LeaseFileLock(str(restart_path(home)) + ".lock", timeout=0, mode=0o600):
+                    record_restart(home, os.getpid())
+            except (OSError, Timeout, ValueError, KeyError, TypeError):
+                return False
         lock.release()
         if restart:
             try:

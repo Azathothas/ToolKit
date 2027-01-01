@@ -572,3 +572,61 @@ def test_check_replaces_only_its_silent_timer(installed):
         if first.poll() is None:
             first.terminate()
             first.wait(10)
+
+
+@pytest.mark.parametrize("blocked", ["records", "assess"])
+def test_check_ends_a_blocked_timer_loop(installed, blocked):
+    from dot_bridge.diagnostic_state import log_path
+
+    home = installed.home
+    now = time.time()
+    member = dict(schema=2, admission="admitted", alias="box", timer=dict(last_tick=now - 1500))
+    row = dict(mode="draft", state="running", create_at=now - 3600, compute=member)
+    (home / ".dot_bridge/env/leases.json").write_text(json.dumps({WORKER: row}))
+    source = installed.program.read_text(encoding="utf8")
+    target = "Environments.records" if blocked == "records" else "compute_fitness.assess"
+    source = source.replace(
+        "Visits.leases, Visits.visit = _leases, _visit",
+        f"""
+from . import compute_fitness
+def block(*args, **kwargs):
+    with open(Path(sys.argv[1]) / "log", "a") as log:
+        log.write(f"blocked {{os.getpid()}} {blocked}\\n")
+    threading.Event().wait()
+if sys.argv[0] != "-c":
+    {target} = block
+""",
+    )
+    installed.program.write_text(source, encoding="utf8")
+    first = installed.start()
+
+    def check():
+        script = """
+import sys
+from pathlib import Path
+from dot_bridge.compute_autostart import Leases
+print(Leases.check(Path(sys.argv[1]), None)["timer"])
+"""
+        return subprocess.check_output([installed.python, "-I", "-c", script, home], text=True, timeout=30).strip()
+
+    try:
+        until(lambda: installed.log(), 30, installed.said)
+        note = compute_record.note_path(maintenance.timer_lock(home).lock_file)
+        owner = json.loads(note.read_bytes())
+        note.write_text(json.dumps({**owner, "since": now - 3600}))
+        assert check() == check() == "restart_requested"
+        path = maintenance.restart_path(home)
+        os.utime(path, (now - 3600, now - 3600))
+        assert check() == "restarted"
+        first.wait(30)
+        until(lambda: len(installed.log()) >= 2, 30, installed.said)
+        successor = json.loads(note.read_bytes())
+        assert successor["pid"] != owner["pid"]
+        note.write_text(json.dumps({**successor, "since": now - 3600}))
+        assert check() == "running"
+        assert len(installed.log()) == 2
+        assert log_path(home).read_text().count("unresponsive lease timer") == 1
+    finally:
+        if first.poll() is None:
+            first.terminate()
+            first.wait(30)

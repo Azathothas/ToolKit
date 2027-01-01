@@ -201,3 +201,72 @@ def test_finished_renewal_does_not_block_the_visit(tmp_path):
     )
     visits.visit("box", row(time.time()), renewal)
     assert calls == ["checked"]
+
+
+def test_overdue_request_waits_for_other_lease_progress(tmp_path, monkeypatch):
+    import os
+    from dot_bridge import compute_autostart as auto
+
+    now = time.time()
+    rows = {"silent": row(now), "busy": row(now)}
+    busy = rows["busy"]["compute"]
+    busy["timer"]["last_tick"] = now
+    owner = dict(pid=123, action="lease timer", since=now - 5000)
+    work = dict(pid=123, since=now - 4000, repairing=True, step="starting the guest")
+    path = timer.restart_path(tmp_path)
+    path.parent.mkdir(parents=True)
+
+    def holder(lock):
+        if str(lock).endswith("compute-timer.lock"):
+            return owner
+        if str(lock).endswith("busy.lock"):
+            return work
+
+    stopped = []
+    monkeypatch.setattr(timer, "spawn", lambda home: None)
+    monkeypatch.setattr(timer, "our_timer", lambda *args: True)
+    monkeypatch.setattr(timer, "holder", holder)
+    monkeypatch.setattr(auto, "leases", lambda home: rows)
+    monkeypatch.setattr(auto, "stop_timer", lambda *a, expected: stopped.append(expected) or {"timer": "running"})
+
+    def age():
+        os.utime(path, (now - 600, now - 600))
+
+    assert timer.ensure(tmp_path, rows) == "restart_requested"
+    age()
+    work.update(step="copying the declared outputs", repairing=False)
+    busy["copy_progress"] = {"archive": "one", "hashes": ["first"]}
+    assert timer.ensure(tmp_path, rows) == "restart_requested"
+    age()
+    busy["copy_progress"]["hashes"].append("second")
+    assert timer.ensure(tmp_path, rows) == "restart_requested"
+    age()
+    busy["renewal"] = {"attempt_at": now}
+    assert timer.ensure(tmp_path, rows) == "restart_requested"
+    assert not stopped
+    busy["renewal"]["attempt_at"] -= 600
+    assert timer.ensure(tmp_path, rows) == "running"
+    assert stopped == [owner]
+
+
+@pytest.mark.parametrize("changed", ["birth", "command", "holder", "lock"])
+def test_forced_stop_rechecks_timer_identity(tmp_path, monkeypatch, changed):
+    import json
+    import psutil
+    import sys
+    from dot_bridge import compute_autostart as auto, worker_plane
+
+    owner = dict(pid=123, action="lease timer", since=time.time() - 5000)
+    note = compute_record.note_path(timer.timer_lock(tmp_path).lock_file)
+    note.parent.mkdir(parents=True)
+    note.write_text(json.dumps(dict(owner, birth="first")))
+    command = [sys.executable, "-I", "-m", "dot_bridge.compute_maintenance", str(tmp_path.resolve())]
+    commands = iter([command, ["other", *command[1:]] if changed == "command" else command])
+    held = iter([owner, dict(owner, since=owner["since"] + 1) if changed == "holder" else owner])
+    locked = iter([True, changed != "lock"])
+    process = SimpleNamespace(pid=123, cmdline=lambda: next(commands), terminate=lambda: pytest.fail("unsafe stop"))
+    monkeypatch.setattr(psutil, "Process", lambda pid: process)
+    monkeypatch.setattr(worker_plane, "_process_start", lambda pid: "second" if changed == "birth" else "first")
+    monkeypatch.setattr(compute_record, "holder", lambda path: next(held))
+    monkeypatch.setattr(timer, "alive", lambda home: next(locked))
+    assert auto.stop_timer(tmp_path, False, expected=owner)["timer"] == "running"

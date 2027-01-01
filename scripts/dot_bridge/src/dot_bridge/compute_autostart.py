@@ -277,7 +277,7 @@ def timer_health(home):
         return {"leases": None, "error_code": getattr(exc, "code", type(exc).__name__)}
 
 
-def stop_timer(home, dry_run):
+def stop_timer(home, dry_run, *, expected=None):
     import psutil
 
     from .compute_maintenance import alive, timer_lock
@@ -296,8 +296,30 @@ def stop_timer(home, dry_run):
             ) and os.path.normcase(words[-1]) == os.path.normcase(str(home.resolve())):
                 if dry_run:
                     return {"timer": "running", "dry_run": True, "pid": process.pid}
+                if expected is not None:
+                    from .compute_maintenance import our_timer
+                    from .compute_record import note_path
+                    from .fileio import read_shared
+                    from .worker_plane import _process_start
+
+                    lock_file = timer_lock(home).lock_file
+                    birth = json.loads(read_shared(note_path(lock_file))).get("birth")
+                    if (
+                        owner != expected
+                        or not birth
+                        or birth != _process_start(process.pid)
+                        or not our_timer(owner, home)
+                        or holder(lock_file) != owner
+                        or not alive(home)
+                    ):
+                        return {"timer": "running"}
                 process.terminate()
-                process.wait(15)
+                if expected is None:
+                    process.wait(15)
+                else:
+                    # A supervisor can leave a dead child unreaped. Only lock release matters for replacement.
+                    with timer_lock(home).acquire(timeout=15):
+                        pass
                 return {"timer": "stopped", "pid": process.pid}
     except psutil.NoSuchProcess:
         if not alive(home):
