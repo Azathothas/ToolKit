@@ -767,3 +767,21 @@ def test_share_sync_refuses_a_linked_directory(machine, tmp_path, wanted):
     reply = machine.apply({A: machine.door()} if wanted else {})
     assert A in reply["failed"]
     assert list(p.name for p in foreign.iterdir()) == ([] if wanted else ["until"])
+
+
+def test_first_share_writers_keep_the_same_lock_inode(tmp_path, monkeypatch):
+    path = tmp_path / "lock"
+    real = Path.is_file
+    observed = False
+
+    def first_writer(candidate):
+        nonlocal observed
+        if candidate == path and not observed:
+            observed = True
+            return False  # The earlier lookup completed just before the other writer created the file.
+        return real(candidate)
+
+    with path.open("x") as other:
+        monkeypatch.setattr(Path, "is_file", first_writer)
+        share_door.sync(tmp_path, {"revision": 1, "shares": {}})
+        assert os.path.samestat(os.fstat(other.fileno()), path.stat())

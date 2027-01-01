@@ -75,10 +75,12 @@ def root():
 
 
 @contextlib.contextmanager
-def directory(path):
+def directory(path, *, lock=False):
     """Keep file operations in the directory opened here, even if its name is replaced."""
     fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        if lock:
+            fcntl.flock(fd, fcntl.LOCK_EX)
         yield Path(f"/proc/self/fd/{fd}")
     finally:
         os.close(fd)
@@ -521,15 +523,23 @@ def apply(spec):
     os.umask(0o077)
     top = root()
     top.mkdir(parents=True, exist_ok=True)
-    with directory(top) as pinned:
+    with directory(top, lock=True) as pinned:
         pinned.chmod(0o700)
         return sync(pinned, spec)
 
 
 def sync(top, spec):
-    if (top / "lock").is_symlink() or not (top / "lock").is_file():
-        clear(top / "lock")
-    with (top / "lock").open("a") as lock:
+    path = top / "lock"
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            clear(path)
+    except FileNotFoundError:
+        pass  # Concurrent first writers must open the same inode.
+    # Older writers lock this file. New writers also hold the directory while repairing it.
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Invalid share lock. Retry the share update.")
         fcntl.flock(lock, fcntl.LOCK_EX)
         if 0 < (known := revision(top / "revision")) - spec["revision"] <= AHEAD:
             return {"older": known}  # A newer list of the owner was here first.
