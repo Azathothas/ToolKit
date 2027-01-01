@@ -703,8 +703,9 @@ def test_preview_survives_a_library_that_a_gateway_has_loaded(update, monkeypatc
 
             os.link(loaded.__file__, folder / "loaded.pyd")
 
-    def denied(path, *_args, **_kwargs):
-        raise PermissionError(13, "Access is denied", str(path))
+    def denied(path, ignore_errors=False, **_kwargs):
+        if not ignore_errors:
+            raise PermissionError(13, "Access is denied", str(path))
 
     monkeypatch.setattr(updater, "install_version", install_version)
     if not native:
