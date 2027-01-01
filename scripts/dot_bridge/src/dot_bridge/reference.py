@@ -3587,9 +3587,11 @@ If WARP fails at startup or loses connectivity, the guest tries out, then passt.
 Run `dot_bridge compute up dev --via warp --no-fallback` to keep the guest offline when WARP fails.
 This guest does not trust the proxy certificate. With `--via out`, `--no-fallback` rules out passt.
 Set `guest_fallback = false` in the same table to disable fallback for new guests.
-A guest that already runs without fallback is never ended or restarted for its network.
-Its status says offline, and its router connects again by itself.
-If a guest did not start, try `dot_bridge compute guest restart dev`.
+A guest without fallback that runs is not ended when its way fails. Its status says offline, and its router is tried again.
+A guest on the QEMU kernel cannot take a new router, so it restarts with it.
+If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
+If it stays offline, run `dot_bridge compute guest kill dev`, then `dot_bridge compute guest up dev`. That ends its programs.
+The timer does not repeat a first start that finds no network. Try `dot_bridge compute guest restart dev`.
 
 The TLS column in `dot_bridge compute top` shows the result of a handshake from inside the machine.
 `READABLE` means the proxy certificate verified the connection. `whole` means public roots verified it without that certificate.
