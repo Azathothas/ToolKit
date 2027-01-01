@@ -15,6 +15,9 @@ This is a small release of repairs for 0.2.5. Coming from 0.2.4 or earlier? Read
 - After an update from 0.2.4, clients that stay open keep the old server. It could break a first `compute up` with "Compute admission changed." Now the start goes on.
 - A start whose checks passed is finished by the lease timer if its command ended too early.
 - The message of a start that no longer stands names `dot_bridge compute up --resume NAME`.
+- If a lease timer of 0.2.4 still holds the profile, `compute up --resume` names its process and the two commands that help.
+- After a later update, an open app of this version leaves the guests of the newer one alone. `compute status` then says who looks after the machine.
+- An ended machine of a newer version no longer keeps its name and configuration.
 
 ### Connecting clients
 

@@ -1463,6 +1463,7 @@ test_model_return.py	176	test_a_check_never_waits_behind_the_work_of_the_user	sl
 test_native_exe.py	95	test_acceptance_rejects_bad_header_before_any_launch	dict(timeout)	1.0
 test_native_exe.py	147	test_failed_cli_version_preserves_independent_checks	acceptance._codex_cli(timeout)	1.0
 test_network_json.py	23	test_network_failure_json.fail	network.connect(timeout)	1.0
+test_older_programs.py	86	test_a_start_is_refused_where_the_admission_really_changed	time.time() + offset	1.0
 test_open_clients_022.py	285	ready	time.sleep	0.03
 test_open_clients_022.py	307	private_sshd	time.sleep	0.025
 test_open_clients_022.py	385	pods	time.sleep	0.05
@@ -2097,7 +2098,7 @@ test_timer_handover.py	543	test_check_replaces_only_its_silent_timer	embedded ti
 test_timer_handover.py	669	test_purchase_sees_the_published_timer_from_the_forwarded_command	request_deadline(deadline)	0.0
 test_timer_handover.py	675	test_purchase_sees_the_published_timer_from_the_forwarded_command	request_deadline(deadline)	0.0
 test_timer_liveness.py	82	test_resolver_obeys_deadline	time.monotonic() + offset	0.05
-test_timer_publication.py	196	test_held_original_024_can_serve_a_new_purchase	request_deadline(deadline)	0.0
+test_timer_publication.py	197	test_held_original_024_can_serve_a_plain_machine_and_no_guest	request_deadline(deadline)	0.0
 test_timing_cases.py	8	test_imported_fixture_and_helper_are_attributed	embedded time.sleep	0.1
 test_timing_inventory.py	9	test_inventory_recognises_short_waits	embedded time.sleep	4.0
 test_timing_inventory.py	56	test_inventory_follows_helpers_and_deadline_expressions	embedded time.sleep	0.1
