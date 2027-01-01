@@ -517,8 +517,6 @@ def gone(manager, worker, row):
     try:
         ended = has_ended(manager, worker, row, phase, patience=True)
     except FAILURES as exc:
-        if getattr(exc, "code", None) == "service_time_unknown":
-            raise Undecided(exc.code, "the service did not confirm its time") from exc
         raise Undecided("lease_changed", "its record changed in this moment") from exc
     if not ended and phase in PHASE_STOPPED:
         until = clock_text(row["compute"]["stopped_since"] + STOPPED_PATIENCE_S)

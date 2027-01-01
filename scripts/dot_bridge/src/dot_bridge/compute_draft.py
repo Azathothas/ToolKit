@@ -1,7 +1,9 @@
 """Creation and retirement authority for a compute-owned threadless onboarding draft."""
 
 import hashlib
+import logging
 import re
+import threading
 import time
 
 from .cloud_env import PHASE_STOPPED
@@ -375,6 +377,22 @@ def service_time(now=None):
     return (time.time() if now is None else now) + server_clock_offset()
 
 
+_undated_notice_lock = threading.Lock()
+_undated_notice_logged = False
+
+
+def undated_service_time():
+    """An undated reply permits a local estimate for renewal and stop patience."""
+    global _undated_notice_logged
+    with _undated_notice_lock:
+        if not _undated_notice_logged:
+            logging.getLogger(__name__).info(
+                "The service replied without a usable Date. Using the PC clock for this estimate."
+            )
+            _undated_notice_logged = True
+    return service_time()
+
+
 def grant_ended(row, slack=60):
     """The end that the service granted has passed, with room for a small clock difference."""
     grant = (row.get("compute") or {}).get("grant")
@@ -424,15 +442,17 @@ def has_ended(manager, worker, row, phase, *, patience=False):
     from .runtime_env import recent_service_time
 
     current = recent_service_time(300)
-    if current is None:
-        raise BridgeError(
-            f"The service reported the machine stopped without a current date. Recheck with dot_bridge compute status {worker}.",
-            code="service_time_unknown",
-        )
+    dated = current is not None
+    if not dated:
+        current = undated_service_time()
     since = member.get("stopped_since")
-    if since is None or member.get("service_stopped_since") != since or since > current:
-        # Earlier releases could have recorded this on an uncalibrated PC clock.
-        since = member["service_stopped_since"] = member["stopped_since"] = current
+    # Start a fresh patience period when switching between service and local time.
+    if since is None or dated != (member.get("service_stopped_since") == since) or since > current:
+        since = member["stopped_since"] = current
+        if dated:
+            member["service_stopped_since"] = since
+        else:
+            member.pop("service_stopped_since", None)
         manager._store(worker, row)
     return patience and current - since >= STOPPED_PATIENCE_S
 

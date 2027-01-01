@@ -283,3 +283,99 @@ def test_legacy_stop_time_from_a_slow_clock_cannot_end_a_lease(lease, monkeypatc
     monkeypatch.setattr(lifecycle.time, "time", lambda: 2000)
     runtime_env.note_clock_offset(28000, "date_header")
     assert not compute_draft.has_ended(lease.m, HANDLE, row, "stopped", patience=True)
+
+
+@pytest.fixture(params=[-5 * 3600, 0, 5 * 3600], ids=["slow", "accurate", "fast"])
+def undated(monkeypatch, request):
+    from test_compute_draft import DatedReply
+    from dot_bridge import runtime_env
+
+    wall = [1800000000 + request.param]
+    monkeypatch.setattr(lifecycle.time, "time", lambda: wall[0])
+    monkeypatch.setattr(DatedReply, "response_date", lambda self: None)
+    runtime_env.reset_clock_skew()
+    return wall
+
+
+@pytest.mark.parametrize("action", ["timer", "extend"])
+@pytest.mark.parametrize("phase", ["running", "deleted"])
+def test_undated_renewal_obeys_service_phase(lease, undated, action, phase):  # noqa: F811
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+    from dot_bridge.errors import BridgeError
+
+    start = 1800000000
+    grant = start + 5 * 3600 + 600
+    lease.row["compute"]["publication"]["name"] = lease.cfg["name"] = "dot-bridge compute"
+    row = admitted_row(lease, clock=start - 6 * 3600, grant=grant, ttl_seconds=24 * 3600)
+    lease.m.service.status.return_value = {"phase": phase, "status": "connected"}
+    resumed = []
+
+    def rpc(method, request, **options):
+        if method.endswith("/ReadEnvironmentSpec"):
+            return spec(row, grant + 600 if resumed else grant)
+        assert method.endswith("/ResumeManagedEnvironment")
+        resumed.append(request)
+        return {}
+
+    lease.m.asb.unary.side_effect = rpc
+    if action == "extend":
+        out, code = lifecycle.compute_extend(lease.m, HANDLE)
+        assert (code == 0) == (phase == "running"), out
+    elif phase == "running":
+        assert lifecycle.renew(lease.m, HANDLE, ahead=11 * 3600)
+    else:
+        with pytest.raises(BridgeError, match="deleted"):
+            lifecycle.renew(lease.m, HANDLE, ahead=11 * 3600)
+    assert len(resumed) == int(phase == "running")
+    if resumed:
+        assert lease.m.record(HANDLE)["compute"]["grant"] == grant + 600
+        if action == "extend":
+            # The two ownership checks already received a service response.
+            assert lease.m.service.status.call_count == 2
+
+
+@pytest.mark.parametrize("option", ["duration", "until"])
+def test_undated_keep_records_deadline(lease, monkeypatch, undated, option):  # noqa: F811
+    from test_compute_routes import admitted_row
+    from dot_bridge import compute_maintenance
+
+    admitted_row(lease)
+    monkeypatch.setattr(compute_maintenance, "ensure", lambda home: {})
+    end = undated[0] + 3600 if option == "duration" else 1800000000 + 6 * 3600
+    value = "1h" if option == "duration" else lifecycle.utc(end)
+    out, code = lifecycle.keep(lease.m, HANDLE, **{option: value})
+    assert code == 0, out
+    assert lease.m.record(HANDLE)["compute"]["keep"]["until"] == end
+
+
+def test_undated_down_waits_for_stopped_machine(lease, undated):  # noqa: F811
+    from test_compute_routes import admitted_row
+    from dot_bridge.compute_draft import STOPPED_PATIENCE_S
+
+    admitted_row(lease, clock=1800000000, grant=1800000000 + 6 * 3600, checkpoint_required=True)
+    lease.m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    out, code = lifecycle.command(lease.m, "down", HANDLE)
+    assert code == 1 and lease.m.record(HANDLE)["compute"].get("stopped_since") == undated[0], out
+    undated[0] += STOPPED_PATIENCE_S
+    out, code = lifecycle.command(lease.m, "down", HANDLE)
+    assert code == 0 and out["state"] == "released", out
+
+
+def test_switching_clock_source_restarts_stop_patience(lease, monkeypatch, caplog):  # noqa: F811
+    from dot_bridge import compute_draft, runtime_env
+
+    row = lease.m.record(HANDLE)
+    wall = 1800000000
+    row["compute"]["grant"] = wall + 86400
+    monkeypatch.setattr(lifecycle.time, "time", lambda: wall)
+    monkeypatch.setattr(compute_draft, "_undated_notice_logged", False, raising=False)
+    caplog.set_level("INFO", logger=compute_draft.__name__)
+    for offset in (None, 5 * 3600, None):
+        if offset is None:
+            runtime_env.reset_clock_skew()
+        else:
+            runtime_env.note_clock_offset(offset, "date_header")
+        assert not compute_draft.has_ended(lease.m, HANDLE, row, "stopped", patience=True)
+        assert row["compute"]["stopped_since"] == pytest.approx(wall + (offset or 0), abs=1, rel=0)
+    assert sum("without a usable Date" in record.message for record in caplog.records) == 1

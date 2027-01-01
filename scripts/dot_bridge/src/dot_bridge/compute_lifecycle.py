@@ -30,6 +30,7 @@ from .compute_draft import (
     reply_lost,
     require,
     service_time,
+    undated_service_time,
     undispatched,
     unseen_text,
 )
@@ -726,19 +727,16 @@ def read_clock(manager, row):
     return failure
 
 
-def renewal_clock(manager, row):
-    """Read the service only when this process has no current response date."""
+def renewal_clock(manager, row, *, answered=False):
+    """Ask for the clock only if we lack both a recent date and a successful service reply."""
     current = recent_service_time(CLOCK_SKEW_TTL_SECONDS)
-    if current is None:
+    if current is None and not answered:
         failure = read_clock(manager, row)
         current = recent_service_time(CLOCK_SKEW_TTL_SECONDS)
         if current is None and failure is not None:
             raise failure
     if current is None:
-        raise RenewalPrecondition(
-            "The service returned no current date. Retry when the service can confirm its time.",
-            code="service_time_unknown",
-        )
+        return undated_service_time()
     return current
 
 
@@ -953,13 +951,13 @@ def compute_extend(manager, lease, ttl=None):
                 proof(manager, worker, row, renewing=True)
                 grant = grant_deadline(manager, row)
             evidence = AdmissionEvidence.partial(member, grant)
-        current = renewal_clock(manager, row) - (time.monotonic() - start_tick)
+        current = renewal_clock(manager, row, answered=True) - (time.monotonic() - start_tick)
         requested_ttl = max(member["ttl_seconds"], math.ceil(current - allocated + (duration or 0)))
         target = allocated + requested_ttl
         utc(target)
 
         def check_time(grant):
-            if renewal_clock(manager, row) >= grant:
+            if renewal_clock(manager, row, answered=True) >= grant:
                 raise RenewalPrecondition("The service grant has expired.", code="lease_expired")
 
         if member.get("grant") is None or grant < member["grant"]:
