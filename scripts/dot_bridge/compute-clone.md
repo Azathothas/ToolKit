@@ -26,12 +26,13 @@ After interruption, repeat the same command from the initiating profile.
 
 To cancel an open fork, run `dot_bridge compute clone OLD --name NEW --cancel`.
 For a clone without a fork name, run `dot_bridge compute clone OLD --cancel`.
+After publication the new disk can contain later work. Only add `--cancel-handle NEW_HANDLE` if you want to discard that disk and all its changes. Otherwise resume with `--yes`.
 Cancellation checks candidate ownership, confirms releases and clears abandoned source archives. A private receipt prevents delayed transfers from reopening a cancelled copy. Open leases continue to cost until their release.
 
 Add `--json` for candidate handles, release receipts, copy coverage and the outcome. Large reports show counts, folder sizes and up to 20 rows per reason.
 Find the complete JSON on the initiating computer at `full_report`. It can contain private filenames. Delete it when finished.
 Use `--full` for every row inline.
-The MCP tool `compute_clone` takes `lease`, `name`, `dry_run`, `yes`, `cancel`, `with_secrets`, `compare_to`, `via` and `full`.
+The MCP tool `compute_clone` takes `lease`, `name`, `dry_run`, `yes`, `cancel`, `cancel_handle`, `with_secrets`, `compare_to`, `via` and `full`.
 It returns the same report. The purchase total counts confirmed candidates across the operation.
 The report lists unconfirmed starts separately.
 

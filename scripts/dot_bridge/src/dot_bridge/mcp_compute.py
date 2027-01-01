@@ -1244,6 +1244,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 via=via,
                 yes=args.get("yes") is True,
                 cancel=args.get("cancel") is True,
+                cancel_handle=args.get("cancel_handle"),
                 scope=hashlib.sha256(owner.encode()).hexdigest() if owner else None,
                 visible=visible_leases(dispatcher, ctx) if owner and paid else None,
             )
@@ -1265,6 +1266,10 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                     "yes": {"type": "boolean"},
                     "cancel": {"type": "boolean"},
                     "dry_run": {"type": "boolean"},
+                    "cancel_handle": {
+                        "type": "string",
+                        "description": "Discard this published clone including new work.",
+                    },
                     "full": {"type": "boolean"},
                     "with_secrets": {"type": "boolean"},
                 },

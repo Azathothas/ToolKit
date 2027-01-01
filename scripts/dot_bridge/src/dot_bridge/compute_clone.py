@@ -183,6 +183,7 @@ def command(
     dry_run=False,
     yes=False,
     cancel=False,
+    cancel_handle=None,
     with_secrets=False,
     compare_to=None,
     via=None,
@@ -196,6 +197,8 @@ def command(
     destination = lease_name(name) if name is not None else None
     if destination == old.removesuffix(".dbr"):
         raise BridgeError("Source and destination have the same name. Choose a new name.", code="invalid_input")
+    if cancel_handle is not None and not cancel:
+        raise BridgeError("Use --cancel-handle only with --cancel.", code="invalid_input")
     if cancel and dry_run:
         raise BridgeError("Choose cancellation or a preview.", code="invalid_input")
     if via and not cancel:
@@ -218,6 +221,7 @@ def command(
             compare_to=compare_to,
             via=via,
             cancelling=cancel,
+            cancel_handle=cancel_handle,
             scope=scope,
             visible=visible,
             say=say,

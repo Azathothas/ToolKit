@@ -107,8 +107,16 @@ def test_cancel_after_lost_registry_ack_restores_the_source(rig, monkeypatch, na
     monkeypatch.setattr(op, "discard", discard)
     _, code = compute_clone.command(m, "dev", yes=True, name=name)
     assert code == 130
+    # Publication makes the new disk writable even if acknowledgement was lost.
+    rows[new]["work"] = "written after publication"
+    for options in ({}, {"cancel_handle": old}):
+        report, code = compute_clone.command(m, "dev", cancel=True, name=name, **options)
+        assert code == 1 and report["reason"] == "conflict"
+        assert new in report["detail"] and rows[new]["compute"]["alias"] == (name or "dev")
+        assert rows[new]["work"] and not releases
+        assert not op.journal(m.path.parent, "dev", name).read()["sources"][0].get("cancelling")
     for _ in range(2):
-        report, code = compute_clone.command(m, "dev", cancel=True, name=name)
+        report, code = compute_clone.command(m, "dev", cancel=True, name=name, cancel_handle=new)
         assert code == 0 and report["state"] == "cancelled"
         assert all(c.get("ended") for c in report["candidates"])
     assert len(starts) == 1

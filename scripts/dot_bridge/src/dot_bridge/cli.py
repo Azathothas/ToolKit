@@ -929,6 +929,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         )
         clone.add_argument("--yes", action="store_true", help="Buy four candidates and run or resume the clone.")
         clone.add_argument("--cancel", action="store_true", help="Cancel the open clone and end its candidates.")
+        clone.add_argument(
+            "--cancel-handle", metavar="HANDLE", help="Confirm discarding this published clone and all later work."
+        )
         clone.add_argument("--name", metavar="NEW", help="Name for the new lease.")
         clone.add_argument("--dry-run", action="store_true", help="Show the source inventory before buying a lease.")
     if compute_replace_gate.OFFERED or closed_too:
@@ -4821,6 +4824,7 @@ def main(argv: list[str] | None = None) -> int:
                         with_secrets=args.with_secrets,
                         yes=args.yes,
                         cancel=args.cancel,
+                        cancel_handle=args.cancel_handle,
                         say=lambda text: print(text, file=sys.stderr, flush=True),
                         compare_to=args.compare_to,
                         via=args.via,

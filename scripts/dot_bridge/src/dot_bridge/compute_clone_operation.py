@@ -215,13 +215,21 @@ def restore_names(rows, item):
     return True
 
 
-def cancel(manager, item, save):
+def cancel(manager, item, save, cancel_handle=None):
     from . import compute_replace_end as end, compute_replace_tailnet as tailnet, compute_session
 
+    published = committed(manager, item)
+    if published:
+        winner = replace.work.candidate(item)
+        if cancel_handle != winner:
+            raise BridgeError(
+                f"The published clone {winner} may contain new work. To discard it, repeat --cancel with --cancel-handle {winner}.",
+                code="conflict",
+            )
     item["cancelling"] = True
     save()
     # A registry commit and its acknowledgement can be separated by a crash.
-    if committed(manager, item):
+    if published:
         with end.exclusion(manager, item):
             if item.get("tailnet") and not item.get("destination"):
                 tailnet.undo_clone(manager, item, source=False)
@@ -339,7 +347,7 @@ def preview_cost(manager, target, destination, scope):
     )
 
 
-def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, scope, visible, say):
+def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, scope, visible, say, cancel_handle=None):
     from contextlib import ExitStack
     import time
     from filelock import Timeout
@@ -407,7 +415,7 @@ def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, sc
                     )
                 if item["stage"] != "complete":
                     if cancelling or item.get("cancelling"):
-                        cancel(manager, item, save)
+                        cancel(manager, item, save, cancel_handle)
                     else:
                         reserve_batch(manager, item, save, say)
                         if item["stage"] in ("copy", "handover") and not committed(manager, item):
