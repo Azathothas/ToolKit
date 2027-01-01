@@ -1158,6 +1158,9 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None, 
             member = local(manager, worker, row)
             require(row.get("state") == "running" and "ttl_seconds" in member, "The lease is being retired.")
             require(off or not another_machine(member), "Cannot renew a replaced machine.")
+            before = member.get("keep") or {}
+            if not request.get("off") and not before.get("off") and "lead_seconds" in before:
+                request = {"lead_seconds": before["lead_seconds"], **request}  # A lead that is given now wins.
             member["keep"] = request
             manager._store(worker, row)
         timer = ensure(manager.home)
