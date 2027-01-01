@@ -224,3 +224,11 @@ def test_tls_timer_runs_inside_observation(tmp_path, monkeypatch):
         {"compute": {"last_network_probe": time.time()}, "environment_id": "test"},
     )
     assert facts["tls"]["state"] == "unknown" and facts["cpus"] >= 1
+
+
+def test_a_plain_machine_is_checked_against_the_certificate_of_its_own_proxy():
+    # A plain machine has the proxy's certificate under the platform's name. A guest has it under ours.
+    plain = tls.source({})
+    assert "'/usr/local/share/ca-certificates/environment-proxy-ca.crt'" in plain
+    guest = tls.source({"guest_options": {"net": "podnet"}})
+    assert "'/usr/local/share/ca-certificates/compute-proxy.crt'" in guest
