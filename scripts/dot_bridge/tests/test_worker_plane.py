@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import threading
 import time
@@ -1279,3 +1280,37 @@ def test_acquisition_lock_lifetime(tmp_path):
     assert not list(pool.root.glob("*.acquire.lock"))
     with other._acquisition_lock(key):
         pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason="native POSIX lock retirement")
+def test_retiring_lock_keeps_legacy_owner_visible(tmp_path, monkeypatch):
+    from dot_bridge.worker_plane import FileLock, _acquiring
+    from filelock import Timeout
+
+    path = str(tmp_path / "ab.acquire.lock")
+    lock, legacy, other = (FileLock(path) for _ in range(3))
+    release = lock.release
+
+    def handoff():
+        release()
+        legacy.acquire(timeout=0)
+
+    monkeypatch.setattr(lock, "release", handoff)
+    try:
+        with _acquiring(lock):
+            pass
+        with pytest.raises(Timeout), _acquiring(other):
+            pytest.fail("acquired while the legacy owner still holds the key")
+    finally:
+        legacy.release()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="native POSIX lock retirement")
+def test_acquisition_cleanup_keeps_nonempty_file(tmp_path):
+    from dot_bridge.worker_plane import FileLock, _acquiring
+
+    path = tmp_path / "ab.acquire.lock"
+    path.write_bytes(b"saved record")
+    with _acquiring(FileLock(str(path))):
+        pass
+    assert path.read_bytes() == b"saved record"

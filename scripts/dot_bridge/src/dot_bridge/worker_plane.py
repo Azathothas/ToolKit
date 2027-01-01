@@ -1998,17 +1998,19 @@ def _acquiring(lock):
         return
     path = Path(lock.lock_file)
     guard = FileLock(str(path.with_name(path.name[:2] + ".acquire.guard")))
-    with guard.acquire(timeout=1, poll_interval=0.005):
-        lock.acquire(timeout=0)
-    try:
-        yield
-    finally:
-        with ExitStack() as cleanup:
-            cleanup.callback(lock.release)
+    with ExitStack() as held:
+        with guard.acquire(timeout=1, poll_interval=0.005):
+            held.enter_context(lock.acquire(timeout=0))
+            original = path.lstat()
+        try:
+            yield
+        finally:
             if lock.lock_counter == 1:
                 with suppress(OSError, Timeout), guard.acquire(timeout=1, poll_interval=0.005):
-                    cleanup.close()
-                    path.unlink(missing_ok=True)
+                    # Older callers take the key lock without the guard. Retire it while we still own it.
+                    current = path.lstat()
+                    if current.st_size == 0 and os.path.samestat(original, current):
+                        path.unlink()
 
 
 def _legacy_fork(slot, held, registry, journal, leases, gate, view, inspect_only):
