@@ -109,7 +109,7 @@ def wait_for_renewal(manager, worker, row):
 def before_sending(manager, worker, row):
     """Store the identities of the machine beside the record. A program of 0.2.4 that still runs can end the lease now,
     and its receipt does not name the machine that this renewal brings back. Nor does a sender that is killed."""
-    with suppress(BridgeError, OSError, ValueError):
+    with suppress(Exception):  # Whatever it is, it may not hold the renewal back.
         if known := identities(row):
             now = time.time()
             _write(
@@ -121,7 +121,7 @@ def before_sending(manager, worker, row):
 
 def after_sending(manager, worker, answered):
     """The lease ended here while this renewal was on its way, for example in a PC that slept: look at it again."""
-    with suppress(BridgeError, OSError, ValueError):
+    with suppress(Exception):  # Whatever it is, it may not hold the renewal back.
         row = manager.record(worker)
         if row is not None:
             if answered and not row.get("release_pending"):
