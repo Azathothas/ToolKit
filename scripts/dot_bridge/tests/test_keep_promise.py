@@ -28,6 +28,7 @@ def arrange(running, monkeypatch, left, *, living=True, **member):  # noqa: F811
     row["compute"].update(grant=10_000 + left, keep={"set_at": 10_000}, **member)
     manager._store(HANDLE, row)
     monkeypatch.setattr(timer, "alive", lambda home: living)
+    monkeypatch.setattr(timer, "held", lambda *args: None)  # The timer that runs is one of this build.
     return manager
 
 
@@ -71,6 +72,12 @@ def test_a_renewal_that_failed_before_it_was_sent(running, monkeypatch):  # noqa
 def test_no_timer(running, monkeypatch):  # noqa: F811
     manager = arrange(running, monkeypatch, 1200, living=False)
     expect_no_promise(manager, monkeypatch, "no lease timer runs")
+
+
+def test_a_timer_that_another_program_holds(running, monkeypatch):  # noqa: F811
+    manager = arrange(running, monkeypatch, 21_600)
+    monkeypatch.setattr(timer, "held", lambda *args: "held")
+    expect_no_promise(manager, monkeypatch, "another program holds the lease timer")
 
 
 def test_less_than_the_lead_is_left(running, monkeypatch):  # noqa: F811

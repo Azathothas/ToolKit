@@ -9,6 +9,7 @@ def test_keep_pause_views(running, monkeypatch):  # noqa: F811
     monkeypatch.setattr(compute_top, "homes", lambda home: {home: "current"})
     # The promise needs a timer that lives and at least the lead left.
     monkeypatch.setattr(compute_maintenance, "alive", lambda home: True)
+    monkeypatch.setattr(compute_maintenance, "held", lambda *args: None)
     row = manager.record(HANDLE)
     row["compute"]["grant"] = 30_000
     manager._store(HANDLE, row)
