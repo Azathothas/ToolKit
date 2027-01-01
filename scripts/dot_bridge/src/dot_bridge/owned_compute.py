@@ -259,11 +259,14 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 uses[ident] = f"Lease {handle} is on record ({lease.get('state') or 'unverified'})."
             elif source != "default:named" and not source.endswith(":base"):
                 unknown = True
-        from .compute_guest_bake import older_image
+        images, program = {}, None
+        if receipts:
+            from .compute_guest_bake import Program, older_image
 
-        history = read("publications", lambda: _pending_record(home / ".dot_bridge" / "cloud-readiness.json"), {})
-        published_here = history.get("publications")
-        images = published_here if isinstance(published_here, dict) else {}
+            history = read("publications", lambda: _pending_record(home / ".dot_bridge" / "cloud-readiness.json"), {})
+            published_here = history.get("publications")
+            images = published_here if isinstance(published_here, dict) else {}
+            program = Program()
         for cfg in configs:
             if _field(cfg, "is_owner") is not True:
                 continue
@@ -289,7 +292,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             extra = {}
             if ident in receipts and isinstance(images.get(ident), dict):
                 receipts_here.add(ident)
-                if older := older_image(images[ident]):
+                if older := older_image(images[ident], program):
                     extra["guest_image"] = older
             if making:
                 state, found = making

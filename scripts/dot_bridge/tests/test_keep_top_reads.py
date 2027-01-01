@@ -195,3 +195,15 @@ def test_the_list_asks_for_ended_machines_only_if_there_are_any(twenty, monkeypa
     (twenty.env / "released").mkdir()
     listed(twenty.home)
     assert asked == [1]
+
+
+def test_the_pins_are_read_once_for_all_images(tmp_path, monkeypatch):
+    from dot_bridge import compute_guest_bake as bake
+
+    asked = Counter()
+    for name in ("read_pins", "packaged_inputs"):
+        real = getattr(bake, name)
+        monkeypatch.setattr(bake, name, lambda name=name, real=real: asked.update([name]) or real())
+    program = bake.Program()
+    assert all(bake.older_image({"guest_inbox_core": "x"}, program)["state"] == "older" for _ in range(20))
+    assert asked == {"read_pins": 1, "packaged_inputs": 1}

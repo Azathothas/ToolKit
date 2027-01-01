@@ -8,6 +8,7 @@ import secrets
 import ssl
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import cached_property
 from pathlib import Path
 
 from .cloud_worker_env import compute_config_name
@@ -75,21 +76,35 @@ def image_files():
     }
 
 
-def older_image(record):
-    """What a start on this published image does beside the usual, or None if the image has the files of this program."""
+class Program:
+    """What this program would put in an image. Read when it is needed, and once for many images."""
+
+    @cached_property
+    def pins(self):
+        return read_pins()
+
+    @cached_property
+    def files(self):
+        from .guest_kit.release_cache import wanted
+
+        return wanted(packaged_inputs()["kit.pin"].decode("ascii"))
+
+
+def older_image(record, program=None):
+    """What a start on this published image does beside the usual, or None if the image has the files of this program.
+
+    `program`: one `Program` for many images."""
     if not record.get("guest_inbox_core"):
         return None  # Of a build before the guest. Its own check refuses it.
-    from .guest_kit.release_cache import wanted
-
-    pins, held = read_pins(), record.get("guest_files")
+    program = program or Program()
+    pins, held = program.pins, record.get("guest_files")
     if isinstance(held, dict) and [held.get(n) for n in ("setup.sh", "kit.pin")] == [
         pins["PIN_SETUP_SH"],
         pins["PIN_KIT_PIN"],
     ]:
         return None
     releases = set(held.get("releases") or ()) if isinstance(held, dict) else EARLIER_RELEASES
-    files = wanted(packaged_inputs()["kit.pin"].decode("ascii"))
-    missing = [name for name, (digest, _) in files.items() if digest not in releases]
+    missing = [name for name, (digest, _) in program.files.items() if digest not in releases]
     return {"state": "older", "start_fetches": missing, "start_fetches_mb": megabytes(missing) if missing else 0}
 
 
@@ -109,7 +124,8 @@ def older_images(home):
     receipts = _pending_record(home / ".dot_bridge" / "cloud-readiness.json").get("publications")
     rows = [r for r in receipts.values() if isinstance(r, dict)] if isinstance(receipts, dict) else []
     rows = [r for r in rows if compute_config_name(r.get("name"))]
-    older = {r["name"]: seen for r in rows if (seen := older_image(r))}
+    program = Program()
+    older = {r["name"]: seen for r in rows if (seen := older_image(r, program))}
     if not older:
         return None
     return {
