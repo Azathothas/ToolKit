@@ -1,10 +1,10 @@
 # Pinned guest releases. A dash in the source column denotes a local file. PinnedSha256 marks a published digest.
-url=https://github.com/PodUtils/podos/releases/download/vm-20261226-54e6f35
-file=linux e50f96ed036180240d4f1870450d1ba0e632e7737bce00b6585d30c64e2a984b uml-inproc-linux PinnedSha256
-file=passt 4d979dfedbcb18f4ff8d4a001f53cd89015a7a0a78b12043478e480c1bbca133 passt-linux-amd64 PinnedSha256
+url=https://github.com/PodUtils/podos/releases/download/vm-20270101-08e22e9
+file=linux 2c14ade341d30ecb91efb79eec665392f50ce6fe6004a9c4a8ab2dbb0858823b uml-inproc-linux PinnedSha256
+file=passt 4772217fee09d2605460442dd1bd8e68fba761816e1a66a96991d127b9037536 passt-linux-amd64 PinnedSha256
 file=root.ext4.zst 60a135187011aabcb90e744a7c2ad77823326ff2f1231da07a0b9e6322baf37b ubuntu-vm-amd64.ext4.zst PinnedSha256
 file=linux.modules.builtin 6ce01b9f2d8f97bae58c59676e051c64b0824bf2a4bcd7da4f77e2c08e22c417 uml-inproc-modules.builtin PinnedSha256
-file=linux.modules.builtin.modinfo 2f1f12e19ed755bb32a7d3dfc97937be6031036a28bd6b4447bbc60dba890210 uml-inproc-modules.builtin.modinfo PinnedSha256
+file=linux.modules.builtin.modinfo 2d53225c78a4051be4000e89e644a6f99e1103ac9b24accb0a3fd65956684fb4 uml-inproc-modules.builtin.modinfo PinnedSha256
 alt=smp linux 6cb9501e673bed1bdda61d9c53cd8705e5c782d751190cd96a84f98ea5c765d3 https://github.com/PodUtils/podos/releases/download/podos-20261225-8e8451e/uml-smp-linux PinnedSha256
 alt=one linux b8152f3b2c0d778e7c3d3878e07de749daee248446542d391e751a90408b7f91 https://github.com/PodUtils/podos/releases/download/podos-20261225-8e8451e/uml-linux PinnedSha256
 alt=qemu linux.kernel b2ed0ed0683ff0ff770dd790b1218a75a8a497ae4f7eebaeb0dc08851b2d82a6 https://github.com/PodUtils/podos/releases/download/podos-20261216-ad0aa94/pvm-guest-bzImage PinnedSha256
