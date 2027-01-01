@@ -317,7 +317,10 @@ def _managed_args(root, instance, port, *, saved):
     if str(settings.port) != port:
         raise BridgeError("The saved port changed. Stop and start the gateway.")
     record.update(mode=settings.mode, settings=settings.serve_settings())
-    return ["--codex-home", str(root.parent), "serve", *serve_argv(settings, root)], record, settings.overrides()
+    env = settings.overrides()
+    if settings.dot_pool and (profiles := record.get("profiles_config")):
+        env["CG_PROFILES_CONFIG"] = profiles
+    return ["--codex-home", str(root.parent), "serve", *serve_argv(settings, root)], record, env
 
 
 def supervise(args, *, alone=False, crashes=0, instance=None):

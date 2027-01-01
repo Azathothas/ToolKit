@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 import json
 
+import psutil
 import pytest
 from conftest import write_auth_json
 from test_managed_gateway import _free_port, _wired_home
@@ -30,7 +31,19 @@ def wired(tmp_path, monkeypatch):
     try:
         yield home, port
     finally:
+        owned = processes(home)
         gw.manage(home, "stop")
+        # The stop answers when the lease is free. The process ends a moment later, perhaps after the last test.
+        psutil.wait_procs(owned, timeout=15)
+
+
+def processes(home):
+    """The managed gateway of this home with its workers. Empty if none runs."""
+    try:
+        owner = psutil.Process(json.loads((home / ".dot_bridge/managed.json").read_text())["pid"])
+        return [owner, *owner.children(recursive=True)]
+    except (OSError, KeyError, psutil.NoSuchProcess):
+        return []
 
 
 def test_token_during_pending_change(wired):
@@ -49,6 +62,22 @@ def test_replace_saved_pool(wired):
     request_restart(home, port)
     status = gw.manage(home, "status")
     assert status["settings_match"] and status["settings"]["dot_pool"] == "pair"
+
+
+def test_gateway_without_a_pool_gets_no_profile_list(wired):
+    """Only the replacement that serves a pool gets the variable. An unasked gateway starts as before."""
+    home, port = wired
+
+    def told():
+        return ["CG_PROFILES_CONFIG" in process.environ() for process in processes(home)]
+
+    # `claude` and `fleet` start it like this. Any other start hands the whole environment of the caller on.
+    gw.manage(home, "start", port=port, environ={})
+    assert len(told()) > 1 and not any(told())
+    gw.manage(home, "configure", dot_pool="pair")
+    request_restart(home, port)
+    assert any(told())
+    assert gw.manage(home, "status")["settings"]["dot_pool"] == "pair"
 
 
 def configure(home, *options):

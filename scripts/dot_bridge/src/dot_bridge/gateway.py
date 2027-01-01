@@ -2266,11 +2266,15 @@ def manage(
             token_refresh=token_refresh,
             token_private=token_private,
         )
+        profiles = bridge_env.get("CG_PROFILES_CONFIG")
+        if profiles and not settings.dot_pool:
+            # Only a pool that a later graceful restart turns on needs it. The child does not get it before.
+            record["profiles_config"] = profiles
         atomic_write_text(path, json.dumps(record))
         log_path = root / "gateway-child.log"
         log_rotated = _rotate_child_log(log_path)
         env = child_env(home, refresh_codex, environ, settings.overrides())
-        if config := bridge_env.get("CG_PROFILES_CONFIG"):
+        if settings.dot_pool and (config := profiles):
             # Claude and fleet can request an on-demand launch with a scrubbed environment.
             env["CG_PROFILES_CONFIG"] = config
         with open(log_path, "ab", opener=private_opener) as log:
