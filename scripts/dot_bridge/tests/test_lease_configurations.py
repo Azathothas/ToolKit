@@ -16,7 +16,7 @@ from filelock import FileLock, Timeout
 from test_cloud_worker_env import ready_config
 from test_fix34_h3b import services as services
 
-from dot_bridge import cli, compute_draft, compute_record, compute_repeat, container_lock
+from dot_bridge import cli, compute_capacity, compute_draft, compute_record, compute_repeat, container_lock
 from dot_bridge import cloud_worker_env as cwe
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_configurations as configurations
@@ -37,6 +37,7 @@ def account(tmp_path, monkeypatch):
     root = tmp_path / "account"
     (tmp_path / ".dot_bridge").mkdir()
     monkeypatch.setattr(container_lock, "compute_root", lambda home, asb: root)
+    monkeypatch.setattr(compute_capacity, "compute_root", container_lock.compute_root)
     state = SimpleNamespace(home=tmp_path, asb=None, rows={}, starts=[], said=[], created=[], refuse={}, names={})
 
     def publish(*names):
