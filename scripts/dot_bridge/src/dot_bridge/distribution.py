@@ -184,10 +184,14 @@ def version_info() -> dict:
             report["first_installation"] = state
     if os.name == "nt" and "first_installation" not in report:
         # The old launcher adds this state. A call that started before the publication passed it already.
-        from .updater import publication_under_way
+        from .upgrade_install import replacement_stage
 
         try:
-            waiting = publication_under_way(root)
+            waiting = (replacement_stage(root) / "publishing").exists()
+            if waiting:  # The updater costs a tenth of a second to load. Nearly every query ends before it.
+                from .updater import publication_under_way
+
+                waiting = publication_under_way(root)
         except (OSError, ValueError):
             waiting = False  # A version query answers in any state of the installation.
         if waiting:

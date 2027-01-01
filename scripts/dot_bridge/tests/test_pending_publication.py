@@ -144,6 +144,7 @@ def test_version_that_started_before_the_publication_names_it(pending, monkeypat
     bootstrap.recover(root, bins)
     assert not stage.exists() and "publication_state" not in distribution.version_info()
 
+
 def test_running_base_follows_the_pending_selection_for_a_rollback(pending):
     from dot_bridge.release_layout import newest_build, VERSIONS, selected
     from dot_bridge.updater import point
