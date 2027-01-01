@@ -3758,6 +3758,17 @@ On one guest with podnet beta.32, `out` was faster for one large download.
 A single 25 MB download reached 35 to 56 MB/s on `out`.
 WARP reached 10 to 11 MB/s on one stream and 41 to 43 MB/s downloading 1 GB across 16 streams.
 
+Both routes in turns on 1 January 2027, the middle of four rounds. This is one guest on one evening:
+
+| Work | `out` | `warp` |
+| --- | --- | --- |
+| Login from the PC | 5.2 s | 5.3 s |
+| Small HTTPS request | 200 ms | 215 ms |
+| `git clone` of cpython at depth 1 | 9.4 s | 7.8 s |
+| `pip install` of jupyterlab | 41.7 s | 42.2 s |
+| 240 MB in one download | 49 MB/s | 9 MB/s |
+| 240 MB in 8 parallel downloads | 45 MB/s | 34 MB/s |
+
 For a new guest, run `dot_bridge compute up dev --via warp`. WARP carries TCP, UDP and DNS through a tunnel.
 On this route, TLS stays intact between the guest and the destination. The platform proxy cannot read the headers or body.
 Podnet uses its relay behind the proxy and keeps the WARP device across restarts.

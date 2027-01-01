@@ -774,7 +774,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     up.add_argument(
         "--net", choices=("passt", "podnet"), help="UML guest network (default: podnet, with automatic passt fallback)."
     )
-    up.add_argument("--via", choices=("warp", "out"), help="New guest route. Default out uses the platform proxy.")
+    up.add_argument(
+        "--via",
+        choices=("warp", "out"),
+        help="New guest route. Default out uses the platform proxy. warp: that proxy cannot read headers or body. "
+        "Everyday work is as fast as with out, one large download is about five times slower.",
+    )
     up.add_argument(
         "--no-fallback",
         action="store_true",
