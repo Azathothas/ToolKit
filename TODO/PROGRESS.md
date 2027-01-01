@@ -8,28 +8,28 @@ On the operator's PC, read `.tmp/t58/HANDOFF.md` for rollout, gateway and branch
 
 ```text
 session started 2027-01-01 UTC
-baseline        dot-bridge-v0.2.4 (released), 0.2.5 stamped
-head            376b6b06 plus the record commit
+baseline        dot-bridge-v0.2.5 (released)
+head            aa6ae5cd plus repairs of tests and this record
 entries         total 368  open 28  blocked 0  done 340
-this session    TOOL-122, record of 0.2.5
+this session    TOOL-122, release of 0.2.5
 ```
 
 ## Baseline
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Released baseline | 0.2.4 at c325f3a0 | Local tag and main checkout |
-| Public install | MEASURED on 2026-12-31, 0.2.4 passed on Linux and Windows | TOOL-116 |
+| Released baseline | 0.2.5 at aa6ae5cd | Tag and main checkout |
+| Public install | MEASURED on 2027-01-01, 0.2.5 passed on Linux and Windows | TOOL-122 |
 | 0.2.5 checkout | MEASURED on 2027-01-01, full suite run on Linux and Windows, each red named in the record | TOOL-122 |
 | Client scores | None recorded for 0.2.0. 0.1.18 blind trial 7.7/10, 0.1.13 Codex CLI 9.9/10 | TOOL-87 |
 
 ## This session
 
-Stamped 0.2.5 as `TOOL-122`. The release recipe is in `.tmp/t58/release/v0250/`.
+Released 0.2.5 on 2027-01-01, `TOOL-122`. The release recipe is in `.tmp/t58/release/v0250/`.
 
 ## In progress
 
-0.2.5 is stamped. It is published after CI and checked from the public install.
+Nothing.
 
 ## The work order
 

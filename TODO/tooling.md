@@ -8894,7 +8894,7 @@ Run the rules and the new tests before the whole runs. Require success from the 
 
 ## Progress
 
-**2027-01-01.** Version 0.2.5 holds the repairs of issues #199 to #201, #203 to #208 and #210, the faults of the team of 2026-12-31 and parts of #202 and #209. The join of the branches above is done.
+**2027-01-01.** Version 0.2.5 holds the repairs of issues #199 to #201, #203 to #208 and #210, the faults of the team of 2026-12-31 and parts of #202 and #209. The join of the branches above is done. 0.2.5 was released on 2027-01-01, and the public install passed on Linux and Windows.
 
 Left:
 
@@ -8903,7 +8903,6 @@ Left:
 - The field reports #160, #178 and #186, whose causes are not known.
 - `$` and `&` in a ProxyCommand path.
 - Three reds on earlier heads without a proven cause. `test_worker_durability`: a container stop that waits, twice, and not again in 160 runs. `test_stream_ends`: a large frame, and not again in 60 runs under load. `test_machine_stream_waits_for_recorded_reset`: an answer later than 8 seconds on a loaded Windows host. 0.2.4 takes the same steps and the same time there.
-- The release tests over 0.2.2 run to their end on Windows only with repairs of the tests themselves. The repairs are ready.
 
 ---
 
@@ -9208,3 +9207,16 @@ pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=369 passed=3
 - MEASURED with the full suite on Linux: 376b6b06: umask 077: 23,253 passed, 304 skipped and none failed. Umask 022, second run: 23,252 passed, 304 skipped and one red, test_rotation_and_expired_cursor, which passed alone. Cause, by force: the read waits 0.5 s for the writer of events, and a slow writer lets the short journal of the test rotate in between. The first run under 022 had ten reds and an error in one file, all on one machine and red again there: test_a_stock_login_goes_on_when_the_portal_is_down, test_every_byte_arrives_in_both_directions, test_the_pinned_host_key_of_the_lease_is_the_lock, test_a_tunnel_that_breaks_is_a_lost_connection, test_a_killed_login_leaves_nothing_behind, test_a_login_gets_past_a_portal_that_never_answers, test_a_login_past_a_full_relay_says_nothing, test_many_logins_at_the_same_moment_all_get_through, test_ports_are_forwarded_over_this_way. Red on that kind of machine (OpenSSH 9.6) with this commit and with the one before, green on two others. What in the machine is not traced. ShellCheck and the Go tests passed in the proof. An earlier candidate, 512085f3, had one red under 077, test_conversations_share_their_instructions. Its cause is proven and its repair is in this release.
 - MEASURED with the full suite on Windows: 376b6b06: 20,934 passed, 2,245 skipped and one red, which passed alone: test_a_slow_list_of_turns_keeps_no_conversation_closed. Cause, by force: the test lets a client leave after 1.5 s, and on the full host its turn had not reached the service by then. 23 of 25 rules passed there. The other two, go and shellcheck, passed in the proof. At GitHub one of twelve parts had two reds on Windows, which passed alone in the same job. test_readers_while_machines_are_added allows one read in ten to fail, and a slow runner fitted only 9 in: explained by its numbers, not forced. test_a_tool_result_that_lost_its_place_goes_on_elsewhere, cause by force: a closed account opened between two checks of one look, so the log named the wait twice. It was one wait and one turn at each account, the same with 0.2.4.
 - Not tried live: A cut in the middle of a turn with the longer looks: the proof is the measured answer time of the service, 1.3 to 1.8 s, and a test in the form of the real record. A relay that loses its memory while one side waits: unit tests only. A network program of a guest that hangs: tests only. An update to the tag 0.2.5 itself, which needs the tag. Two reds of earlier heads have no proven cause and did not come back: a container stop that waits (test_worker_durability, twice, then 160 green runs) and a large frame (test_stream_ends, then 60 green runs under load). A third, test_machine_stream_waits_for_recorded_reset on Windows: red under heavy load on this host, place known, cause open. The stream is released on time, and the answer after it came later than the 8 s of the test. It came back only with full processors and many programs that force writes, and not each time. 0.2.4 takes the same steps and the same time there. Ten tests that need a podssh program for Linux, five that need sudo without a password and three by hand ran nowhere.
+
+## Released
+
+**2027-01-01 16:22 UTC.** Published as `dot-bridge-v0.2.5` at aa6ae5cd. Checked with the public tag:
+
+- a fresh installation on Linux and Windows, and the workflow for the public installation at GitHub
+- the updaters of 0.1.15, 0.2.2 and 0.2.4 on both systems
+- `install.ps1` over 0.1.15, 0.2.2 and 0.2.4, each one free, with an open client and with a held launcher, with the way back to 0.2.4
+- every address that the installers and the updater ask
+
+The rendezvous relay runs build 5 since 2027-01-01 14:50 UTC, before the tag. Its repair is proven by unit tests. Real pairs of clients worked with it.
+
+Two tests that were red once on a full Windows host got the time that the program may take. The release tests over 0.2.2 run to their end on Windows now. A new test starts the real router of a guest and proves that the name of a closed address is refused.
