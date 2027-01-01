@@ -39,7 +39,7 @@
 ### Installing and updating
 
 - An update, its preview and a rollback work while an app holds a launcher.
-- With a release tag, the installers check the tag through Git when GitHub's API cannot be reached or limits requests. `dot_bridge update` still needs the API.
+- With a release tag, the installers and `dot_bridge update --to TAG` go on through Git when GitHub's API cannot be reached or limits requests.
 - A download must match the requested commit, and redirects elsewhere are refused.
 - A first installation of 0.2.2 or 0.2.3 is replaced, so its console window does not come back.
 
@@ -119,4 +119,4 @@ The old guest kernel could return old memory in place of a mapped file without a
 - `compute replace` moves no programs, memory, sessions, containers, packages or home folder.
 - Nothing is renewed while your PC is off. One grant lasts at most 6 hours.
 - A `sudo` process of a share whose keeper was killed is not ended. The share says `ownership unverified`.
-- `dot_bridge update` still stops at GitHub's hourly request limit and says when to try again.
+- `dot_bridge update` without `--to` still stops at GitHub's hourly request limit. It names the time of the reset and the command that goes on.
