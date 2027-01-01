@@ -2,7 +2,7 @@
 
 `dot_bridge` lets programs on your computer use a Dot, a personal assistant in ChatGPT. You need a ChatGPT account that has a Dot.
 
-**Update this if you use leased machines.** Guests get a new kernel and a newer network program. The old kernel could return old memory in place of a mapped file. After the update, restart each running guest: `dot_bridge compute guest restart NAME`. A login works again after about four minutes.
+**Update this if you use leased machines.** Guests get a new kernel and a newer network program. The old kernel could return old memory in place of a mapped file. After the update, restart each running guest when its work allows it: `dot_bridge compute guest restart NAME`. This ends the guest's programs. A login works again after about four minutes.
 
 - Updates finish while your apps are open, or say what still holds them.
 - Kept machines are renewed more reliably. A machine that a late renewal starts again within about a minute after its end is ended again.
@@ -87,7 +87,7 @@ The old guest kernel could return old memory in place of a mapped file without a
 
 ### What behaves differently
 
-- A start or restart by command starts nothing when it cannot fetch the guest's current kernel or network program. It says so.
+- A start or restart by command starts nothing when it cannot fetch the guest's current kernel or network program. It says so, and a running guest keeps running.
 - `compute down` and `compute unsaved` count your files in `~/.config` and `~/.local`. You may be asked for `--yes`.
 - `compute ssh-config --route tailnet` is refused and leaves your file alone. Before, it wrote a file without the route.
 - Without a Tailscale key, `compute up` starts without a tailnet. Options that need a tailnet refuse before anything is bought.
