@@ -252,7 +252,7 @@ def walk(root,omit):
                     try:
                         folder_too=entry.is_dir(follow_symlinks=False)
                         if not folder_too and ((why and not settings) or not count): continue
-                        info=entry.stat(follow_symlinks=False)
+                        info=os.lstat(entry.path)
                         if folder_too:
                             if info.st_dev!=device: missed(path,"another file system")
                             else: stack.append((path,count and (not why or settings and why=="credential") and not searched(path,roots,home),settings or path in home_settings))
