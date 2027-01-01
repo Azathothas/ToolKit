@@ -226,7 +226,7 @@ def reconcile_starts(manager, worker, row, *, cancel):
         forget_starts(manager, worker, batch)
 
 
-def ask(manager, lease, verb, *, mcp=False, **spec):
+def ask(manager, lease, verb, *, mcp=False, stdin_bytes=None, **spec):
     """One short question. Returns (answer, 0), or the refusal report of the login and its exit code."""
     if verb == "list":
         from .compute_lifecycle import handle_name, quiet_notice
@@ -246,6 +246,7 @@ def ask(manager, lease, verb, *, mcp=False, **spec):
         remote_argv(verb, spec),
         timeout_ms=120_000,
         output_bytes_cap=compute_calls.MAX_OUTPUT_CAP,
+        **({"stdin_bytes": stdin_bytes} if stdin_bytes is not None else {}),
         **({"job_start": receipt} if receipt else {}),
     )
 

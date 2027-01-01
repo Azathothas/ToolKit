@@ -158,6 +158,9 @@ def transfer(rows, item):
     dest["replacement_lifetime"] = {"until": deadline, "ttl_seconds": duration}
     if clone:
         dest["clone_receipt"] = item["id"]
+    for key in ("machine_spec", "machine_spec_created"):
+        if key in source:
+            dest[key] = source[key]
     if fork:
         dest.update(
             alias=fork,

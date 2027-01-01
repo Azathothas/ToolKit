@@ -2125,7 +2125,8 @@ STATUS_TIMES = (
 
 
 def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=False, saved_source=None):
-    report, code = _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
+    observed_spec = []
+    report, code = _command(manager, action, worker, dry_run, visible, skip_copy, saved_source, observed_spec)
     if action == "status":
         text = profile_lead(manager.home)[1] if report.get("service_expires_at") else None
         if text and text not in (report.get("warning") or ""):
@@ -2139,6 +2140,11 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             if row := manager.record(handle):
                 report.update(pause_window(manager.home, handle, row, grant, time.time()))
             report.update(pause_summary([report], report.get("name") or worker))
+        if observed_spec:
+            from .compute_spec import differs
+
+            saved = observed_spec[0]
+            report["machine_spec"] = dict(source=saved["source"], sha256=saved["sha256"], differs=differs(saved))
         for key in STATUS_TIMES:
             value = report.get(key)
             if isinstance(value, str) and value.endswith("Z"):
@@ -2148,7 +2154,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
     return report, code
 
 
-def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source):
+def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source, observed_spec=None):
     from .compute_session import GUEST_NAME, SUFFIX, resolve_handle, valid_alias
 
     if isinstance(worker, str) and (
@@ -2217,6 +2223,8 @@ def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
             return out, int(action == "checkpoint")
         check_row(manager, worker, row)
         out = projection(manager.home, worker, row)
+        if action == "status" and observed_spec is not None and (saved := row["compute"].get("machine_spec")):
+            observed_spec.append(saved)
         if action == "status" and out.get("quiet_until"):
             out["reason"] = "lease_quiet"
             return out, 0

@@ -223,6 +223,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                 raise
 
         def _get_values(self, action, arg_strings):
+            if action.option_strings and self.prog == "dot_bridge compute up":
+                self._up_options.add(action.dest)
             options = None if isinstance(action, argparse._SubParsersAction) else action.option_strings
             words, note = current_words(self.prog, options, arg_strings)
             if note and note not in parser.old_names:
@@ -243,6 +245,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
         def parse_known_args(self, args=None, namespace=None):
             self.issue = None
+            if self.prog == "dot_bridge compute up":
+                self._up_options = set()
             self._tokens = list(sys.argv[1:] if args is None else args)
             if self is parser:
                 parser.old_names = []
@@ -283,6 +287,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                     self.error("Use --all with --to-most and omit lease names.")
                 if not parsed.all and not parsed.handle:
                     self.error("the following arguments are required: handle")
+            if self.prog == "dot_bridge compute up" and getattr(parsed, "spec", None):
+                parsed.spec_explicit = sorted(self._up_options)
             if self.prog == "dot_bridge compute job start":
                 if job_args is not None:
                     parsed.argv.extend(job_args)
@@ -876,6 +882,34 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         help="Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this "
         "profile until compute autostart enable.",
     )
+    up.add_argument("--spec", metavar="FILE", help="Allocate and configure from a machine file or saved name.")
+    up.add_argument("--dry-run", action="store_true", help="Show machine-file parts before allocation.")
+    apply = compute_actions.add_parser("apply", parents=[sub_globals], help="Check and apply a lease's machine file.")
+    apply.add_argument("handle", metavar="NAME")
+    apply.add_argument("--spec", metavar="FILE", help="Use a different machine file.")
+    apply.add_argument("--only", metavar="PART", help="Select a part or a group such as repo.")
+    apply.add_argument("--dry-run", action="store_true", help="Inspect the lease without applying changes.")
+
+    spec = compute_actions.add_parser("spec", parents=[sub_globals], help="Inspect machine files.")
+    spec_actions = spec.add_subparsers(dest="spec_action", required=True)
+    for verb, target, summary in (
+        ("check", "source", "Validate a machine file and its local inputs."),
+        ("list", None, "List named machine files in this profile."),
+        ("show", "handle", "Show the lease's saved machine file and whether its source differs."),
+        ("from", "handle", "Export a running lease as TOML."),
+    ):
+        item = spec_actions.add_parser(verb, parents=[sub_globals], help=summary)
+        if verb == "show":
+            item.add_argument(
+                "--file", action="store_true", help="Print a reusable machine file with its saved inputs."
+            )
+        if target:
+            item.add_argument(
+                target,
+                metavar="FILE|NAME" if target == "source" else "NAME",
+                help="Machine file or saved name." if target == "source" else lease_help,
+            )
+
     if compute_clone.OFFERED:
         clone = compute_actions.add_parser(
             "clone", parents=[sub_globals], help="Copy a lease onto a verified candidate."
@@ -4765,6 +4799,14 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_up import command as up_command
 
                     report, code = up_command(manager, args)
+                elif args.compute_action == "apply":
+                    from .compute_spec_apply import apply
+
+                    report, code = apply(manager, args)
+                elif args.compute_action == "spec":
+                    from .compute_spec import command as spec_command
+
+                    report, code = spec_command(manager, args)
                 elif args.compute_action == "clone":
                     from . import compute_clone
 

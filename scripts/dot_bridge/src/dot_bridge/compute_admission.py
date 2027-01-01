@@ -2594,6 +2594,8 @@ def launched(manager, args):
                     persistent=bool(path) and enrollment is not False,
                     enrollment_optional=optional or path is None,
                 )
+            if saved_spec := getattr(args, "machine_spec", None):
+                request["machine_spec"] = saved_spec
             if alias is not None:
                 request["alias"] = alias
                 if getattr(args, "setup_digest", None):

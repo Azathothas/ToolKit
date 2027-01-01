@@ -2966,6 +2966,88 @@ the last 200 logs read. Concurrent readers update offsets under `job-cursors.loc
 If the saved offset is unreadable, damaged or past the end of the log, stderr says so and the log starts at byte zero.
 If another program holds the file, the bridge tries for about two seconds after it has printed the log. Then stderr says that the offset was not saved, and the next read can repeat text.
 
+### Machine files
+
+Save this as `build.toml` to install one package.
+
+```toml
+version = 1
+[system]
+packages = ["ripgrep"]
+```
+
+Check it with `dot_bridge compute spec check build.toml`. Preview the new lease with
+`dot_bridge compute up dev --spec build.toml --dry-run`, then omit `--dry-run` to allocate.
+A bare name selects a TOML file in the profile's `.dot_bridge/specs/` directory.
+`dot_bridge compute spec list` lists those names. Explicit allocation flags win over the file.
+An existing `--setup` script runs before the machine-file job.
+
+This example also configures a checkout. Replace the example remote and supply a local
+`project.env` with ordinary settings alongside the TOML file.
+
+```toml
+version = 1
+
+[machine]
+size = "4v24g53d"
+ttl = "2h"
+
+[system]
+packages = ["git", "ripgrep"]
+limits = { nofile = 65536 }
+
+[git]
+name = "Project contributors"
+email = "dev@example.invalid"
+
+[[file]]
+from = "project.env"
+to = "/workspace/project.env"
+mode = "0640"
+
+[[repo]]
+url = "https://example.invalid/project.git"
+path = "/workspace/project"
+ref = "main"
+hooks = ".githooks"
+setup = "make bootstrap"
+proof = "test -f .bootstrap-complete"
+
+[[step]]
+name = "smoke"
+cwd = "/workspace/project"
+run = "make smoke && touch /workspace/smoke-passed"
+proof = "test -f /workspace/smoke-passed"
+timeout = "5m"
+
+[note]
+purpose = "Build and test the project"
+rules = "Keep release artifacts under /workspace/outputs"
+```
+
+`dot_bridge compute spec show dev` shows the saved definition, the explicit allocation options
+and whether the source or an included file has changed. `dot_bridge compute apply dev --dry-run`
+checks the guest and skips user shell proofs. Ordinary apply executes those proofs. Use only machine files you trust. Run
+`dot_bridge compute apply dev` to apply the verified inputs or the saved copy if the source is absent.
+Recover a reusable TOML definition with `dot_bridge compute spec show dev --file > recovered.toml` while the
+profile still has the lease record. Included files travel as base64 in each file table and receive the same input checks.
+After editing a file, review its inputs and select it again with `dot_bridge compute apply dev --spec build.toml`. Select one part with `dot_bridge compute apply dev --only "step smoke"`.
+Guest commands have a 30-minute default deadline. A step or repository can set `timeout` for its setup and proof.
+The keeper verifies machine input through an unnamed file before starting. A disconnect leaves no staging directory.
+The keeper continues after a disconnect. Lines over 64 KiB are omitted from the job log.
+A service that outlives setup writes redacted output to service-output.log in its job directory. To choose a different log, use
+`nohup ./server </dev/null >server.log 2>&1 &`. A failed part leaves the lease available and exits 1.
+For a step without a proof, the guest remembers successful completion of that definition.
+Give a step an observable proof if its command can be interrupted after its effects take place.
+
+Shebang scripts with a CRLF interpreter line are deployed with Unix line endings. Other files retain their bytes.
+When apply replaces a guest file it keeps the displaced version at `NAME.before-dot-bridge`, adding a number if needed.
+Replacing an existing file requires Linux atomic rename exchange support on the destination filesystem.
+Guest paths resolve from `/workspace`. The README at `/workspace/MACHINE.md` preserves an existing file.
+`dot_bridge compute spec from dev` prints reusable TOML. Redirect it to a file to keep the result.
+Comments identify observations the exporter could not make. Allocation options describe a new
+lease. Use a new name to change its allocation. Version 1 reserves secrets and replacement carry paths.
+
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 

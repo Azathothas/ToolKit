@@ -227,6 +227,12 @@ OWNERS = {
             **({"compute clone": "compute clone dev --dry-run --json"} if compute_clone.OFFERED else {}),
             **({"compute replace": "compute replace dev --json"} if compute_replace_gate.OFFERED else {}),
             "compute up": "compute up dev --ttl 2h --json",
+            "compute apply": "compute apply dev --dry-run",
+            "compute spec": "compute spec list",
+            "compute spec list": "compute spec list",
+            "compute spec show": "compute spec show dev",
+            "compute spec check": "compute spec check build.toml",
+            "compute spec from": "compute spec from dev",
             "compute autostart": "compute autostart status --json",
             "compute connections": "compute connections status --json",
             "compute guest": "compute guest ident LEASE",
@@ -728,6 +734,9 @@ Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedica
 Expect route echo and billing none. Never register an executable fixture action.
 """
 
+GUIDES["dot-bridge-compute"] += (
+    "\n\nCheck a machine file with `dot_bridge compute spec check build.toml`, then use `dot_bridge compute up dev --spec build.toml` and `dot_bridge compute apply dev`."
+)
 GUIDES["dot-bridge-compute"] += "\n\n" + COMPUTE_ONLY
 
 GUIDES["dot-bridge-compute"] += (

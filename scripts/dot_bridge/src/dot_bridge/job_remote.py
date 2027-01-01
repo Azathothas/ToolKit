@@ -292,7 +292,7 @@ def recover_exchange():
                 raise Refused("not_started", "Workspace recovery failed. Inspect the incoming directory.")
 
 
-def keep(job, meta, ready, lock, setup_limit=None):
+def keep(job, meta, ready, lock, setup_limit=None, program=None):
     """Run the job to its end. `ready` tells the starter that the job runs, or why it does not."""
     collects_children = False
     try:
@@ -332,7 +332,11 @@ def keep(job, meta, ready, lock, setup_limit=None):
             os.setsid()
             for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGPIPE):
                 signal.signal(number, signal.SIG_DFL)
-            os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+            if program is not None:
+                os.dup2(program.fileno(), 0)
+                os.environ["DOT_BRIDGE_JOB_DIR"] = os.getcwd()
+            else:
+                os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
             os.dup2(sink, 1)
             os.dup2(sink, 2)
             if os.read(gate, 1) != b"1":
@@ -505,6 +509,24 @@ def settle_starts(spec):
 
 
 def start(spec):
+    if "input_sha256" not in spec:
+        return start_job(spec)
+    import hashlib
+    import tempfile
+
+    # An unnamed file survives fork. Even a cut before the keeper starts leaves no input to copy or collect.
+    with tempfile.TemporaryFile() as program:
+        digest = hashlib.sha256()
+        while chunk := sys.stdin.buffer.read(65536):
+            program.write(chunk)
+            digest.update(chunk)
+        if digest.hexdigest() != spec["input_sha256"]:
+            raise Refused("not_started", "Incomplete machine input. Repeat compute apply.")
+        program.seek(0)
+        return start_job(spec, program)
+
+
+def start_job(spec, program=None):
     root, argv = folder(), spec.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and "\0" not in a for a in argv):
         raise Refused(
@@ -583,7 +605,7 @@ def start(spec):
             if os.fork():
                 os._exit(0)
             try:
-                keep(job, meta, ready, lock, setup_limit)
+                keep(job, meta, ready, lock, setup_limit, program)
             finally:
                 os._exit(0)
         os.close(ready)

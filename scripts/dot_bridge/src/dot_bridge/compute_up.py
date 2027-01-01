@@ -72,10 +72,26 @@ def start(manager, args, script):
             code = code or 1
             what = f"exit {done['exit_code']}" if "exit_code" in done else done.get("detail")
             args.progress(f"the machine is ready, but its setup did not end well: {printable(what)}")
+    if report.get("state") == "ready" and not code:
+        saved = getattr(args, "machine_spec", None)
+        if getattr(args, "resume", None):
+            saved = (manager.record(report["handle"]) or {}).get("compute", {}).get("machine_spec")
+        if saved:
+            from .compute_draft import side_lock
+            from .compute_spec_apply import converge
+
+            handle = report["handle"]
+            with side_lock(manager, handle, "machine-spec"):
+                current = (manager.record(handle) or {}).get("compute", {}).get("machine_spec")
+                if current:
+                    result, code = converge(manager, handle, current, progress=args.progress)
+                    report["machine_spec"] = result
+                else:
+                    raise ValidationError("The lease lost its machine definition. Inspect it with compute status.")
     return report, code
 
 
-def check_start(manager, args):
+def check_start(manager, args, *, sign_in=True):
     """Validate local options before asking for sign-in, enrollment or a forecast."""
     from . import compute_admission, compute_group, compute_session, direct_tailnet
     from .compute_checkpoint import paths
@@ -95,7 +111,8 @@ def check_start(manager, args):
     compute_admission.seconds(args.ttl)
     paths(args.output or ["outputs"])
     direct_tailnet.asked(manager.home, args.direct_tailnet, args.net)
-    require_sign_in(manager.backend, manager.home)
+    if sign_in:
+        require_sign_in(manager.backend, manager.home)
 
 
 def command(manager, args):
@@ -123,6 +140,21 @@ def command(manager, args):
 
 
 def _command(manager, args):
+    if getattr(args, "spec", None):
+        from .compute_spec_apply import prepare, preview
+
+        prepare(manager, args)
+        if args.dry_run:
+            check_start(manager, args, sign_in=False)
+            if args.setup_file:
+                compute_job.setup_script(args.setup_file)
+            if args.setup_timeout:
+                if not args.setup_file:
+                    raise ValidationError("Supply --setup FILE with --setup-timeout.")
+                compute_job.seconds_of(args.setup_timeout)
+            return preview(args)
+    elif getattr(args, "dry_run", False):
+        raise ValidationError("Supply a machine file with --spec FILE to preview the parts.")
     if getattr(args, "setup_timeout", None) is not None:
         if not args.setup_file or args.continue_fleet or args.cancel_fleet:
             raise ValidationError("--setup-timeout needs --setup FILE on a new start or a lease resume.")
@@ -163,6 +195,10 @@ def _command(manager, args):
             from .compute_admission import ready_line
 
             print(ready_line(report), flush=True)
+            if result := report.get("machine_spec"):
+                from .compute_spec_apply import table
+
+                print(table(result))
             report = None
         return report, code
 

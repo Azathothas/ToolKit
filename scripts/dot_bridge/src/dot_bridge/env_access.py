@@ -2629,6 +2629,8 @@ class Environments:
             if compute_request is not None:
                 if "alias" in compute_request:
                     row["compute"]["alias"] = compute_request["alias"]
+                if "machine_spec" in compute_request:
+                    row["compute"]["machine_spec"] = compute_request["machine_spec"]
                 if digest := compute_request.get("setup_digest"):
                     row["compute"]["setup_requests"] = {
                         digest: {"request_id": secrets.token_hex(16), "phase": "prepared"}

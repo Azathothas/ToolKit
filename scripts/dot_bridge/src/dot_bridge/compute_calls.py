@@ -387,7 +387,16 @@ def reap(manager, lease=None, *, dry_run=False, visible=None):
 
 
 def run(
-    manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap=None, preserve_bytes=False, job_start=None
+    manager,
+    lease,
+    argv,
+    *,
+    route="auto",
+    timeout_ms=None,
+    output_bytes_cap=None,
+    preserve_bytes=False,
+    job_start=None,
+    stdin_bytes=None,
 ):
     """`compute ssh LEASE -- ARGV`: exit code, stdout and stderr (capped), or the CLI's refusal report."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
@@ -397,6 +406,12 @@ def run(
         raise ValidationError(f"output_bytes_cap must be an integer from 1 to {MAX_OUTPUT_CAP}.")
     started = time.monotonic()
     capture = Capture(_timeout_s(timeout_ms), stdout_cap=cap, stderr_cap=cap)
+    if stdin_bytes is not None:
+        if len(stdin_bytes) > MAX_TRANSFER_BYTES:
+            raise BridgeError("The job input exceeds the transfer limit.", code="payload_too_large")
+        capture.source = lambda: (
+            memoryview(stdin_bytes)[i : i + CHUNK_BYTES] for i in range(0, len(stdin_bytes), CHUNK_BYTES)
+        )
     capture.job_start = job_start
     with request_deadline(started + capture.timeout_s) if timeout_ms is not None else nullcontext():
         report, code, proc, handle = _connect(manager, lease, argv, route, capture)

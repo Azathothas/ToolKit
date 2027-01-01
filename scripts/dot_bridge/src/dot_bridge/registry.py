@@ -316,6 +316,9 @@ ENVIRONMENT = {
     "no_proxy": Environment("rootbox", "Proxy pass-through, literal case", False),
 }
 FILES = {
+    "D/specs/{name}.toml": FileFamily(
+        "D/specs/{name}.toml", "Workers and cloud", "compute_spec", "Named machine file for compute up and apply."
+    ),
     "D/hedge-refusals/{hash}": FileFamily(
         "D/hedge-refusals/{hash}",
         "Gateway",

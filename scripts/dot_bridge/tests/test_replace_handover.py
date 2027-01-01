@@ -376,3 +376,13 @@ def test_second_pc_keeps_a_winner_while_handover_is_open(tmp_path, monkeypatch, 
             manager, "dev", lambda _: None, saved_source={"token": "saved"} if action == "save" else None
         )
         assert code and "handover" in report["detail"]
+
+
+def test_switch_preserves_machine_definitions():
+    from dot_bridge.compute_replace_end import transfer
+
+    rows, item = records(), receipt()
+    specs = {"machine_spec": {"files": ["eA=="]}, "machine_spec_created": {"files": ["eQ=="]}}
+    rows["old"]["compute"].update(specs)
+    assert transfer(rows, item)
+    assert all(rows["new"]["compute"].get(key) == value for key, value in specs.items())
