@@ -37,10 +37,13 @@ def test_config_is_read_once_for_each_profile(tmp_path, monkeypatch, fails):
 
     monkeypatch.setattr(fileio, "read_shared", counted)
     monkeypatch.setattr(compute_top, "homes", lambda home: homes)
+    asked = []
+    monkeypatch.setattr(compute_maintenance, "alive", lambda home: asked.append(home.name) or True)
     life._file_lead.cache_clear()
     answer = compute_top.look(next(iter(homes)))
     assert len(answer["machines"]) == 10, answer["errors"]
     assert sorted(reads) == ["first", "second"]
+    assert sorted(asked) == ["first", "second"]  # Each question takes the lock of the timer.
     assert len(answer.get("setting_warnings", [])) == (2 if fails else 0)
 
 
@@ -79,5 +82,23 @@ def test_doctor_reads_a_locked_config_once_for_each_profile(tmp_path, monkeypatc
     monkeypatch.setattr(compute_autostart, "leases", lambda home: kept_rows())
     monkeypatch.setattr(compute_autostart, "state", lambda home: "enabled")
     monkeypatch.setattr(compute_top, "homes", lambda home: {home: "current"})
+    asked = []
+    monkeypatch.setattr(compute_maintenance, "alive", lambda home: asked.append(home) or True)
     assert compute_autostart.timer_health(tmp_path)["before_pause"]
-    assert len(reads) == 1
+    assert len(reads) == 1 and len(asked) <= 2  # Its own line, and all kept leases of the profile.
+
+
+def test_the_lease_list_asks_for_the_timer_once(tmp_path, monkeypatch):
+    from dot_bridge import owned_compute
+
+    path = tmp_path / ".dot_bridge/env/leases.json"
+    path.parent.mkdir(parents=True)
+    member = dict(schema=2, admission="admitted", grant=time.time() + 20_000, ttl_seconds=3600, keep={"set_at": 1})
+    member["class"] = "dot_draft"
+    row = dict(mode="draft", state="running", create_at=time.time(), compute=member)
+    path.write_text(json.dumps({w: {**row, "environment_id": w} for w in (f"env-{n:032x}" for n in range(5))}))
+    asked = []
+    monkeypatch.setattr(compute_maintenance, "alive", lambda home: asked.append(home) or True)
+    found = owned_compute.inventory(tmp_path, None, None, offline=True)
+    kept = [one for one in found["resources"] if one.get("compute", {}).get("ends_if_pc_off_at")]
+    assert len(kept) == 5 and len(asked) == 1

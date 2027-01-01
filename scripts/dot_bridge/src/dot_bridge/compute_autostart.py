@@ -246,6 +246,7 @@ def timer_health(home):
         now = time.time()
         from .compute_fitness import verdict
         from .compute_lifecycle import pause_summary, pause_window, profile_lead
+        from .compute_maintenance import living
         from .compute_replace_plan import notice
         from .compute_top import homes
 
@@ -256,10 +257,11 @@ def timer_health(home):
                 setting = profile_lead(place) if place == home or profile_rows else None  # Once for all.
                 if setting and setting[1]:
                     warnings.append(f"{profile}: {setting[1]}")
+                runs = living(place)
                 for worker, row in profile_rows.items():
                     grant = row["compute"].get("grant")
                     if isinstance(grant, (float, int)) and row["compute"].get("keep"):
-                        windows.append(pause_window(place, worker, row, grant, now, setting=setting))
+                        windows.append(pause_window(place, worker, row, grant, now, runs, setting))
             except FAILURES as exc:
                 found.setdefault("before_pause_errors", {})[profile] = getattr(exc, "code", type(exc).__name__)
         found.update(pause_summary(windows))

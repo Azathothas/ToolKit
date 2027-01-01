@@ -463,6 +463,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 "Nobody confirmed this fork. dot_bridge dot-worker gc checks it again. Add --dry-run to list it there."
             )
     profile = holder_profile(home) if leases else None
+    from .compute_maintenance import living
+
+    runs = living(home)
     for handle, lease in leases.items():
         state = lease.get("state") or "unverified"
         command = ["env", "stop", "--worker", handle]
@@ -499,7 +502,13 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
 
             item.update(
                 compute=projection(
-                    home, handle, lease, launcher=launcher, timer_state=timer_state, holder_profile=profile
+                    home,
+                    handle,
+                    lease,
+                    launcher=launcher,
+                    timer_state=timer_state,
+                    holder_profile=profile,
+                    living=runs,
                 ),
                 profile=profile or "current",
             )

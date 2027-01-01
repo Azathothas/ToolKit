@@ -92,11 +92,11 @@ def workers_on(home):
         return None
 
 
-def machine(home, profile, handle, row, now, workers=None, setting=None):
+def machine(home, profile, handle, row, now, workers=None, setting=None, living=None):
     """One machine for the answer. Every key is always there, and null is a value that nobody knows."""
     from .compute_guest import runs_old_kernel
 
-    lease = projection(home, handle, row, setting=setting)
+    lease = projection(home, handle, row, setting=setting, living=living)
     seen = lease["machine"] or {}
     name = lease["name"] or handle
     age = seen.get("observed_seconds_ago")
@@ -188,8 +188,9 @@ def profile_machines(place, profile, now, warnings=None):
         rows, unread = {}, {"leases": getattr(exc, "code", type(exc).__name__)}
     workers = workers_on(place) if rows else {}
     from .compute_lifecycle import profile_lead
+    from .compute_maintenance import living
 
-    setting = profile_lead(place) if rows else None  # Once for all its leases.
+    setting, runs = profile_lead(place) if rows else None, living(place)  # Once for all its leases.
     if warnings is not None and setting and setting[1]:
         warnings.append(f"{profile}: {setting[1]}")
     for handle, row in rows.items():
@@ -197,7 +198,7 @@ def profile_machines(place, profile, now, warnings=None):
             continue
         try:
             count = None if workers is None else workers.get(handle, 0)
-            one = machine(place, profile, handle, row, now, count, setting)
+            one = machine(place, profile, handle, row, now, count, setting, runs)
             table({"machines": [one], "errors": {}})  # A damaged value shows here and costs only this lease.
             machines.append(one)
         except Exception as exc:  # noqa: BLE001

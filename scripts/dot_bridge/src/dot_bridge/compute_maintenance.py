@@ -71,6 +71,13 @@ def alive(home):
         return True
 
 
+def living(home):
+    """`alive`, asked once for a report of many leases: each question takes the lock of the timer."""
+    from functools import cache
+
+    return cache(lambda: alive(home))
+
+
 HELD = "Another program holds the lease timer of this profile and does not visit this machine"
 FIND_TIMER = {
     "win32": "Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | "
