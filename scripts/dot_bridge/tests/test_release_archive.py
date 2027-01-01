@@ -87,7 +87,10 @@ def test_same_tree_from_another_commit_stops_before_build(tmp_path, monkeypatch)
     monkeypatch.setattr(release_archive.subprocess, "run", lambda *a, **kw: pytest.fail("built another commit"))
     with pytest.raises(ValueError, match="ZIP commit mismatch"):
         release_archive.prepared_wheel(
-            "uv", source, "tree-c8f57ae84f04fe445ac9513140095313bcc53e0e", tmp_path / "cache"
+            "uv",
+            source,
+            "tree-c8f57ae84f04fe445ac9513140095313bcc53e0e",
+            tmp_path / "cache",  # PinnedCommit
         )
 
 
@@ -97,7 +100,7 @@ def test_same_tree_from_another_commit_stops_before_build(tmp_path, monkeypatch)
         "https://example.invalid/file",
         "http://codeload.github.com/file",
         "https://github.com:8080/file",
-        "https://guest@github.com/file",
+        "https://{}@github.com/file".format("guest"),  # A user name in the address, no mail address
     ],
 )
 def test_redirect_is_refused_before_contacting_another_origin(target):

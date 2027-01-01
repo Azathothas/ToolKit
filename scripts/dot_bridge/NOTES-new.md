@@ -22,7 +22,8 @@ These are the middle values from nine alternating pairs of Linux runs.
 
 ## New
 
-- Replace a slow or unreliable machine. First preview the move and its cost with `dot_bridge compute replace NAME --dry-run`. With `--yes` it buys four machines. Five machines then run side by side for about half an hour, and you pay for them. It keeps the best one, copies `/workspace`, compares every file and moves the name. The previous machine stays as `NAME-old` until you end it. If that name is taken, it gets a number. The same command goes on after an interruption.
+- Replace a slow or unreliable machine. First preview the move and its cost with `dot_bridge compute replace NAME --dry-run`. With `--yes` it buys four machines. Five machines then run side by side for about half an hour, and you pay for them. It keeps the best one, copies `/workspace`, compares every file and moves the name.
+- After `compute replace`, the previous machine stays as `NAME-old` until you end it. If that name is taken, it gets a number. The same command goes on after an interruption.
 - A fleet checks hosts before starting guests and running setup on the selected machines.
 - Run `dot_bridge compute up NAME --setup FILE --setup-timeout 10m` to limit setup to ten minutes. Without a timeout, setup has no deadline.
 - In MCP, `compute_up` accepts `setup` and `setup_timeout` for a script under the server's file root.

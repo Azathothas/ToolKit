@@ -574,7 +574,7 @@ def test_doctor_keeps_gateway_used_by_active_provider(tmp_path, monkeypatch):
     home = tmp_path / "home/user"
     root = home / ".dot_bridge"
     root.mkdir(parents=True)
-    (root / "managed.json").write_text('{"port":18444,"instance":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mode":"worker"}')
+    (root / "managed.json").write_text(json.dumps({"port": 18444, "instance": "a" * 32, "mode": "worker"}))
     (home / "config.toml").write_text(
         'model_provider="local"\n[model_providers.local]\nbase_url="http://127.0.0.1:18444/v1"\n'
     )

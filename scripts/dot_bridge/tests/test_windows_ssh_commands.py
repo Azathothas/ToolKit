@@ -32,8 +32,8 @@ def test_openssh_starts_known_hosts_from_a_percent_path(tmp_path, monkeypatch):
         "    sys.stdin.buffer.read(1)\n"
     )
     worker = "env-" + "1" * 32
-    profile = Home(r"\\server\share\space %n & $HOME's [été]")
-    tools = tmp_path / "tools %n & [$] d'été"
+    profile = Home("\\\\server\\share\\space %n & $HOME's [\u00e9t\u00e9]")
+    tools = tmp_path / "tools %n & [$] d'\u00e9t\u00e9"
     venv.EnvBuilder().create(tools)
     program = tools / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     base = [program.as_posix(), "-I", script.as_posix(), "--codex-home", profile.as_posix()]

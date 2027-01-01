@@ -362,15 +362,18 @@ OTHER = "4" * 40
 
 
 @pytest.mark.parametrize("ref", ["beef", "2024", "cafe123", "BEEF"])
+PEELED = "^" + "{" * 2 + "}" * 2  # After format(): the commit that a tag names.
+
+
 @pytest.mark.parametrize(
     "refs,right",
     [
         ([(COMMIT, "refs/heads/{}")], True),
         ([(COMMIT, "refs/tags/{}")], True),
-        ([("2" * 40, "refs/tags/{}"), (COMMIT, "refs/tags/{}^{{}}")], True),
+        ([("2" * 40, "refs/tags/{}"), (COMMIT, "refs/tags/{}" + PEELED)], True),
         ([(OTHER, "refs/heads/{}"), (COMMIT, "refs/tags/{}")], True),
         ([(OTHER, "refs/heads/{}")], False),
-        ([(COMMIT, "refs/tags/{}"), (OTHER, "refs/tags/{}^{{}}")], False),
+        ([(COMMIT, "refs/tags/{}"), (OTHER, "refs/tags/{}" + PEELED)], False),
         ([(COMMIT, "refs/heads/{}-2"), (COMMIT, "refs/heads/topic/{}")], False),
     ],
 )

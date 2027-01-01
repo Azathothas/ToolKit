@@ -1339,7 +1339,7 @@ def state_text(spec, *, skill=False):
             ),
             table(["JSON-RPC", "Meaning"], sorted(registry.RPC_ERRORS.items())),
             "CLI success returns 0. A refused operation normally returns "
-            "1. An error that the command line parser finds returns 2. "
+            "1. An error that the command line parser finds returns 2.\n\n"
             "A command can refuse a value later. Examples are a bad `--since` or two options that do not fit. "
             "It then returns 1. Child processes can return their own status.",
             "After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. "

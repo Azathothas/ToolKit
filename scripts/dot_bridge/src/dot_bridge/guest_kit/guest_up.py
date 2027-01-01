@@ -1139,7 +1139,7 @@ def check_settings(config, args):
                 raise ValueError("This disk allows fallback. Use compute up --no-fallback on a new lease.")
             if key == "via":
                 raise ValueError(
-                    "Guest route settings differ from the existing lease. Use compute up --via on a new lease to change routes, or omit --via to keep this disk’s route."
+                    "Guest route settings differ from the existing lease. Use compute up --via on a new lease to change routes, or omit --via to keep this disk's route."
                 )
             if key == "ca_sha256":
                 raise ValueError("Guest CA differs from the existing lease. Verify the original CA fingerprint.")

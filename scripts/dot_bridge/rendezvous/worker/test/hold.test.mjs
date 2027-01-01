@@ -211,7 +211,7 @@ test("the relay emits the guide's fresh and held PC transcripts", async () => {
   const guide = await readFile(new URL("../../../design/RELAY-PROTOCOL.md", import.meta.url), "utf8");
   const fresh = /^```pc-pair\n([\s\S]*?)\n```$/m.exec(guide)[1].split("\n");
   const held = /^```resume-wait\n([\s\S]*?)\n```$/m.exec(guide)[1].split("\n");
-  assert.match(fresh[0], /^sid:[0-9a-f]{48}$/);
+  assert.equal(fresh[0], "sid:<48 hex characters>");
   const { L, ctx } = await newLease({ maxClients: 16 });
   const { C, P, sid } = await pair(L, ctx);
   assert.deepEqual(P.out, [`sid:${sid}`, ...fresh.slice(1)]);

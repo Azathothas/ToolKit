@@ -2946,6 +2946,7 @@ Each run directory contains `job.json` (command, directory, process identities a
 `end.json` (reserved at startup for the exit result), `log-*` (combined output, named by starting byte
 offset), and a reserved `stop.pending` entry. An explicit stop removes that entry. Older jobs use a `stop`
 marker created on request. Temporary dot-prefixed files stage record updates.
+
 While a job runs, the named pipe `stream` carries its output to the keeper.
 The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
 records can lose output and the ability to stop a job by name.
@@ -2970,6 +2971,7 @@ For separate limits inside the script, prefix individual commands with `timeout 
 a running job and its descendants, including processes that create a new session. When the job ends on its own,
 a detached server in a separate session stays. If the keeper dies, stop can report `stop_unconfirmed`
 with exit 70. Inspect the process list on the lease for surviving descendants.
+
 If the keeper dies, stop can refuse with `still_runs` when it cannot prove that the running program is the job's.
 Inspect the process list on the lease and end it there.
 
@@ -3580,6 +3582,7 @@ WARP reached 10 to 11 MB/s on one stream and 41 to 43 MB/s downloading 1 GB acro
 For a new guest, run `dot_bridge compute up dev --via warp`. WARP carries TCP, UDP and DNS through a tunnel.
 On this route, TLS stays intact between the guest and the destination. The platform proxy cannot read the headers or body.
 Podnet uses its relay behind the proxy and keeps the WARP device across restarts.
+
 Choose `--via out` to use the proxy directly. The MCP tool `compute_up` takes `via` and `no_fallback`.
 An explicit route overrides DOT_BRIDGE_GUEST_PODNET_VIA, which overrides `guest_via` in `[dot_bridge.compute]`.
 An existing disk keeps its route. A replacement inherits the original choice.
@@ -3587,9 +3590,11 @@ An existing disk keeps its route. A replacement inherits the original choice.
 If WARP fails at startup or loses connectivity, the guest tries out, then passt.
 Run `dot_bridge compute up dev --via warp --no-fallback` to keep the guest offline when WARP fails.
 This guest does not trust the proxy certificate. With `--via out`, `--no-fallback` rules out passt.
+
 Set `guest_fallback = false` in the same table to disable fallback for new guests.
 A guest without fallback that runs is not ended when its way fails. Its status says offline, and its router is tried again.
 A guest on the QEMU kernel cannot take a new router, so it restarts with it.
+
 If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
 If it stays offline, run `dot_bridge compute guest kill dev`, then `dot_bridge compute guest up dev`. That ends its programs.
 The timer does not repeat a first start that finds no network. Try `dot_bridge compute guest restart dev`.
@@ -3598,6 +3603,7 @@ The TLS column in `dot_bridge compute top` shows the result of a handshake from 
 `READABLE` means the proxy certificate verified the connection. `whole` means public roots verified it without that certificate.
 `?` means the check could not tell. A check covers the tested connection only.
 It runs at admission, every six hours and after a guest start or route change.
+
 Use `dot_bridge compute status dev --json` to see the issuer, check time, actual route and requested route under `tls`.
 The same details appear in `compute top --json` and `compute check dev --json`.
 Top flags a fallback, and a proxy certificate on the WARP route. Check then says that the machine is not good.
@@ -3661,7 +3667,9 @@ The service grant alone ends a lease; the requested `--ttl` never does. Status a
 ### Before you switch the PC off
 
 A kept machine keeps running while this PC is off. Only this PC renews its service grant. If the grant expires,
-the machine ends with its files. Copies already saved to this PC survive. Before a longer pause, run
+the machine ends with its files. Copies already saved to this PC survive.
+
+Before a longer pause, run
 `dot_bridge compute extend --all --to-most` to renew the kept machines of every profile, or
 `dot_bridge compute extend NAME --to-most` for one machine. Check each returned end before switching off:
 the service grants at most 6 hours from renewal. Use `dot_bridge compute save NAME` before a longer absence.
@@ -3669,10 +3677,13 @@ the service grants at most 6 hours from renewal. Use `dot_bridge compute save NA
 While this PC is on and renewal succeeds, the timer normally keeps at least 3 hours left, within one timer visit.
 The reports promise this only while it holds and otherwise say why not, for example a keep that ends before the
 grant, a failed renewal or no running timer.
+
 A timed keep stops renewing once the grant covers its requested end. The keep and status reports show the current
 grant end and renewal lead. Top and doctor show the earliest end. Set `keep_lead = "5h"` under
 `[dot_bridge.compute]` in the profile's `config.toml`, or use `dot_bridge compute keep NAME --renew-below 5h`
-to override it for one lease. Use one number with one unit from `30m` through `330m`. A later `keep` keeps the
+to override it for one lease.
+
+Use one number with one unit from `30m` through `330m`. A later `keep` keeps the
 lead of the lease until `--off`. A wrong `keep_lead` in the file is not used: 3 hours apply, and status, top and
 doctor show a warning. `extend --all` lists an ending, replaced or expired lease as skipped.
 

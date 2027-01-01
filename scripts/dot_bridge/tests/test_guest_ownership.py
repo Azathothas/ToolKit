@@ -996,7 +996,9 @@ def test_only_released_kits_stay_known():
     # A kit between 0.2.4 and the next release never ran on anybody's machine. The first six digits name each.
     unreleased = ("c4e52a", "9678ec", "35bc22", "183a33", "93876e")
     assert not [kit for kit in guest.PREVIOUS_KITS if kit.startswith(unreleased)]
-    assert "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314" in guest.PREVIOUS_KITS  # 0.2.3, 0.2.4
+    assert (
+        "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314" in guest.PREVIOUS_KITS
+    )  # PinnedSha256, 0.2.3, 0.2.4
 
 
 @posix
