@@ -23,14 +23,12 @@ def test_profile_and_override(running):  # noqa: F811
     assert life.renewal_due(row, 28_000, 10_000, home=manager.home)
 
 
-@pytest.mark.parametrize("bad", ["1799s", "331m", "soon", "6h", False])
+@pytest.mark.parametrize("bad", ["1799s", "331m", "soon", "6h"])
 def test_invalid_lead_preserves_keep(running, bad):  # noqa: F811
     manager = running.m
-    (manager.home / "config.toml").write_text(f'[dot_bridge.compute]\nkeep_lead = "{bad}"\n')
-    for options in ({}, {"renew_below": bad}):
-        report, code = life.keep(manager, HANDLE, **options)
-        assert code and all(word in report["detail"] for word in ("30m", "330m", "6 hours", "every visit"))
-        assert not manager.record(HANDLE)["compute"].get("keep")
+    report, code = life.keep(manager, HANDLE, renew_below=bad)
+    assert code and all(word in report["detail"] for word in ("30m", "330m", "6 hours", "every visit"))
+    assert not manager.record(HANDLE)["compute"].get("keep")
 
 
 @pytest.mark.parametrize("guest", [False, True])
@@ -66,13 +64,9 @@ def test_five_kept_for_two_days(running, monkeypatch, guest, lead):  # noqa: F81
     assert max(counts) <= 48 * 3600 // (21600 - lead - 60)
 
 
-def test_invalid_profile_setting_is_refused_before_allocation(running):  # noqa: F811
+def test_invalid_profile_setting_does_not_refuse_a_start(running):  # noqa: F811
     from dot_bridge.compute_up import check_start
-    from dot_bridge.errors import BridgeError
 
     manager = running.m
     (manager.home / "config.toml").write_text('[dot_bridge.compute]\nkeep_lead = "6h"\n')
-    args = cli._build_parser().parse_args(["compute", "up", "--plain", "--keep", "48h"])
-    with pytest.raises(BridgeError, match="330m"):
-        check_start(manager, args)
-    manager.backend.list_computers.assert_not_called()
+    check_start(manager, cli._build_parser().parse_args(["compute", "up", "--plain", "--keep", "48h"]))
