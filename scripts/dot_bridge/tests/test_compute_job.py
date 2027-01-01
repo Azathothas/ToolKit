@@ -1502,19 +1502,50 @@ def test_setup_reports_the_signal_that_ended_the_script(lease, monkeypatch):
 def test_stop_after_keeper_loss_does_not_confirm_descendants_ended(machine, lease):
     from dot_bridge.job_remote import birth
 
-    machine.sh("sleep 90 & echo $! > child; while test ! -e finish; do sleep .05; done", name="tree")
+    machine.change = [("STOP_S = 10", "STOP_S = 0.3")]
+    machine.sh(
+        """setsid sh -c 'trap "" TERM; echo $$ > child; exec sleep 90' </dev/null >/dev/null 2>&1 &
+while test ! -e finish; do sleep .05; done""",
+        name="tree",
+    )
     until(lambda: (machine.home / "child").exists())
     child = int((machine.home / "child").read_text())
     meta = json.loads((machine.folder("tree") / "job.json").read_text())
     os.kill(meta["keeper"], signal.SIGKILL)
     (machine.home / "finish").touch()
     until(lambda: birth(meta["pid"]) is None)
-    lost = machine("stop", name="tree")
-    assert birth(child) and not lost.get("already")
+    assert machine.state("tree").get("still_runs")
+    with subprocess.Popen(["sleep", "60"], env={**machine.env, "DOT_BRIDGE_JOB": "tree"}) as unrelated:
+        try:
+            lost = machine("stop", name="tree")
+            assert birth(child) is None and unrelated.poll() is None
+        finally:
+            unrelated.terminate()
+    assert not lost.get("already") and not lost.get("still_runs")
     lease.answers = [lost, lost]
     report, code = lease.job("stop", "dev", "tree")
     assert code == compute_job.LOST and "descendants" in report["reason"]
     assert compute_job.tool(lease.manager, "dev", "stop", name="tree")[1] == compute_job.LOST
+
+
+@LINUX
+def test_lost_keeper_with_an_unmarked_leader_still_stops_marked_children(machine):
+    from dot_bridge.job_remote import birth
+
+    machine.change = [("STOP_S = 10", "STOP_S = 0.3")]
+    machine.sh(
+        """setsid sh -c 'trap "" TERM; echo $$ > child; exec sleep 90' </dev/null >/dev/null 2>&1 &
+exec env -u DOT_BRIDGE_JOB_RUN sh -c 'touch ready; exec sleep 90' >/dev/null 2>&1""",
+        name="tree",
+    )
+    until(lambda: (machine.home / "ready").exists() and (machine.home / "child").exists())
+    child = int((machine.home / "child").read_text())
+    meta = json.loads((machine.folder("tree") / "job.json").read_text())
+    os.kill(meta["keeper"], signal.SIGKILL)
+    until(lambda: birth(meta["keeper"]) is None)
+    lost = machine("stop", name="tree")
+    assert birth(child) is None and birth(meta["pid"]) == meta["pid_birth"]
+    assert lost["stop_unconfirmed"] and lost["still_runs"]
 
 
 @LINUX

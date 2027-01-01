@@ -109,6 +109,31 @@ def runs(pid, born):
     return born is not None and birth(pid) == born
 
 
+def marked_processes(meta, number=None):
+    """Look for this run after keeper loss. Pin each PID before inspecting its environment and signalling it."""
+    token = meta.get("process_mark")
+    if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
+        return False
+    mark = b"DOT_BRIDGE_JOB_RUN=" + token.encode()
+    found = False
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            with ExitStack() as stack:
+                if number is not None:
+                    fd = os.pidfd_open(int(proc.name))
+                    stack.callback(os.close, fd)
+                if mark in (proc / "environ").read_bytes().split(b"\0"):
+                    if number is None:
+                        return True
+                    signal.pidfd_send_signal(fd, number)
+                    found = True
+        except (OSError, AttributeError):
+            continue  # Already exited, inaccessible, or the kernel cannot pin a PID.
+    return found
+
+
 def state(job):
     """What is known about a job. "running" needs a live keeper, and "ended" needs the exit code that it wrote."""
     meta = load(job / "job.json")
@@ -136,7 +161,7 @@ def state(job):
         return {**out, "state": "running", **({"phase": phase} if phase else {})}
     same = meta["boot"] == boot()
     reason = "The keeper of the job was ended." if same else "The machine restarted while the job ran."
-    left = {"still_runs": True} if same and runs(meta["pid"], meta["pid_birth"]) else {}
+    left = {"still_runs": True} if same and (runs(meta["pid"], meta["pid_birth"]) or marked_processes(meta)) else {}
     return {**out, "state": "lost", "reason": reason, **left}
 
 
@@ -343,6 +368,7 @@ def keep(job, meta, ready, lock, setup_limit=None, program=None):
                 os._exit(125)
             os.chdir(meta["dir"])
             os.environ["DOT_BRIDGE_JOB"] = meta["name"]
+            os.environ["DOT_BRIDGE_JOB_RUN"] = meta["process_mark"]
             os.execvp(meta["argv"][0], meta["argv"])
         except OSError as exc:
             os.write(report, f"The program did not start: {exc.strerror}: {meta['argv'][0]!r}.".encode()[:2048])
@@ -596,6 +622,7 @@ def start_job(spec, program=None):
             shutil.rmtree(old, ignore_errors=True)
         job.mkdir(mode=0o700)
         meta = dict(name=name, id=secrets.token_hex(4), argv=argv, dir=str(place), started=time.time(), boot=boot())
+        meta["process_mark"] = secrets.token_hex(16)
         if "request_id" in spec:
             meta["request_id"] = spec["request_id"]
         told, ready = os.pipe()
@@ -690,10 +717,13 @@ def as_root(*argv):
     return subprocess.run(["sudo", "-n", *argv], stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
 
-def belongs(job, pid):
-    """Whether this program has the mark of the job in its environment or writes into the pipe of the job."""
+def belongs(job, pid, run=None):
+    """Whether this program has the mark of the job in its environment or writes into the pipe of the job.
+
+    `run`: the mark of this one run. Jobs of earlier versions have only their name.
+    """
     environment, streams = f"/proc/{pid}/environ", [f"/proc/{pid}/fd/{number}" for number in (1, 2)]
-    mark = "DOT_BRIDGE_JOB=" + job.resolve().name
+    mark = f"DOT_BRIDGE_JOB_RUN={run}" if run else "DOT_BRIDGE_JOB=" + job.resolve().name
     try:
         if os.fsencode(mark) in Path(environment).read_bytes().split(b"\0"):
             return True
@@ -720,7 +750,7 @@ def owns_job_group(job, meta):
             and (Path(f"/proc/{parent}/cwd")).samefile(job)
         ):
             return True
-        return belongs(job, pid)
+        return belongs(job, pid, meta.get("process_mark"))
     except (OSError, ValueError, TypeError, OverflowError):
         return False
 
@@ -746,22 +776,31 @@ def stop(spec, job, found):
         with suppress(OSError):  # Older keepers can only see a newly created stop marker.
             (job / "stop").touch(mode=0o600)
     for number, wait in ((signal.SIGTERM, STOP_S), (signal.SIGKILL, 5)):
+        lost = found["state"] == "lost" and meta["boot"] == boot()
+        unverified = False
         if runs(meta["pid"], meta["pid_birth"]):
-            if not owns_job_group(job, meta):
+            if owns_job_group(job, meta):
+                sent = not runs(meta["pid"], meta["pid_birth"]) or group(meta["pid"], number)
+                if not sent and runs(meta["pid"], meta["pid_birth"]):
+                    with suppress(OSError):  # The whole group is of root.
+                        code = "import os, sys; os.killpg(int(sys.argv[1]), int(sys.argv[2]))"
+                        as_root(sys.executable, "-IB", "-c", code, str(meta["pid"]), str(int(number)))
+            elif lost and meta.get("process_mark"):
+                unverified = True  # Its leader cleared the mark. Other descendants may still carry it.
+            else:
                 raise Refused(
                     "still_runs", "Cannot verify process group ownership. Inspect the machine's process list."
                 )
-            sent = not runs(meta["pid"], meta["pid_birth"]) or group(meta["pid"], number)
-            if not sent and runs(meta["pid"], meta["pid_birth"]):
-                with suppress(OSError):  # The whole group is of root.
-                    code = "import os, sys; os.killpg(int(sys.argv[1]), int(sys.argv[2]))"
-                    as_root(sys.executable, "-IB", "-c", code, str(meta["pid"]), str(int(number)))
+        if lost:
+            marked_processes(meta, number)
         until = time.monotonic() + wait
         while time.monotonic() < until:
             found = state(job)
             if not found:
                 raise Refused("another_run", "The old job record was removed.")
             if found["state"] != "running" and not found.get("still_runs"):
+                return result(found)
+            if unverified and not marked_processes(meta):
                 return result(found)
             time.sleep(0.1)
     raise Refused(
