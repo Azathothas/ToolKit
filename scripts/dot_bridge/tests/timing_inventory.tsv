@@ -825,6 +825,8 @@ test_fix26_l2.py	304	test_slow_history_returns_pollable_reservation	time.sleep	0
 test_fix26_l2.py	601	finish	time.sleep	0.01
 test_fix26_l2.py	697	test_live_kill_pending_until_last_file	tool(timeout)	1.0
 test_fix26_l2.py	698	test_live_kill_pending_until_last_file	time.monotonic() - before	0.9
+test_fix26_l2.py	909	test_a_loser_hears_it_also_when_the_look_at_the_owner_is_slow	OWNER_LOOK_S	2.5
+test_fix26_l2.py	933	test_an_attempt_beside_the_winner_does_not_call_the_worker_its_own	ADOPT_DECIDE_S	0.0
 test_fix26_l3.py	29	test_four_finished	time.sleep	0.01
 test_fix26_l3.py	30	test_four_finished	tool(timeout)	2.0
 test_fix26_l3.py	298	test_history_rejects_subset	tool(timeout)	2.0
@@ -870,7 +872,6 @@ test_fix33_h1.py	24	check_delivery	call(timeout)	0.0
 test_fix33_h1.py	182	test_delivery_modes	call(timeout)	0.0
 test_fix33_h1c.py	97	test_overlapping_delivery_is_response_local.collect_second	call(timeout)	0.0
 test_fix33_h1c.py	181	test_advertised_extraction_matches_publication	call(timeout)	0.0
-test_fix33_h1d.py	177	test_expiry_deletes_bytes_and_references_while_idle	TTL_SECONDS	2.0
 test_fix33_h1d.py	187	test_expiry_deletes_bytes_and_references_while_idle	time.sleep	0.05
 test_fix33_h2.py	32	test_transfer_receipt	collector.team.lease.acquire(timeout)	0.0
 test_fix33_h2.py	59	test_repeated_member_rejections	dict(queue_timeout_s)	1.0

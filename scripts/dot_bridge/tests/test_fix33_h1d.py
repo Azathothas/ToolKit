@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 from test_fix20_g2b import call
@@ -174,15 +175,21 @@ def test_owner_and_member_isolation_and_shared_close(dispatcher, tmp_path):
 def test_expiry_deletes_bytes_and_references_while_idle(dispatcher, tmp_path, monkeypatch, detach):
     d, bundle = dispatcher
     assert retained_inputs.TTL_SECONDS == 3600
-    monkeypatch.setattr(retained_inputs, "TTL_SECONDS", 2)
     bundle.asb.script = respond(copy_block("sample"))
     call(d, "spawn", name="one", prompt="copy", files=[dict(path="sample", content="live")])
     finish_batch(d, "one")
     verified_copy(d, tmp_path, 1, "before", b"live")
     (blob,) = d.team.root.glob("*.blob")
+    root = d.team.artifacts.root
+    due, timer = retained_inputs._timers[root]
+    assert due == pytest.approx(retained_inputs.expiry(blob), abs=60)
     if detach:
         d.close()
-    deadline = time.monotonic() + 6
+    assert timer.is_alive() and retained_inputs._timers[root] == (due, timer)
+    # The hour passes by the clock of the module, and its own timer comes at that time.
+    monkeypatch.setattr(retained_inputs, "time", SimpleNamespace(time=lambda: due + 1))
+    retained_inputs.schedule(root, due - 1)
+    deadline = time.monotonic() + 30
     while blob.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not blob.exists()
