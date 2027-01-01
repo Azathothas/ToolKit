@@ -366,3 +366,37 @@ def test_an_unreadable_config_never_opens_the_readable_way(tmp_path, monkeypatch
     for given in ({"via": "warp", "no_fallback": True}, {"via": "warp", "guest_fallback": False}):
         found = guest.route_settings(tmp_path, SimpleNamespace(**given))
         assert found == {"via": "warp", "fallback": False}  # Nothing is left to read, for example for a replacement.
+
+
+def test_the_router_of_beta_34_names_the_way_of_the_guest(tmp_path):
+    """The ready file says it since beta.34, and our program in the container reads that file already."""
+    import json
+    import subprocess
+    import sys
+    from dot_bridge import compute_tls
+
+    told = dict(asked="warp", now="out", fallback_in_use=True, refused=False, since=1700, reason="the start failed")
+    networks = [{"name": "out"}, {"name": "warp", "fallback": "out", "fallback_in_use": False}]
+    ready = dict(exe_sha256="a" * 64, start_ticks=42, networks=networks)
+    root = tmp_path.resolve()
+    (root / "vm/run").mkdir(parents=True)
+    file = root / "vm/run/podnet-ready.json"
+
+    def read():
+        program = guest.READ_ROUTER + "print(json.dumps(router_status(Path(sys.argv[1]),'a'*64,'42')))"
+        done = subprocess.run([sys.executable, "-I", "-c", program, str(root)], capture_output=True, check=True)
+        return json.loads(done.stdout)
+
+    file.write_text(json.dumps(ready))
+    older = read()
+    assert "way" not in older and compute_tls.way_in_use({"route": "warp", "route_status": older}) == "warp"
+    file.write_text(json.dumps(dict(ready, guests=[{"name": "vm", "way": dict(told, tls_opened=None)}])))
+    status = read()
+    assert status["way"] == told
+    member = {"guest_options": {"via": "warp"}}
+    data = dict(network="podnet", route="warp", birth="42", podnet_sha256="a" * 64, route_status=status)
+    guest.record_network(member, data)
+    assert member["guest_route"] == {"way": "out", "since": 1700, "cause": "the start failed"}
+    assert "the start failed" in compute_tls.warning(member, "box")
+    status["way"].update(now=None, refused=True)  # Without any way the check of the guest decides, as before.
+    assert compute_tls.told_by_router(status, "out") == {}

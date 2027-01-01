@@ -560,10 +560,17 @@ def router_status(root,digest,birth):
     networks=ready.get("networks")
     if not isinstance(networks,list):
         return {}
-    return {"networks":[
+    seen={"networks":[
         {k:n[k] for k in ("name","fallback","fallback_in_use") if k in n}
         for n in networks if isinstance(n,dict) and n.get("name") in ("warp","out")
     ]}
+    # Since beta.34 the router says the way of the guest itself. An older one leaves the networks to tell it.
+    guests=ready.get("guests")
+    for guest in guests if isinstance(guests,list) else ():
+        way=guest.get("way") if isinstance(guest,dict) and guest.get("name")=="vm" else None
+        if isinstance(way,dict):
+            seen["way"]={k:way[k] for k in ("asked","now","fallback_in_use","refused","since","reason") if k in way}
+    return seen
 """
 ROUTER_ONLY = (
     READ_ROUTER
@@ -809,7 +816,8 @@ def record_network(member, data):
         offline = data.get("offline")
         if way != "offline":
             member.pop("guest_retry", None)
-        compute_tls.record(member, way, data.get("fallback", []), cause=offline, running=bool(offline))
+        told = {} if offline else compute_tls.told_by_router(data.get("route_status"), way)
+        compute_tls.record(member, way, data.get("fallback", []), **{"cause": offline, **told}, running=bool(offline))
 
 
 def refresh_route(manager, worker, row):
@@ -834,7 +842,7 @@ def refresh_route(manager, worker, row):
     except Exception:  # A missed status leaves the verified receipt in force until the next visit.
         return
     if way and way != member.get("guest_route", {}).get("way"):
-        compute_tls.record(member, way)
+        compute_tls.record(member, way, **compute_tls.told_by_router(status, way))
         manager._store(worker, row)
 
 
