@@ -10,10 +10,10 @@ after 5 seconds and at two later visits. If it runs, the timer ends it again. Th
 machine, and env/ended has one small file for each look that is open."""
 
 import json
-import os
 import threading
 import time
 from contextlib import contextmanager, suppress
+from contextvars import copy_context
 
 from filelock import Timeout
 
@@ -31,10 +31,8 @@ FAILED_LOOK_S = 60
 # A request waits at most 20 s for its answer. Later it can still arrive, and the looks find that.
 SENT_S = 30
 GRANT_S = 6 * 3600  # The longest grant: a machine that nobody could ask about has ended by then.
-LISTED = 8  # `compute list` asks for so many of the last ended machines.
-LIST_WAIT_S = 10
-LIST_PARALLEL = 4
-_list_slots = threading.BoundedSemaphore(LIST_PARALLEL)
+LISTED = 8  # `compute list` asks for so many of the last ended machines, all at once.
+_list_slots = threading.BoundedSemaphore(LISTED)
 RUNS_AGAIN = "ended_machine_runs"
 ENDED_AGAIN = "machine_ended_again"
 IDENTITY = ("environment_id", "draft_id", "environment_config_id", "account")
@@ -422,42 +420,39 @@ def down(manager, worker, out):
 
 
 class Listing:
-    """The ended machines that run again, for `compute list`. It asks beside the other reads of the listing."""
+    """The ended machines that run again, for `compute list`.
 
-    def __init__(self, manager, account, *, offline):
-        self.manager, self.home = manager, manager.home
-        self.phases, self.probe = {}, None
-        recent = {} if offline or not account else dict(self.recent(account))
-        if recent:
-            from .compute_fleet_look import side_by_side
+    It asks about those whose end is still open, all at once and beside the requests of the listing itself. The listing
+    takes the answers that are there when its own are, and never waits for another one: the timer looks at the same
+    machines, and what it finds is in their files."""
 
-            read = lambda worker: phase_of(manager, recent[worker], 5, optional=True)  # noqa: E731
-            self.probe = threading.Thread(
-                target=lambda: self.phases.update(side_by_side(read, recent, LIST_PARALLEL, limit_s=LIST_WAIT_S)),
-                name="ended-checks",
-                daemon=True,
-            )
-            self.probe.start()
+    def __init__(self, manager, account, leases, *, offline):
+        self.manager, self.home, self.phases = manager, manager.home, {}
+        for worker, known in () if offline or not account else self.unconfirmed(account, leases):
+            # A daemon: an answer that never comes must not hold the end of the program.
+            threading.Thread(
+                target=copy_context().run, args=(self.ask, worker, known), name="ended-check", daemon=True
+            ).start()
 
-    def recent(self, account):
-        """Ended within the longest grant. After that only another renewal could keep a machine alive."""
-        try:
-            with os.scandir(folder(self.home).with_name("released")) as found:
-                files = [(item.stat().st_mtime, item.name) for item in found]
-        except OSError:
-            return []
-        limit = time.time() - GRANT_S
-        names = [name for at, name in sorted(files, reverse=True) if at > limit and _HANDLE.fullmatch(name)][:LISTED]
-        found = [(name, machine(self.home, name)) for name in names]
-        return [(name, known) for name, known in found if known and known["account"] == account.name]
+    def ask(self, worker, known):
+        with suppress(Exception):  # A hint. It must not take the listing away.
+            self.phases[worker] = phase_of(self.manager, known, 5, optional=True)
+
+    def unconfirmed(self, account, leases):
+        """The last ended ones with an open look. A lease on record can have such a file while a renewal is sent."""
+        found = []
+        for worker in entries(self.home):
+            if worker not in leases and (known := machine(self.home, worker)) and known["account"] == account.name:
+                since = (entry(self.home, worker) or {}).get("since")
+                found.append((since if isinstance(since, (int, float)) else 0, worker, known))
+        found.sort(key=lambda item: item[:2], reverse=True)
+        return [(worker, known) for _, worker, known in found[:LISTED]]
 
     def running(self):
         """(handle, name) of each one."""
         seen = {worker for worker in entries(self.home) if (entry(self.home, worker) or {}).get("runs")}
         needs_timer = False
-        if self.probe is not None:
-            self.probe.join()  # All optional reads share one deadline.
-        for worker, phase in self.phases.items():
+        for worker, phase in dict(self.phases).items():
             with suppress(Exception):  # A hint. It must not take the listing away.
                 if lives(phase) and self.manager.record(worker) is None:
                     seen.add(worker)  # A failed journal write cannot undo a service observation.

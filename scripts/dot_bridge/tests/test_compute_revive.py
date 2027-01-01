@@ -274,21 +274,71 @@ def test_the_commands_name_a_machine_that_cannot_be_ended(service, monkeypatch):
     assert compute_lifecycle.command(s.m, "status", HANDLE)[1] == 0
 
 
-def test_the_list_finds_a_machine_that_came_back_after_the_last_look(service, monkeypatch):
-    from dot_bridge import container_lock, owned_compute
+def answered(listing):
+    """The listing with the answers to all its questions. It never waits for them by itself."""
+    for thread in threading.enumerate():
+        if thread.name == "ended-check":
+            thread.join(20)
+    return listing
 
+
+def listed(s, monkeypatch):
+    from dot_bridge import compute_revive, container_lock, owned_compute
+
+    running = compute_revive.Listing.running
+    monkeypatch.setattr(compute_revive.Listing, "running", lambda self: running(answered(self)))
+    monkeypatch.setattr(owned_compute, "Environments", lambda *a: s.m)
+    monkeypatch.setattr(owned_compute, "compute_root", container_lock.compute_root)
+    report = owned_compute.inventory(s.m.home, s.lease.backend, s.m.asb)
+    return [row["name"] for row in report["resources"] if row["kind"] == "ended_machine"]
+
+
+def test_the_list_finds_a_machine_that_came_back_between_two_looks(service, monkeypatch):
+    s = service
+    s.down(skip_copy=True)
+    assert s.visit(5)
+    s.started.clear()  # No timer runs now.
+    s.arrive()
+    assert listed(s, monkeypatch) == [HANDLE]
+    assert s.started == [s.m.home]
+    assert s.visit(5) and s.phase == "deleted"  # Its user has already asked for the end.
+
+
+def test_the_list_asks_nothing_about_a_confirmed_end(service, monkeypatch):
     s = service
     s.down(skip_copy=True)
     while s.visit(31):
         pass
-    s.started.clear()  # The timer exited after the last scheduled look.
-    s.arrive()
-    monkeypatch.setattr(owned_compute, "Environments", lambda *a: s.m)
-    monkeypatch.setattr(owned_compute, "compute_root", container_lock.compute_root)
-    report = owned_compute.inventory(s.m.home, s.lease.backend, s.m.asb)
-    assert [row["name"] for row in report["resources"] if row["kind"] == "ended_machine"] == [HANDLE]
-    assert s.started == [s.m.home]
-    assert s.visit(5) and s.phase == "deleted"  # Its user has already asked for the end.
+    before = s.m.service.status.call_count
+    assert listed(s, monkeypatch) == [] and s.m.service.status.call_count == before
+
+
+def test_the_list_asks_about_all_open_ends_at_once_and_waits_for_none(tmp_path):
+    from dot_bridge import compute_revive
+
+    names = [f"env-{n:032x}" for n in range(1, 11)]
+    for folder in ("released", "ended"):
+        (tmp_path / ".dot_bridge/env" / folder).mkdir(parents=True)
+    for n, name in enumerate(names):
+        known = dict(environment_id=name, draft_id="d", environment_config_id="c", account="mine", name=f"m{n}")
+        known["account"] = "other" if n == 9 else "mine"
+        (tmp_path / ".dot_bridge/env/released" / name).write_text(json.dumps({"machine": known}))
+        (tmp_path / ".dot_bridge/env/ended" / name).write_text(json.dumps({"since": n, "left": 3}))
+    together, go = threading.Barrier(9), threading.Event()
+
+    def status(env_id, **options):
+        together.wait(20)  # It opens only if eight questions are on their way at the same time.
+        go.wait(20)
+        return {"phase": "deleted"}
+
+    manager = SimpleNamespace(home=tmp_path, service=SimpleNamespace(status=status))
+    listing = compute_revive.Listing(manager, SimpleNamespace(name="mine"), {names[8]: {}}, offline=False)
+    try:
+        together.wait(20)
+        assert listing.running() == [] and not listing.phases  # Nobody has answered yet.
+    finally:
+        go.set()
+    assert set(answered(listing).phases) == set(names[:8])
 
 
 def test_the_receipt_names_the_machine_and_an_old_one_stays_readable(service):
@@ -540,14 +590,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from dot_bridge import compute_revive
 
+checking = threading.Event()
+
 def status(*args, **kwargs):
     print("checking", flush=True)
+    checking.set()
     threading.Event().wait()
 
-compute_revive.LIST_WAIT_S = 0.25
-compute_revive.Listing.recent = lambda *args: [("ended", {"environment_id": "test"})]
+compute_revive.Listing.unconfirmed = lambda *args: [("ended", {"environment_id": "test"})]
 manager = SimpleNamespace(home=Path(sys.argv[1]), service=SimpleNamespace(status=status))
-assert compute_revive.Listing(manager, object(), offline=False).running() == []
+listing = compute_revive.Listing(manager, object(), {}, offline=False)
+checking.wait()
+assert listing.running() == []
 print("listed", flush=True)
 """
     completed = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=20)
@@ -584,8 +638,7 @@ def test_listing_reports_a_live_machine_even_when_it_cannot_schedule_the_discard
 
     s = service
     s.down(skip_copy=True)
-    while s.visit(31):
-        pass
+    assert s.visit(5)
     s.arrive()
 
     def full(*args, **kwargs):
@@ -593,8 +646,8 @@ def test_listing_reports_a_live_machine_even_when_it_cannot_schedule_the_discard
 
     monkeypatch.setattr(compute_revive, "arm", full)
     account = SimpleNamespace(name=s.lease.row["account"])
-    listing = compute_revive.Listing(s.m, account, offline=False)
-    assert listing.running() == [(HANDLE, "dev")]
+    listing = compute_revive.Listing(s.m, account, {}, offline=False)
+    assert answered(listing).running() == [(HANDLE, "dev")]
 
 
 def test_down_reports_a_journal_failure_before_the_revived_machine_is_ended(service, monkeypatch):
@@ -630,7 +683,7 @@ def test_live_listing_supersedes_the_last_negative_sample(service, monkeypatch):
             assert phase == "deleted"
             s.arrive()
             account = SimpleNamespace(name=s.lease.row["account"])
-            assert compute_revive.Listing(s.m, account, offline=False).running() == [(HANDLE, "dev")]
+            assert answered(compute_revive.Listing(s.m, account, {}, offline=False)).running() == [(HANDLE, "dev")]
         return phase
 
     with monkeypatch.context() as patch:

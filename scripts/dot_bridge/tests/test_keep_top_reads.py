@@ -191,9 +191,10 @@ def test_the_list_asks_for_ended_machines_only_if_there_are_any(twenty, monkeypa
             return []
 
     monkeypatch.setattr(compute_revive, "Listing", Listing)
+    (twenty.env / "released").mkdir()  # The receipts of all leases that ever ended.
     listed(twenty.home)
     assert not asked
-    (twenty.env / "released").mkdir()
+    (twenty.env / "ended").mkdir()
     listed(twenty.home)
     assert asked == [1]
 

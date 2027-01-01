@@ -195,10 +195,10 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     from .compute_record import env_names
 
     ended = None
-    if not configurations_only and ((names := env_names(home)) is None or not names.isdisjoint(("released", "ended"))):
+    if not configurations_only and ((names := env_names(home)) is None or "ended" in names):
         from .compute_revive import Listing
 
-        ended = Listing(manager, account, offline=offline)
+        ended = Listing(manager, account, leases, offline=offline)
 
     receipts_here = set()
 
