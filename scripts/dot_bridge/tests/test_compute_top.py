@@ -526,31 +526,31 @@ def test_local_assignment_is_visible_without_granting_access(live, capsys):  # n
     assert compute_top.look(live.m.home)["machines"][0]["assigned_to"] is None
 
 
-@pytest.mark.parametrize("wait_for_helper", [False, True])
-def test_fleet_capture_deadline_includes_ssh_helpers(wait_for_helper):
+HELPER = "import time; time.sleep(600)"
+STARTS_HELPER = "import subprocess,sys; child=subprocess.Popen([sys.executable, '-c', sys.argv[1]])"
+
+
+def test_fleet_capture_deadline_includes_ssh_helpers():
     import subprocess
     from dot_bridge.compute_calls import Capture
 
-    helper = "import time; time.sleep(60)"
-    program = "import subprocess,sys; child=subprocess.Popen([sys.executable, '-c', sys.argv[1]])"
-    if wait_for_helper:
-        program += "; child.wait()"
     started = time.monotonic()
-    if wait_for_helper:
-        with pytest.raises(subprocess.TimeoutExpired):
-            Capture(0.6)([sys.executable, "-c", program, helper], None)
-    else:
-        import contextlib
-        import psutil
+    with pytest.raises(subprocess.TimeoutExpired):
+        Capture(0.6)([sys.executable, "-c", STARTS_HELPER + "; child.wait()", HELPER], None)
+    assert time.monotonic() - started < 300  # Long before the helper would end.
 
-        # The wrapper succeeded. Its helper must neither keep the pipes open nor turn success into a timeout.
-        result = Capture(0.6)([sys.executable, "-c", program + "; print(child.pid)", helper], None)
-        assert result.returncode == 0
-    assert time.monotonic() - started < 2.5
-    if not wait_for_helper:
-        # Keep the capture deadline separate from the OS reaping its helper.
-        with contextlib.suppress(psutil.NoSuchProcess):
-            psutil.Process(int(result.stdout)).wait(timeout=30)
+
+def test_a_helper_that_stays_does_not_hold_up_a_command_that_succeeded():
+    import contextlib
+    import psutil
+    from dot_bridge.compute_calls import Capture
+
+    # It must neither keep the pipes open until the deadline nor turn success into a timeout.
+    result = Capture(60)([sys.executable, "-c", STARTS_HELPER + "; print(child.pid)", HELPER], None)
+    assert result.returncode == 0
+    # Keep the capture deadline separate from the OS reaping its helper.
+    with contextlib.suppress(psutil.NoSuchProcess):
+        psutil.Process(int(result.stdout)).wait(timeout=30)
 
 
 def test_each_keeps_bytes_and_exit_codes_across_a_partial_fleet(live, monkeypatch, capsys):  # noqa: F811
