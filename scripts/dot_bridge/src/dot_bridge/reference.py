@@ -3869,6 +3869,85 @@ network, and below the table the reasons to act before one fails. It reads what 
 sign-in. `--this-profile` leaves out the other profiles, `--watch` shows it again every 10 seconds, and `--json` has
 the same keys for each lease, with `null` for an unknown value.
 
+### Compute health
+
+Run `dot_bridge compute health` to check the last observations across profiles on this PC. Exit 0 means every
+profile was readable and there are no faults. Exit 1 means a lease or this installation needs attention. Exit 2
+means a record could not be read, even if other faults were found. Remarks include local process memory usage.
+Use `--json` to read the profile, cause, observation time and repair arguments for each fault.
+A null timestamp means the record has no time for that observation. A null repair command means a person must act.
+
+```json
+{"schema":"compute-health/1","at":"2026-01-01T12:00:00Z","ok":true,"faults":[],"remarks":[{"code":"local_memory","rss_bytes":10485760,"text":"Local bridge processes use 10 MiB of resident memory."}],"unread":[],"counts":{"machines":0,"profiles":1,"faults":0,"unread":0},"oldest_visit":null}
+```
+
+| Fault code | What to do |
+|---|---|
+| `notification_failed` | Check the on_fault program in config.toml and run it with a sample notification. |
+| `timer_missing` | The lease timer is stopped. Run `dot_bridge compute autostart check`. |
+| `timer_stale` | The running timer missed its visits. Run `dot_bridge compute autostart check`. |
+| `autostart_off` | Automatic timer restart is disabled. Run `dot_bridge compute autostart enable`. |
+| `ends_soon` | The grant ends soon. Choose whether to keep the lease or save its outputs. |
+| `renewal_failed` | The last renewal failed. Run `dot_bridge compute extend NAME --ttl 1h`. |
+| `lost` | Contact was lost. Check the machine and recover its outputs when it returns. |
+| `new_disk` | The disk identity changed. Check saved outputs before retiring the machine. |
+| `lease_unfit` | The machine failed its fitness checks. Run `dot_bridge compute replace NAME --yes`. |
+| `replaced` | Another machine has this identity. Verify its owner before reconnecting. |
+| `start_incomplete` | Start did not finish. Run `dot_bridge compute up --resume NAME`. |
+| `down_incomplete` | Retirement did not finish. Run `dot_bridge compute reap NAME`. |
+| `disk_high` | Free disk space or move files off the machine. |
+| `host_disk_high` | Delete unused files to free space in the host container. |
+| `disk_filling` | Stop the growing writer or move its files. |
+| `memory_high` | Stop or reduce the largest memory consumer. |
+| `processes_high` | End surplus processes on the machine. |
+| `relay_down` | The portal relay failed to start. Run `dot_bridge compute up --resume NAME`. |
+| `no_answer` | The machine missed repeated visits. Check its load and available space. |
+| `timer_hindered` | Inspect the reported timer failure and resolve its cause. |
+| `replacement_old` | Inspect the old machine and save remaining outputs before retirement. |
+| `signin_ended` | Sign in again for this profile. |
+| `signin_ending` | Renew this profile's sign-in before its grant needs renewal. |
+| `traffic_readable` | Traffic is readable. Configure an encrypted route before sending private data. |
+| `publication_deferred` | Close the programs holding the previous launchers so publication can finish. |
+
+To receive changes, set `on_fault = ["program", "arg"]` under `[dot_bridge.compute]` in the profile's
+`config.toml`. While the lease timer runs, it checks for changes at most once a minute and sends each observed
+transition as one JSON line on standard input. A transition is claimed before the program starts. A crash
+between the claim and delivery can lose the notification. Use `compute health` for the current state. The line contains the fault fields and a `state` of `begun` or `ended`. Handles and private paths are
+redacted. Read the full repair arguments with `compute health --json` in the affected profile. The timer remembers
+previous observations across restarts. It runs the argument list directly, one program after the other, and each as long as it needs.
+`compute health` has a remark while one runs. `program_timeout = "10m"` beside `on_fault` sets a limit.
+
+### Compute history
+
+Run `dot_bridge compute history dev --since 30d --markdown` for a table covering any lease that used the
+name dev and was active during the last 30 days. Omit the name to include every lease. Each profile retains
+up to 5,000 rows. History starts with leases present at installation. An end reason of `unknown` means the
+records do not establish what ended the lease. Use `--show-ids` to include handles.
+
+```json
+{"machines":[]}
+```
+
+### Compute find
+
+Run `dot_bridge compute find nightly builds --json` to search current and former names, notes, profiles,
+processors and sizes. Every word must match. Current leases and registered machines come first. Exit 1
+means nothing matched.
+
+```json
+{"machines":[{"names":["builder"],"kind":"machine","active":true,"profile":"default","ended":null,"processor":null,"size":null,"purpose":"nightly builds","rules":null,"guide":null}]}
+```
+
+### Compute note
+
+Run `dot_bridge compute note dev "nightly builds"` to set the purpose of dev. Use `--purpose`, `--rules`,
+or `--guide` to update individual fields. Read a note by omitting the text. Add `--machine` to address a
+registered host. Notes on a lease pass to its replacement.
+
+```json
+{"name":"dev","purpose":"nightly builds"}
+```
+
 To label a lease in this profile, run `dot_bridge compute assign LEASE "build team"`. The label appears in
 `compute top` and grants no access. Remove it with `dot_bridge compute assign LEASE --clear`.
 

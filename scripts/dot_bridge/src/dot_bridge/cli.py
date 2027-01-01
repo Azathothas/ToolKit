@@ -1218,6 +1218,27 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                 metavar="DURATION",
                 help="Wait limit: 1 to 9,999,999, optionally followed by s, m, h or d. Bare numbers mean seconds. Default: no timeout.",
             )
+    history = compute_actions.add_parser(
+        "history", parents=[sub_globals], help="Show the recorded history of compute leases."
+    )
+    history.add_argument("name", nargs="?")
+    history.add_argument("--markdown", action="store_true")
+    history.add_argument("--since", metavar="DURATION")
+    find = compute_actions.add_parser(
+        "find", parents=[sub_globals], help="Find living and ended machines across profiles."
+    )
+    find.add_argument("words", nargs="+", metavar="WORD")
+    for report_parser in (history, find):
+        report_parser.add_argument("--show-ids", action="store_true")
+    note = compute_actions.add_parser(
+        "note", parents=[sub_globals], help="Read or set a machine's purpose, rules and guide."
+    )
+    note.add_argument("name")
+    note.add_argument("text", nargs="?")
+    note.add_argument("--machine", action="store_true")
+    for field in ("purpose", "rules", "guide"):
+        note.add_argument("--" + field)
+    compute_actions.add_parser("health", parents=[sub_globals], help="Report faults from every profile on this PC.")
     top = compute_actions.add_parser(
         "top",
         parents=[sub_globals],
@@ -4736,6 +4757,18 @@ def main(argv: list[str] | None = None) -> int:
                 report = ends_table(report) if report["machines"] else "No kept leases on this PC."
             _emit(report, as_json=args.as_json)
             return code
+        if args.command == "compute" and args.compute_action in ("history", "find", "note"):
+            from . import compute_history
+
+            if args.compute_action == "note":
+                _emit(compute_history.note(pctx.codex_home, args), as_json=args.as_json)
+                return 0
+            return compute_history.inspect(pctx.codex_home, args)
+
+        if args.command == "compute" and args.compute_action == "health":
+            from .compute_health import show
+
+            return show(pctx.codex_home, args.as_json)
 
         if args.command == "compute" and args.compute_action == "top":
             from .compute_top import show

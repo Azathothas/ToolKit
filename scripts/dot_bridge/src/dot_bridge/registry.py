@@ -1234,6 +1234,39 @@ FILES = {
         "env_access",
         "Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.",
     ),
+    "D/env/compute-timer.restart": FileFamily(
+        "D/env/compute-timer.restart",
+        "Workers and cloud",
+        "compute_maintenance",
+        "Restart request addressed to one timer incarnation and its affected generations.",
+    ),
+    "D/env/fault-{transitions|delivery}.lock": FileFamily(
+        "D/env/fault-{transitions|delivery}.lock",
+        "Workers and cloud",
+        "compute_notify",
+        "Serialize fault observations and delivery across timer restarts.",
+    ),
+    "D/env/fault-transitions.json": FileFamily(
+        "D/env/fault-transitions.json",
+        "Workers and cloud",
+        "compute_notify",
+        "Faults announced by this profile's timer.",
+    ),
+    "D/env/fault-scan-error.json": FileFamily(
+        "D/env/fault-scan-error.json", "Workers and cloud", "compute_notify", "Failure of the latest notification scan."
+    ),
+    "D/env/fault-program-error.json": FileFamily(
+        "D/env/fault-program-error.json",
+        "Workers and cloud",
+        "compute_notify",
+        "Last notification program failure or timeout.",
+    ),
+    "D/env/history/{digest}.json": FileFamily(
+        "D/env/history/{digest}.json",
+        "Sessions and reporting",
+        "compute_history",
+        "Private lease names, notes, assignments, resource observations and end reasons. Up to 5,000 rows.",
+    ),
     "D/env/managed-usage/{digest}.json": FileFamily(
         "D/env/managed-usage/{digest}.json",
         "Sessions and reporting",

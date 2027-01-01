@@ -53,7 +53,7 @@ def receipt(home):
     return scheduler.state_dir(name) / "receipt.json"
 
 
-def state(home):
+def state(home, *, strict=False):
     """For the reports, from the files of this PC. `compute autostart status` asks the scheduler itself."""
     if mark(home).exists():
         return OFF
@@ -62,6 +62,8 @@ def state(home):
     except FileNotFoundError:
         return NONE
     except (OSError, ValueError):
+        if strict:
+            raise
         return OUTDATED
     # The check trusts only the command that registered it. Another installation has to register itself.
     from . import autostart

@@ -471,6 +471,7 @@ def retire_ended(manager, worker, row):
             member["replacement_door"].update(withdrawn=True, ended=True)
         if member.get("schema") in SOURCE_SCHEMAS:
             member["schema"] = SCHEMA
+    member["service_ended"] = True
     row["state"] = "cleanup_pending"
     manager._store(worker, row)
     publish(manager.home, "lease.ended", alias_of(row["compute"]) or worker)

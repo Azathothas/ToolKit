@@ -20,7 +20,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from .windows_console import NO_WINDOW
-from . import __version__, compute_record
+from . import __version__, compute_notify, compute_record
 from .auth import AuthManager
 from .compute_record import HandedOver, clock_text, describe, holder, leaving, noted
 from .diagnostic_state import auth_stamp, revoked_sign_in
@@ -139,6 +139,13 @@ def publication_notice(row, check=None, *, waiting=waiting_launcher):
     return f"The update is waiting to replace the launcher. {effect} {action}"
 
 
+def last_visit(row):
+    member = row["compute"]
+    timer = member.get("timer") or {}
+    marks = (timer.get("last_tick"), timer.get("noted_at"), member.get("checks_completed_at"), row.get("create_at"))
+    return max((m for m in marks if isinstance(m, (int, float))), default=0)
+
+
 def held(home, row, name):
     """Why nobody looks after this machine although a timer runs, and what helps. Or None.
 
@@ -147,10 +154,7 @@ def held(home, row, name):
     from .compute_admission import R8_WAIT_S
     from .compute_draft import SCHEMA
 
-    member = row["compute"]
-    timer = member.get("timer") or {}
-    marks = (timer.get("last_tick"), timer.get("noted_at"), member.get("checks_completed_at"), row.get("create_at"))
-    last = max(mark or 0 for mark in marks)
+    last = last_visit(row)
     if row.get("state") != "running" or not last or time.time() - last < R8_WAIT_S or not alive(home):
         return None
     note = holder(timer_lock(home).lock_file)
@@ -182,6 +186,20 @@ def lock_holder(home):
     return f"Process {note['pid']} holds compute-timer.lock since {clock_text(note['since'])} and has not visited this lease yet"
 
 
+def visit_mark(row, now):
+    """When the timer last worked on this lease itself. A renewal or an overdue note is no such proof: both can arrive
+    while the visit is stuck. A failed check or a busy work lock is one."""
+    timer = row["compute"].get("timer")
+    if not isinstance(timer, dict):
+        return None
+    marks = [timer.get("last_tick")]
+    for key, field, value in (("failed", "step", "check"), ("skipped", "reason", "lease_busy")):
+        note = timer.get(key)
+        if isinstance(note, dict) and note.get(field) == value:
+            marks.append(note.get("at"))
+    return max((m for m in marks if isinstance(m, (int, float)) and m <= now), default=None)
+
+
 def silent(home, rows, *, progress=None):
     """Return the live timer and generations for which it has no recent evidence of a visit."""
     from .compute_draft import service_time
@@ -199,15 +217,7 @@ def silent(home, rows, *, progress=None):
             continue
         if (quiet := compute_record.quiet_deadline(member)) and quiet > service_time(now):
             continue
-        marks = [row.get("create_at"), row.get("created"), member.get("checks_completed_at")]
-        # A failed check or a busy work lock is evidence of a visit. A renewal or overdue
-        # note is not: both can arrive while this generation's visit is stuck.
-        timer = timer if isinstance(timer, dict) else {}
-        failed, skipped = timer.get("failed"), timer.get("skipped")
-        if isinstance(failed, dict) and failed.get("step") == "check":
-            marks.append(failed.get("at"))
-        if isinstance(skipped, dict) and skipped.get("reason") == "lease_busy":
-            marks.append(skipped.get("at"))
+        marks = (row.get("create_at"), row.get("created"), member.get("checks_completed_at"), visit_mark(row, now))
         if not any(isinstance(t, (int, float)) and 0 <= now - t <= STALE_S for t in marks):
             missing.append(worker)
     if not missing:
@@ -652,7 +662,15 @@ def note(manager, worker, **fields):
             if row.get("state") == "starting":
                 return False  # Its creator owns the whole record until the allocation is confirmed.
             timer = row["compute"].get("timer")
-            row["compute"]["timer"] = {**(timer if isinstance(timer, dict) else {}), **fields, "noted_at": time.time()}
+            row["compute"]["timer"] = {
+                **(timer if isinstance(timer, dict) else {}),
+                **fields,
+                **(
+                    {}
+                    if fields.get("skipped", {}).get("reason") == "lease_visit_overdue"
+                    else {"noted_at": time.time()}
+                ),
+            }
             manager._store(worker, row)
             return True
     except (BridgeError, OSError, ValueError):
@@ -1033,6 +1051,7 @@ class Visits:
                             raise
                         from .compute_machine import observe
 
+                        note(manager, worker, skipped=dict(at=time.time(), reason="lease_busy", holder="saving work"))
                         current = manager.record(worker)
                         if current and current.get("compute"):
                             observe(manager, worker, current, read_only=True)
@@ -1248,6 +1267,7 @@ def prepare_handover(manager):
                     changed = True
             if changed:
                 manager._save(rows)
+            return rows, manager.path.stat()
     except (OSError, Timeout, BridgeError):
         # A busy or full journal must not prevent this timer's urgent renewal.
         return
@@ -1274,7 +1294,7 @@ def run(home):
         own = noted(lock.lock_file, "lease timer", schema=SCHEMA, version=__version__, build=running_build())
         with own, DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
-            prepare_handover(visits.manager())
+            snapshot = prepare_handover(visits.manager())
             readable, empty = time.monotonic(), 0
             files, program = Home(lock), Program(predecessor)
             while not files.gone():
@@ -1289,6 +1309,14 @@ def run(home):
                     files, program.again = Home(lock), time.monotonic() + HAND_OVER_AGAIN_S
                 try:
                     empty = 0 if visits.look() else empty + 1
+                    if snapshot:
+                        from .compute_history import seed_existing
+
+                        threading.Thread(
+                            target=seed_existing, args=(visits.manager(), *snapshot), daemon=True, name="lease-history"
+                        ).start()
+                        snapshot = None
+                    compute_notify.poll(home, visits)
                     if empty >= EMPTY_LOOKS:
                         from .compute_autostart import settle_quietly
 

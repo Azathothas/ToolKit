@@ -1873,6 +1873,8 @@ class Environments:
 
             before_write = rows.get(worker)
             save_interval(self.path.parent, worker, before_write, row)
+            from .compute_history import capture
+
             if row is None:
                 rows.pop(worker, None)
             else:
@@ -1927,6 +1929,10 @@ class Environments:
             if row is not None:
                 rows[worker] = for_released_timers(row)
             self._save(rows)
+            if row is None:
+                capture(self.home, worker, before_write, ended=True, rows=rows)
+            else:
+                capture(self.home, worker, row, before=before_write)
             if row is None or (row.get("compute") or {}).get("grant") != previous.get("grant"):
                 from .lease_space import marker
 

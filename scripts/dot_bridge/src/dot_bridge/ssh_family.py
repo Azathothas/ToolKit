@@ -107,8 +107,8 @@ def stop(proc):
 
 
 @contextlib.contextmanager
-def open_ssh(argv, *, launch=subprocess, **options):
-    if launch.Popen is _native_popen and (keeper := _keeper()):
+def open_ssh(argv, *, launch=subprocess, use_keeper=True, **options):
+    if use_keeper and launch.Popen is _native_popen and (keeper := _keeper()):
         proc = keeper.Process(argv, **options)
     else:
         proc = launch.Popen(_command(argv, options), **options)

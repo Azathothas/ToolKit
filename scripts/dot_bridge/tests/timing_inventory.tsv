@@ -319,6 +319,11 @@ test_compute_guest_reboot.py	457	test_manual_restart_and_first_login_join_the_sa
 test_compute_guest_reboot.py	512	test_two_logins_can_wait_for_one_admission	admission.time.sleep	replacement
 test_compute_guest_review.py	416	test_guest_failure_keeps_cause_and_scrubs_credentials	compute_guest.execute(timeout)	1.0
 test_compute_guide.py	21	test_upload_guide_explains_what_happens_after_waiting	upload_slots.upload_slot(wait_s)	0.0
+test_compute_health.py	97	test_busy_visit_is_only_a_remark	time.time() + offset	0.1
+test_compute_health.py	161	test_health_checks_recorded_lease_faults_without_contact	codes(ttl_seconds)	1.0
+test_compute_history.py	173	test_history_skips_damage_and_releases_map.unlocked	lock.acquire(timeout)	0.0
+test_compute_history.py	374	test_timer_seeds_existing_history_after_first_pass	PASS_S	0.0
+test_compute_history.py	379	test_timer_seeds_existing_history_after_first_pass	archived.wait	2.0
 test_compute_hooks.py	63	test_timer_commit_and_cli_share_one_hook	time.sleep	0.01
 test_compute_hooks.py	71	test_only_the_setting_of_the_user_ends_his_program	embedded time.sleep	computed
 test_compute_host_login.py	186	test_standing_container_refuses_change	time.time() + offset	1.0
@@ -393,6 +398,14 @@ test_compute_network.py	442	test_staggered_fast_proxy_errors_exclude_the_candida
 test_compute_network.py	486	test_seeded_fast_failure_selection_uses_the_measurement_budget.rounds	dict(timing_error_s)	0.25
 test_compute_network.py	508	test_seeded_fast_failure_selection_uses_the_measurement_budget	dict(seconds)	1.0
 test_compute_network_history.py	74	test_guest_cpu_saturation_marks_background_samples_at_collection	dict(seconds)	1.0
+test_compute_notify.py	22	test_hanging_callback_allows_renewal_and_survives_restart	embedded time.sleep	10.0
+test_compute_notify.py	39	test_hanging_callback_allows_renewal_and_survives_restart.until	time.sleep	0.01
+test_compute_notify.py	46	test_hanging_callback_allows_renewal_and_survives_restart	renewed.wait	0.5
+test_compute_notify.py	94	test_timer_renews_again_while_receiver_runs	embedded time.sleep	0.01
+test_compute_notify.py	109	test_timer_renews_again_while_receiver_runs	PASS_S	0.02
+test_compute_notify.py	110	test_timer_renews_again_while_receiver_runs	CALM_GAP_S	0.0
+test_compute_notify.py	168	test_timed_out_receiver_cleans_up_child	embedded time.sleep	60.0
+test_compute_notify.py	168	test_timed_out_receiver_cleans_up_child	embedded time.sleep	60.0
 test_compute_platform.py	357	Way.__init__	seconds	0.0
 test_compute_platform.py	358	Way.__init__	self.seconds	0.0
 test_compute_platform.py	364	Way.__call__	time.sleep	self.seconds

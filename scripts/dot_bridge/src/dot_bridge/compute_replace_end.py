@@ -181,7 +181,7 @@ def transfer(rows, item):
             source["replacement_door"] = {
                 k: note[k] for k in ("expires", "others", "host", "client", "pair", "login_pair") if k in note
             }
-    for key in ("assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
+    for key in ("notes", "assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
         if key in source:
             dest[key] = source[key]
             if key in ("assigned_to", "group"):
@@ -240,8 +240,13 @@ def handover(manager, item, *, change=None):
                 atomic_write_bytes(path, (before + moved).encode(), private=True, require_private=True)
                 # `rows` lacks what each write reserves for released timers. The other leases keep their stored form.
                 stored = manager._read_lease_map()
+                prior = {handle: stored.get(handle) for handle in handles}
                 stored.update({handle: for_released_timers(rows[handle]) for handle in handles})
                 manager._save(stored)
+                from .compute_history import capture
+
+                for handle in handles:
+                    capture(manager.home, handle, rows[handle], before=prior[handle])
 
 
 @contextmanager

@@ -25,11 +25,12 @@ COLUMNS = (
 GONE = ("expired", "replaced", "ending", "closing")  # Nobody can act on the disk of a machine that ended.
 
 
-def homes(home):
+def homes(home, *, known=None):
     """{folder: name} of every profile on this PC, with this one first."""
     from .slot_holders import _profiles
 
-    known = _profiles() or {}
+    if known is None:
+        known = _profiles() or {}
     return {home: known.get(home) or "current", **{k: name or k.parent.name for k, name in known.items() if k != home}}
 
 
