@@ -1147,6 +1147,7 @@ test_guest_supervisor.py	581	test_the_sweep_ends_the_programs_of_a_killed_test_r
 test_guest_supervisor.py	605	test_the_installer_starts_restarts_and_stops_a_machine	shell sleep	0.2
 test_guest_supervisor.py	650	test_the_installer_starts_restarts_and_stops_a_machine	time.sleep	0.2
 test_guest_supervisor.py	652	test_the_installer_starts_restarts_and_stops_a_machine	time.sleep	1.0
+test_guest_supervisor.py	702	test_the_supervisor_of_a_guest_from_an_earlier_release_is_known	shell sleep	0.1
 test_guest_wall.py	215	test_the_question_itself_against_a_real_listener.listen.serve	time.sleep	0.2
 test_h16_worker_clock.py	82	test_worker_explicit_retry_after	parametrize(delay)	0.0
 test_h6_update.py	460	test_same_number_gateway_is_kept_only_for_the_target_build	dict(idle_seconds)	0.0
