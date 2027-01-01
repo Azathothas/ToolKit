@@ -2239,12 +2239,13 @@ The conversation then stays on Codex credits. After 15 minutes without use it re
 client sends its complete history. It returns at once if Codex cannot serve it. Each change starts a new worker from
 that history. An open tool call stays where it began.
 
-`--codex-daily-limit N` sets the most messages per UTC day, over all gateways of the home. The default is 50, and 0
-switches it off. Each message that Codex answers counts as one, also each separate request of a program, like a title.
-One message can cost any amount. The result of a tool call does not count, nor does a message that Codex refuses.
+There is no limit on these messages unless you set one. `--codex-daily-limit N` allows N per UTC day, over all gateways
+of the home. 0 switches the step off, and `none` takes the number away again. Each message that Codex answers counts
+as one, also each separate request of a program, like a title. One message can cost any amount. The result of a tool
+call does not count, nor does a message that Codex refuses.
 After the last one the pool gives the usual Dot refusal with the time of its reset.
 A conversation on Codex credits then returns to Dot at once if it can.
-If the gateway cannot read or write the count, it sends nothing on Codex credits.
+With a limit, a gateway that cannot read or write the count sends nothing on Codex credits.
 `--allow-codex-credits` also lets programs start Codex workers over `/mcp`. They are not part of this number.
 
 The consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
@@ -2253,8 +2254,8 @@ To allow all present members, repeat `gateway configure` with `--allow-codex-cre
 Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
 The pool then uses Dot only.
 
-`dot_bridge gateway status` shows under `codex_fallback` if it is on, when and why it started, and the messages used
-and left today. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in
+`dot_bridge gateway status` shows under `codex_fallback` if it is on, when it started, how many messages Codex answered
+today for each reason, and with a limit how many are left. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in
 `x-dot-bridge-fallback-reason`: `limit`, `paused`, `switched_off`, or `continuation` for the next messages of a
 conversation. The access log has both as `billing` and `fallback_reason`.
 

@@ -4560,7 +4560,7 @@ dot_bridge gateway status --owner-only
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
 | `--codex-fallback-model MODEL` | `at most one in group 3` | `When every pool member is limited, paused or switched off at the service, continue new requests on Codex credits. Uses the same model if Codex has it, otherwise MODEL. Requires --allow-codex-credits.` |
 | `--no-codex-fallback` | `at most one in group 3` | `Turn off pool fallback to Codex credits.` |
-| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home (default 50, 0 switches it off). Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
+| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home. Without it there is no such number, and none takes one away. 0 switches the step off. Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
 | `--codex-model MODEL` | `at most one in group 5, repeatable` | `Configure a pool model billed to Codex. Repeat for more models. Requires --allow-codex-credits.` |
 | `--no-codex-models` | `at most one in group 5` | `Clear the pool's Codex models.` |
 | `--dot-pool DOT_POOL` | `at most one in group 4` | `Profile pool this profile gateway uses from its next start.` |
@@ -4730,7 +4730,7 @@ dot_bridge serve --token-file FILE
 | `--claude-aliases {recommended}` | `optional` | `Use the family preset for Messages, Responses and Chat Completions. Messages has built-in family aliases by default.` |
 | `--log-model-name LOG_MODEL_NAME` | `optional, repeatable` | `Allow this exact diagnostic label in access logs. Other unknown models retain only a SHA-256 prefix.` |
 | `--codex-fallback-model MODEL` | `at most one in group 1` | `When every pool member is limited, paused or switched off at the service, continue new requests on Codex credits. Uses the same model if Codex has it, otherwise MODEL. Requires --allow-codex-credits.` |
-| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home (default 50, 0 switches it off). Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
+| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home. Without it there is no such number, and none takes one away. 0 switches the step off. Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
 | `--idle-refresh-days N` | `at most one in group 2` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 2` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
@@ -7123,12 +7123,13 @@ The conversation then stays on Codex credits. After 15 minutes without use it re
 client sends its complete history. It returns at once if Codex cannot serve it. Each change starts a new worker from
 that history. An open tool call stays where it began.
 
-`--codex-daily-limit N` sets the most messages per UTC day, over all gateways of the home. The default is 50, and 0
-switches it off. Each message that Codex answers counts as one, also each separate request of a program, like a title.
-One message can cost any amount. The result of a tool call does not count, nor does a message that Codex refuses.
+There is no limit on these messages unless you set one. `--codex-daily-limit N` allows N per UTC day, over all gateways
+of the home. 0 switches the step off, and `none` takes the number away again. Each message that Codex answers counts
+as one, also each separate request of a program, like a title. One message can cost any amount. The result of a tool
+call does not count, nor does a message that Codex refuses.
 After the last one the pool gives the usual Dot refusal with the time of its reset.
 A conversation on Codex credits then returns to Dot at once if it can.
-If the gateway cannot read or write the count, it sends nothing on Codex credits.
+With a limit, a gateway that cannot read or write the count sends nothing on Codex credits.
 `--allow-codex-credits` also lets programs start Codex workers over `/mcp`. They are not part of this number.
 
 The consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
@@ -7137,8 +7138,8 @@ To allow all present members, repeat `gateway configure` with `--allow-codex-cre
 Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
 The pool then uses Dot only.
 
-`dot_bridge gateway status` shows under `codex_fallback` if it is on, when and why it started, and the messages used
-and left today. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in
+`dot_bridge gateway status` shows under `codex_fallback` if it is on, when it started, how many messages Codex answered
+today for each reason, and with a limit how many are left. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in
 `x-dot-bridge-fallback-reason`: `limit`, `paused`, `switched_off`, or `continuation` for the next messages of a
 conversation. The access log has both as `billing` and `fallback_reason`.
 

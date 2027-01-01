@@ -17,7 +17,6 @@ from .errors import (
 )
 
 log = logging.getLogger(__name__)
-DAILY_STARTS = 50
 # So long the same message of one conversation keeps the payer that may have run it.
 MARK_S = 7 * 86400
 
@@ -54,6 +53,14 @@ def assignments(entries, models, members):
             raise ValidationError("Use --dot-model-member MODEL=PROFILE with a named Codex model and a pool member.")
         result.setdefault(model, set()).add(names[name])
     return result
+
+
+def daily_limit(text):
+    """The argument of --codex-daily-limit: a number, or `none` to take a number away again."""
+    return NO_LIMIT if text.strip().lower() == NO_LIMIT else int(text)
+
+
+NO_LIMIT = "none"
 
 
 class StartsUsed(BridgeError):
@@ -183,7 +190,7 @@ class Fallback:
         self.model = model
         self.route = route
         self.shares = shares
-        self.limit = DAILY_STARTS if limit is None else limit
+        self.limit = limit  # None: the user set no number, so every message may go on.
         self.is_open = is_open
         self.fresh = True
         self.home = False  # No message on Codex credits is left, so a complete history goes back to Dot at once.
@@ -203,7 +210,9 @@ class Fallback:
         return self.reason
 
     def spent(self):
-        """Nobody can prove that a message is left."""
+        """The number that the user set is used up, or nobody can read it."""
+        if self.limit is None:
+            return False
         try:
             return self.shares.fallback_usage(self.limit)["left"] <= 0
         except UNREADABLE as exc:
@@ -215,6 +224,10 @@ class Fallback:
         try:
             usage = self.shares.fallback_usage(self.limit, reason=self.reason)
         except UNREADABLE as exc:
+            if self.limit is None:
+                log.warning("A message on Codex credits is missing in the count of today: %s", exc)
+                self.started = True
+                return
             log.warning("The daily messages on Codex credits cannot be counted, so none is sent: %s", exc)
             raise StartsUsed() from exc
         if not usage["reserved"]:
@@ -225,7 +238,7 @@ class Fallback:
         """The service refused this message and ran nothing."""
         if self.day is not None:
             try:
-                self.shares.fallback_usage(self.limit, give_back=self.day)
+                self.shares.fallback_usage(self.limit, give_back=(self.day, self.reason))
             except UNREADABLE as exc:
                 log.warning("A refused message on Codex credits stays counted: %s", exc)
         self.started, self.day = False, None

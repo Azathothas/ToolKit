@@ -182,7 +182,7 @@ def parse(parser, argv):
             or ns.no_codex_models
             or ns.codex_fallback_model
             or ns.no_codex_fallback
-            or ns.codex_daily_limit
+            or ns.codex_daily_limit is not None
         ) and ns.action != "configure":
             raise ValueError("gateway pool settings require configure")
         if (
@@ -195,7 +195,7 @@ def parse(parser, argv):
                 or ns.no_codex_models
                 or ns.codex_fallback_model
                 or ns.no_codex_fallback
-                or ns.codex_daily_limit
+                or ns.codex_daily_limit is not None
             )
         ):
             raise ValueError("gateway configure requires port")

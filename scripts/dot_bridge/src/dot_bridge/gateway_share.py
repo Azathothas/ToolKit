@@ -807,32 +807,40 @@ class Shares:
 
     def fallback_usage(self, limit, *, reason=None, give_back=None):
         """Today's messages of pool requests that Codex credits answer. `reason` takes one. `give_back`: the day of one
-        that the service provably refused. All gateways of this home share them."""
+        that the service provably refused. `limit` None: the user set none. All gateways of this home share them."""
         with self.transaction(preview=reason is None and give_back is None) as db:
             now = time.time()
             day = int(now // 86400)
             db.execute(
                 "CREATE TABLE IF NOT EXISTS fallback(day INTEGER PRIMARY KEY, used INTEGER, since REAL, reason TEXT)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS fallback_why(day INTEGER, reason TEXT, used INTEGER, UNIQUE(day,reason))"
+            )
             if give_back is not None:
-                db.execute("UPDATE fallback SET used=used-1 WHERE day=? AND used>0", (give_back,))
+                db.execute("UPDATE fallback SET used=used-1 WHERE day=? AND used>0", give_back[:1])
+                db.execute("UPDATE fallback_why SET used=used-1 WHERE day=? AND reason=? AND used>0", give_back)
             row = db.execute("SELECT used,since,reason FROM fallback WHERE day=?", (day,)).fetchone()
             used, since, why = row or (0, None, None)
-            reserved = bool(reason and used < limit)
+            reserved = bool(reason and (limit is None or used < limit))
             if reserved:
                 used += 1
                 if not since or reason not in ("continuation", why):
                     since, why = now, reason
                 # Not only yesterday: a clock that jumps ahead and back must not begin the count of today again.
                 db.execute("DELETE FROM fallback WHERE day<?", (day - 400,))
+                db.execute("DELETE FROM fallback_why WHERE day<?", (day - 400,))
                 db.execute("INSERT OR REPLACE INTO fallback VALUES (?,?,?,?)", (day, used, since, why))
+                db.execute("INSERT OR IGNORE INTO fallback_why VALUES (?,?,0)", (day, reason))
+                db.execute("UPDATE fallback_why SET used=used+1 WHERE day=? AND reason=?", (day, reason))
             return dict(
                 day=day,
                 limit=limit,
                 used=used,
-                left=max(0, limit - used),
+                left=None if limit is None else max(0, limit - used),
                 since=timestamp(since) if since else None,
                 reason=why,
+                reasons=dict(db.execute("SELECT reason,used FROM fallback_why WHERE day=? AND used>0", (day,))),
                 reset=timestamp((day + 1) * 86400),
                 **({"reserved": reserved} if reason else {}),
             )

@@ -367,10 +367,14 @@ def test_fallback_setting(wired):  # noqa: F811
     status = gateway.manage(home, "start")
     assert status["healthy"]
     info = gateway.manage(home, "status")["codex_fallback"]
-    assert info["enabled"] and info["messages_per_day"] == 50 and info["used_today"] == 0 and info["left_today"] == 50
+    assert (
+        info["enabled"] and info["limit_per_day"] is None and info["answered_today"] == 0 and info["left_today"] is None
+    )
     assert "Each message that Codex answers counts as one" in info["note"] and not any("spen" in key for key in info)
     configure(home, "--codex-daily-limit", "9")
     assert gateway._saved_settings(home)["codex_daily_limit"] == 9
+    configure(home, "--codex-daily-limit", "none")
+    assert "codex_daily_limit" not in gateway._saved_settings(home)
     configure(home, "--no-codex-fallback")
     assert not gateway._saved_settings(home).get("allow_codex_credits")
 
@@ -879,6 +883,22 @@ def test_a_clock_that_jumps_ahead_keeps_the_count_of_today(tmp_path, monkeypatch
     shares.fallback_usage(1, reason="limit")
     monkeypatch.setattr("dot_bridge.gateway_share.time", Mock(time=lambda: now))
     assert not shares.fallback_usage(1, reason="limit")["reserved"]
+
+
+def test_without_a_number_of_the_user_there_is_no_limit(enabled, tmp_path, monkeypatch):
+    r = enabled
+    restart(r, codex_daily_limit=None)
+    record_limits(tmp_path)
+    items = ("hello",)
+    for _ in range(4):
+        reply = r.ask("one", DOT_MODEL, items)
+        assert reply.status_code == 200 and reply.headers["x-dot-bridge-billing"] == "codex"
+        items = (*items, reply.json()["output"][-1], "next")
+    usage = r.shares.fallback_usage(None)
+    assert usage["used"] == 4 and usage["left"] is None and usage["reasons"] == {"limit": 1, "continuation": 3}
+    # Then the count only informs, so a broken one stops nobody.
+    monkeypatch.setattr(Shares, "fallback_usage", Mock(side_effect=BridgeError("disk full")))
+    assert r.ask("one", DOT_MODEL, items).status_code == 200
 
 
 def test_zero_switches_it_off(enabled, tmp_path):

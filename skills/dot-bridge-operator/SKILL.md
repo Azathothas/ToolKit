@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=d2f8cb2222b034a36641f5a321bb55f3cd84e607b3d3d5a45923b56be7eabb90 -->
+<!-- bridge-sha256: PinnedSha256=a6d5b234c3cf5ea8eaf8cc4d37f381214f4a18b3c894561d6805279721cb2840 -->
 
 # dot-bridge-operator
 
@@ -1713,7 +1713,7 @@ dot_bridge gateway status --owner-only
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
 | `--codex-fallback-model MODEL` | `at most one in group 3` | `When every pool member is limited, paused or switched off at the service, continue new requests on Codex credits. Uses the same model if Codex has it, otherwise MODEL. Requires --allow-codex-credits.` |
 | `--no-codex-fallback` | `at most one in group 3` | `Turn off pool fallback to Codex credits.` |
-| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home (default 50, 0 switches it off). Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
+| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home. Without it there is no such number, and none takes one away. 0 switches the step off. Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
 | `--codex-model MODEL` | `at most one in group 5, repeatable` | `Configure a pool model billed to Codex. Repeat for more models. Requires --allow-codex-credits.` |
 | `--no-codex-models` | `at most one in group 5` | `Clear the pool's Codex models.` |
 | `--dot-pool DOT_POOL` | `at most one in group 4` | `Profile pool this profile gateway uses from its next start.` |

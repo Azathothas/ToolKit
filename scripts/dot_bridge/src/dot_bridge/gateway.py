@@ -52,7 +52,7 @@ from .auth import load_refresh_report
 from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, require_codex_credits
 from .gateway_client import _valid_proof, verified_connection
 from .errors import AuthError, BridgeError, ValidationError
-from .pool_credits import DAILY_STARTS, codex_account
+from .pool_credits import NO_LIMIT, codex_account, daily_limit
 from .fileio import atomic_replace, atomic_write_text, read_shared, read_shared_bytes
 from .registry import process as bridge_env
 from .runtime_env import locate_refresh_codex, terminate_process_tree, version_advisories, windows_start
@@ -151,7 +151,7 @@ class GatewaySettings:
     dot_pool: str | None = None
     codex_models: tuple[str, ...] = ()
     codex_fallback_model: str | None = None
-    codex_daily_limit: int = DAILY_STARTS
+    codex_daily_limit: int | None = None  # Only a number that the user sets.
     codex_accounts: tuple[str, ...] = ()  # Digests of the accounts whose Codex credits somebody allowed.
     address_family: str | None = None
     log_level: str | None = None
@@ -165,6 +165,8 @@ class GatewaySettings:
                 out.pop(key)
         if not self.codex_fallback_model:
             out.pop("codex_fallback_model")
+            out["codex_daily_limit"] = None
+        if out["codex_daily_limit"] is None:
             out.pop("codex_daily_limit")
         if self.codex_accounts:
             out["codex_accounts"] = list(self.codex_accounts)
@@ -481,7 +483,7 @@ def gateway_settings(
         dot_pool=dot_pool,
         codex_models=tuple(codex_models),
         codex_fallback_model=codex_fallback_model,
-        codex_daily_limit=DAILY_STARTS if codex_daily_limit is None else codex_daily_limit,
+        codex_daily_limit=codex_daily_limit,
         codex_accounts=tuple(codex_accounts) if allow_codex_credits and dot_pool else (),
         usage_passthrough=usage_passthrough and billing_of(mode) == "dot",
         expose_max_models=expose_max_models,
@@ -522,9 +524,9 @@ def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
         argv += [
             "--codex-fallback-model",
             settings.codex_fallback_model,
-            "--codex-daily-limit",
-            str(settings.codex_daily_limit),
         ]
+        if settings.codex_daily_limit is not None:
+            argv += ["--codex-daily-limit", str(settings.codex_daily_limit)]
     for model in settings.codex_models:
         argv += ["--codex-model", model]
     if settings.dot_pool and settings.allow_codex_credits:
@@ -1689,20 +1691,22 @@ def fallback_status(home, settings):
     if not settings.codex_fallback_model:
         return {"enabled": False}
     out = dict(
-        enabled=settings.codex_daily_limit > 0,
+        enabled=settings.codex_daily_limit != 0,
         model=settings.codex_fallback_model,
-        messages_per_day=settings.codex_daily_limit,
+        limit_per_day=settings.codex_daily_limit,
     )
     try:
         usage = Shares(home).fallback_usage(settings.codex_daily_limit)
     except BridgeError as exc:
-        return dict(out, error=f"{exc} Until then no request goes on with Codex credits.")
+        stops = " Until then no request goes on with Codex credits." if out["limit_per_day"] is not None else ""
+        return dict(out, error=f"{exc}{stops}")
     return dict(
         out,
-        used_today=usage["used"],
+        answered_today=usage["used"],
         left_today=usage["left"],
         stepped_in_at=usage["since"],
         reason=usage["reason"],
+        answered_by_reason=usage["reasons"],
         resets_at=usage["reset"],
         note=STARTS_NOTE,
     )
@@ -2162,6 +2166,8 @@ def manage(
         if options.pop("no_codex_fallback", False) or options.get("no_dot_pool"):
             cleared = bool(options.pop("codex_fallback_model", None)) or cleared
             options.pop("codex_daily_limit", None)
+        if options.get("codex_daily_limit") == NO_LIMIT:
+            options["codex_daily_limit"] = None
         if cleared and not (options.get("codex_models") or options.get("codex_fallback_model")):
             options.pop("allow_codex_credits", None)
         if options.pop("no_dot_pool", False):
@@ -2577,11 +2583,12 @@ def add_pool_fallback(parser, *, managed=False):
         group.add_argument("--no-codex-fallback", action="store_true", help="Turn off pool fallback to Codex credits.")
     parser.add_argument(
         "--codex-daily-limit",
-        type=int,
+        type=daily_limit,
         metavar="N",
         help="Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this "
-        f"home (default {DAILY_STARTS}, 0 switches it off). Each message that Codex answers counts as one, also each "
-        "separate request of a program, like a title. One message can cost any amount.",
+        "home. Without it there is no such number, and `none` takes one away. 0 switches the step off. Each message "
+        "that Codex answers counts as one, also each separate request of a program, like a title. One message can cost "
+        "any amount.",
     )
 
 

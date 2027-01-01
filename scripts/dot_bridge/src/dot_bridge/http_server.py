@@ -1565,8 +1565,6 @@ def create_http_server(
         type(config.codex_daily_limit) is not int or config.codex_daily_limit < 0 or not config.codex_fallback_model
     ):
         raise ValidationError("Use --codex-daily-limit N (0 or more) with --codex-fallback-model.")
-    if config.codex_fallback_model is not None and config.codex_daily_limit is None:
-        config.codex_daily_limit = pool_credits.DAILY_STARTS
     if config.codex_fallback_model is not None:
         from .gateway import _MODEL_RE
 
@@ -7005,7 +7003,8 @@ def create_http_server(
         try:
             if shares.policies().get(gateway_share.CODEX, (0, None))[0] <= 0:
                 return False
-            if shares.fallback_usage(config.codex_daily_limit)["left"] <= 0:
+            limit = config.codex_daily_limit
+            if limit is not None and shares.fallback_usage(limit)["left"] <= 0:
                 return False
         except pool_credits.UNREADABLE:
             return False

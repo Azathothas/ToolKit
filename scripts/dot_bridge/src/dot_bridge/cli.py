@@ -4458,7 +4458,7 @@ def main(argv: list[str] | None = None) -> int:
                 pool_slots=args.pool_slots,
                 codex_models=tuple(args.codex_model),
                 codex_fallback_model=args.codex_fallback_model,
-                codex_daily_limit=args.codex_daily_limit,
+                codex_daily_limit=None if args.codex_daily_limit == "none" else args.codex_daily_limit,
                 codex_accounts=tuple(args.codex_accounts.split(",")) if args.codex_accounts else None,
                 dot_model_members=tuple(args.dot_model_member),
                 pool_profiles=tuple(s.strip() for s in args.pool_profiles.split(",")) if args.pool_profiles else (),
