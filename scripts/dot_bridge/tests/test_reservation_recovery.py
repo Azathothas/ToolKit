@@ -61,6 +61,44 @@ def registered(home, asb=None):
     return slot, held, registry
 
 
+def later(monkeypatch, seconds=3600):
+    """The next look of a listing is due."""
+    from dot_bridge import reservations
+
+    now = reservations.time.time() + seconds
+    clock = SimpleNamespace(time=lambda: now, monotonic=reservations.time.monotonic)
+    monkeypatch.setattr(reservations, "time", clock)
+
+
+@pytest.mark.parametrize("answer", ["running", "stopped", "error"])
+def test_repeated_listings_ask_once_while_the_answer_is_the_same(tmp_path, monkeypatch, answer):
+    from dot_bridge.env_access import doctor_environments
+    from dot_bridge.reservations import command
+    from dot_bridge.errors import BridgeError
+
+    slot, held, _ = registered(tmp_path)
+    calls = []
+
+    def status(self, env, **kw):
+        calls.append(env)
+        if answer == "error":
+            raise BridgeError("The service did not answer.", code="timeout")
+        return {"phase": answer}
+
+    monkeypatch.setattr(worker_plane.EnvService, "status", status)
+    asb = SimpleNamespace(read_thread=lambda _: {}, unary=lambda *a, **kw: {"data": {"values": []}})
+    for _ in range(3):
+        owned_compute.inventory(tmp_path, None, asb)
+        doctor_environments(tmp_path, None, asb)
+    assert calls == ["gone"] and slot.holder() == held
+    command(Environments(tmp_path, None, asb))
+    assert calls == ["gone"] * 2  # A person who asks for the reservations gets the answer of now.
+    later(monkeypatch)
+    for _ in range(3):
+        owned_compute.inventory(tmp_path, None, asb)
+    assert calls == ["gone"] * 3
+
+
 def test_list_releases_only_deleted(tmp_path, monkeypatch, caplog):
     slot, held, registry = registered(tmp_path)
     monkeypatch.setattr(worker_plane.EnvService, "status", lambda *a, **kw: {"phase": "running"})
@@ -69,6 +107,7 @@ def test_list_releases_only_deleted(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(worker_plane.EnvService, "status", lambda *a, **kw: {"phase": "deleted"})
     owned_compute.inventory(tmp_path, None, None, offline=True)
     assert slot.holder() == held
+    later(monkeypatch)
     owned_compute.inventory(tmp_path, None, object())
     assert not slot.holder() and registry.load()[KEY]["compute_released"]
     assert caplog.text.count("Released reservation") == 1

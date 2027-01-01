@@ -316,6 +316,12 @@ ENVIRONMENT = {
     "no_proxy": Environment("rootbox", "Proxy pass-through, literal case", False),
 }
 FILES = {
+    "D/reservation-looks.json": FileFamily(
+        "D/reservation-looks.json",
+        "Workers and cloud",
+        "reservations",
+        "When compute list or doctor last asked the service about a reservation whose owner is gone.",
+    ),
     "D/specs/{name}.toml": FileFamily(
         "D/specs/{name}.toml", "Workers and cloud", "compute_spec", "Named machine file for compute up and apply."
     ),

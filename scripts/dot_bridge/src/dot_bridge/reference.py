@@ -133,7 +133,7 @@ After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The serv
 Doctor checks approved drafts at 30-second intervals. Explicit garbage collection can check sooner.
 After a change of sign-in, `dot_bridge compute list` and doctor name the reservations left behind under `previous_reservations`. The new sign-in cannot verify them.
 When admission finds a dead worker or session, it checks for a deleted container. Process exit and elapsed time alone never return a durable slot.
-`dot_bridge compute list`, doctor and the deletion of a configuration return a reservation when the service confirms deletion. Offline views leave it alone.
+`dot_bridge compute list`, doctor and the deletion of a configuration return a reservation when the service confirms deletion. Offline views leave it alone. `compute list` and doctor ask once an hour about the same reservation. `dot_bridge compute reservations`, a start that needs the slot and the deletion of a configuration ask at once.
 If the service cannot confirm its state, run `dot_bridge compute reservations`, then `dot_bridge compute reservations --release REF`. Check the holder and verify the container is gone before repeating with `--yes`. This releases only that local claim. A lease record that cannot be read keeps its slot and is named under `errors`.
 Run `dot_bridge compute list --json` to see the verified holder, profile, acquisition time and owner liveness. Unknown means the evidence is missing or ambiguous.
 Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspection alone cannot release it."""

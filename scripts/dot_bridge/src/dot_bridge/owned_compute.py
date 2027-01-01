@@ -202,6 +202,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             workers_only=not pending,
             leases=pending,
             ask=not configurations_only,
+            listing=True,
         )
         if configurations_only and version != lease_version():
             leases = read("leases", lambda: manager.records(errors=errors), {})

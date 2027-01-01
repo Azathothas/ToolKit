@@ -184,10 +184,12 @@ def claims(manager, root, *, workers_only=False, leases=None):
                 yield Claim(manager, slot, held, row, mode)
 
 
-def reconcile(manager, root, *, configs=None, workers_only=False, leases=None, ask=True):
+def reconcile(manager, root, *, configs=None, workers_only=False, leases=None, ask=True, listing=False):
     """Probe outside all locks. An incomplete response, a stopped VM or an absent PID proves no deletion.
 
-    `ask=False` only finishes a release that was cut off, without a request to the service."""
+    `ask=False` only finishes a release that was cut off, without a request to the service.
+    `listing`: a view that somebody can repeat each minute. It asks about the same reservation once in FENCE_AFTER_S,
+    the time after which an unfinished cleanup counts as stuck. Whoever needs the slot asks at once."""
     if not root:
         return
     with suppress(*UNAVAILABLE):
@@ -203,8 +205,31 @@ def reconcile(manager, root, *, configs=None, workers_only=False, leases=None, a
                     continue
                 elif claim.kind == "worker" and claim.describe()["owner_liveness"] == "alive":
                     continue
+                elif listing and not first_look(manager.home, claim.ref):
+                    continue
                 elif claim.observe() == "deleted" and container_lock.compute_root(manager.home, manager.asb) == root:
-                    claim.release("service confirmed deletion")
+                    if not claim.release("service confirmed deletion") and listing:
+                        first_look(manager.home, claim.ref, forget=True)
+
+
+def first_look(home, ref, *, forget=False):
+    """Whether nobody asked about this reservation lately. Noted before the request, so that a failed one counts."""
+    from .env_access import FENCE_AFTER_S
+    from .sessions import _atomic_write_json
+
+    path, now = home / ".dot_bridge/reservation-looks.json", time.time()
+    try:
+        seen = {
+            k: at for k, at in _local_record(path).items() if type(at) in (int, float) and 0 <= now - at < FENCE_AFTER_S
+        }
+    except (OSError, ValueError):
+        seen = {}
+    if ref in seen and not forget:
+        return False
+    seen.pop(ref, None) if forget else seen.update({ref: now})
+    with suppress(OSError):
+        _atomic_write_json(path, seen)
+    return True
 
 
 def reconcile_beside_gc(manager, root):
@@ -219,7 +244,7 @@ def reconcile_beside_gc(manager, root):
             and "compute" not in row
             and not row.get("guarded")
         }
-    reconcile(manager, root, leases=leases)
+    reconcile(manager, root, leases=leases, listing=True)
 
 
 def recover_dead(manager, root, key, *, lease=None, gate=None):
