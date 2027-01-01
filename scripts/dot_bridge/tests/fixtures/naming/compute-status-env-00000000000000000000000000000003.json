@@ -65,6 +65,16 @@
     "kind": "draft"
   },
   "observed_at": "2024-01-02T12:00:00Z",
+  "tls": {
+    "state": "unknown",
+    "issuer": null,
+    "checked_at": null,
+    "way": null,
+    "wish": "passt",
+    "fallback": false,
+    "since": null,
+    "reason": "not checked yet"
+  },
   "guest_name": "fixture",
   "ssh_target": "guest",
   "guest_network": "passt",

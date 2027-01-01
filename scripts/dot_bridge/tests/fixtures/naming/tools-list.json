@@ -2014,7 +2014,7 @@
     },
     {
       "name": "compute_up",
-      "description": "Create a lease: a draft on a compute configuration with a guest, then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
+      "description": "Lease a draft with a guest and verify SSH. No model turn. resume rechecks. compute_down removes it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2036,6 +2036,16 @@
               "passt",
               "podnet"
             ]
+          },
+          "via": {
+            "type": "string",
+            "enum": [
+              "warp",
+              "out"
+            ]
+          },
+          "no_fallback": {
+            "type": "boolean"
           },
           "size": {
             "type": "string",
@@ -2093,7 +2103,7 @@
           },
           "setup_timeout": {
             "type": "string",
-            "description": "Limit the setup job on the lease, for example 10m. The default has no limit."
+            "description": "Setup time limit, e.g. 10m. Default unlimited."
           },
           "verbose": {
             "type": "boolean",
