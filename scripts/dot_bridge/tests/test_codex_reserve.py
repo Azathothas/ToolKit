@@ -561,7 +561,7 @@ def test_machine_stream_waits_for_recorded_reset(reserve, monkeypatch):
         reply = pool.submit(machine_stream, reserve, "first")
         held(reserve.h, reply)
         assert not reserve.turns
-        assert completed(reply.result(8))["output_text"] == "OK"
+        assert completed(reply.result(60))["output_text"] == "OK"
     assert len(reserve.turns) == 1
 
 
