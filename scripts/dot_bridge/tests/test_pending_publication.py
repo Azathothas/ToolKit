@@ -111,8 +111,8 @@ def test_preview_reports_live_holders_and_selection(pending, monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess([], 0, rows))
     before = {p: p.read_bytes() for p in stage.iterdir() if p.is_file()}
     report = updater.publication_preview(updater.pending_launchers(prefix), bins, "dot-bridge-v0.2.5", install=True)
-    assert report["launchers"] == {"dot_bridge.exe": {"editor.exe": 2}}
-    assert "dot-bridge-v0.2.5" in report["message"] and "editor.exe (2)" in report["message"]
+    assert report["launchers"] == {"dot_bridge.exe": {"editor.exe": 1}}
+    assert "dot-bridge-v0.2.5" in report["message"] and "editor.exe (1)" in report["message"]
     assert "install" in report["message"].lower() and "select" in report["message"].lower()
     assert before == {p: p.read_bytes() for p in before}
 
@@ -203,6 +203,54 @@ def test_a_version_query_knows_each_state_of_a_publication(pending, monkeypatch,
         assert ("publication_state" in distribution.version_info()) is going_on, place
         assert not going_on or (bootstrap.replacement_stage(place) / "publishing").exists()
 
+
+@pytest.mark.parametrize("look", ["psutil", "listing"])
+@pytest.mark.parametrize(
+    "held, expected",
+    [
+        ({21, 23}, {"editor.exe": 1}),  # Seen on Windows: the launcher and the Python of uv hold the file.
+        ({21}, {"editor.exe": 1}),
+        ({23}, {"editor.exe": 1}),
+        ({21, 23, 24, 26}, {"editor.exe": 1}),  # One program with two servers.
+        ({21, 23, 31, 33, 51, 53}, {"claude.exe": 1, "editor.exe": 2}),
+        ({42}, {"editor.exe": 1}),  # A program that opened the file itself.
+        ({42, 21, 23}, {"editor.exe": 1}),
+    ],
+)
+def test_each_program_that_holds_a_launcher_counts_once(monkeypatch, look, held, expected):
+    import sys
+    import psutil
+
+    table = {1: (0, "pwsh.exe"), 42: (0, "editor.exe"), 43: (0, "editor.exe"), 44: (0, "claude.exe")}
+    for launcher, app in ((21, 42), (24, 42), (31, 43), (51, 44)):
+        table |= {
+            launcher: (app, "dot_bridge.exe"),
+            launcher + 1: (launcher, "python.exe"),
+            launcher + 2: (launcher + 1, "python.exe"),
+        }
+
+    class Process:
+        def __init__(self, pid=1):
+            self.pid = pid
+
+        def name(self):
+            return table[self.pid][1]
+
+        def parent(self):
+            return Process(table[self.pid][0]) if table[self.pid][0] else None
+
+        def parents(self):
+            above = self.parent()
+            return [above, *above.parents()] if above else []
+
+    if look == "psutil":
+        monkeypatch.setattr(psutil, "Process", Process)
+    else:
+        rows = ['"ProcessId","ParentProcessId","Name"']
+        rows += [f'"{pid}","{up}","{name}"' for pid, (up, name) in table.items()]
+        monkeypatch.setitem(sys.modules, "psutil", None)
+        monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess([], 0, "\n".join(rows)))
+    assert bootstrap.owner_counts(held) == expected
 
 def test_running_base_follows_the_pending_selection_for_a_rollback(pending):
     from dot_bridge.release_layout import newest_build, VERSIONS, selected

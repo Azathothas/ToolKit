@@ -13,6 +13,7 @@ import tarfile
 import time
 import tomllib
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -612,11 +613,13 @@ def adopt(root, bins):
 
 
 def owner_counts(pids):
-    """Identify the application that started a held launcher, without reading window titles or command lines."""
+    """The applications that started the held launchers, each process once. No window title or command line is read.
+
+    A launcher and its own Python hold the same file, and one application can start several servers."""
     if not pids:
         return {}
     launchers = NAMES | {name.removesuffix(".exe") for name in NAMES}
-    names = {}
+    apps = {}
     try:
         import psutil
     except ImportError:
@@ -643,12 +646,12 @@ def owner_counts(pids):
                     seen.add(key)
                     name = rows[key]["Name"]
                     if name.lower() not in launchers and not name.lower().startswith("python"):
-                        names[name] = names.get(name, 0) + 1
+                        apps[key] = name
                         break
                     key = rows[key]["ParentProcessId"]
         except (OSError, KeyError, subprocess.SubprocessError):
             pass
-        return dict(sorted(names.items()))
+        return dict(sorted(Counter(apps.values()).items()))
     try:
         own = {proc.pid for proc in [psutil.Process(), *psutil.Process().parents()]}
     except psutil.Error:
@@ -661,11 +664,10 @@ def owner_counts(pids):
             while process and (process.name().lower() in launchers or process.name().lower().startswith("python")):
                 process = process.parent()
             if process:
-                name = process.name()
-                names[name] = names.get(name, 0) + 1
+                apps[process.pid] = process.name()
         except psutil.Error:
             continue
-    return dict(sorted(names.items()))
+    return dict(sorted(Counter(apps.values()).items()))
 
 
 def owner_names(pids):
