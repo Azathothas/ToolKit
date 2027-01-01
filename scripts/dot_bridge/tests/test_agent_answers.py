@@ -197,6 +197,14 @@ def test_every_refusal_of_compute_has_a_code(tmp_path, line, exit_code, code):
         assert answer["code"] == answer["reason"]
 
 
+def test_the_ssh_settings_are_json_without_a_file_too(tmp_path):
+    """--json printed the settings as they are, and a program failed at the first letter."""
+    said = launch(tmp_path, "compute", "ssh-config", "--json")
+    answer = json.loads(said.stdout)
+    assert said.returncode == 0 and answer["hosts"] == [] and answer["route"] == "auto"
+    assert answer["config"].startswith("Host *.dbr") and answer["config"] == launch(tmp_path, "compute", "ssh-config").stdout
+
+
 def test_a_list_of_answers_names_each_part_and_the_whole():
     from dot_bridge.compute_errors import PARTIAL, with_codes
 

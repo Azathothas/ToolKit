@@ -1044,7 +1044,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         action="store_true",
         help="Write one Host block per running lease across profiles. Repeat after changing leases.",
     )
-    ssh_config_parser.add_argument("--route", choices=(*routes, "platform", "rendezvous"), default="auto")
+    ssh_config_parser.add_argument(
+        "--route",
+        choices=(*routes, "platform", "rendezvous"),
+        default="auto",
+        help="Way of the connections. A file cannot use tailnet: connect with compute ssh LEASE --route tailnet.",
+    )
     ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
     inventory_parser = compute_actions.add_parser(
         "list",
@@ -5055,18 +5060,19 @@ def main(argv: list[str] | None = None) -> int:
                     except OSError as exc:
                         raise ValidationError(f"Could not write private SSH configuration: {exc}") from exc
                     report, code = None, 0
+                    if host:
+                        hosts = [dict(host=host + SUFFIX, handle=worker)]
+                    else:
+                        running = {k: v for k, v in rows.items() if v.get("state") == "running" and v.get("compute")}
+                        names = {**{k: k for k in running}, **guest_aliases(running)}
+                        hosts = [dict(host=n + SUFFIX, handle=k) for n, k in sorted(names.items())]
                     if args.output is None:
-                        sys.stdout.write(config)
+                        if args.as_json:
+                            report = dict(hosts=hosts, route=args.route, config=config)
+                        else:
+                            sys.stdout.write(config)
                     else:  # In two forms on Windows: Git's own ssh silently leaves out the first one.
                         line = include_line(args.output.resolve())
-                        if host:
-                            hosts = [dict(host=host + SUFFIX, handle=worker)]
-                        else:
-                            running = {
-                                k: v for k, v in rows.items() if v.get("state") == "running" and v.get("compute")
-                            }
-                            names = {**{k: k for k in running}, **guest_aliases(running)}
-                            hosts = [dict(host=n + SUFFIX, handle=k) for n, k in sorted(names.items())]
                         if args.as_json:
                             report = dict(file=str(args.output.resolve()), hosts=hosts, route=args.route, include=line)
                         else:
