@@ -1264,3 +1264,18 @@ def test_probe_cleanup_preserves_service_refusal(fakes, monkeypatch):
     assert len(asb.added) == 1
     assert result.error_code == "cyber_policy"
     assert result.remote_archive.startswith("failed")
+
+
+def test_acquisition_lock_lifetime(tmp_path):
+    pool = make_pool(tmp_path, FakeBackend(), FakeAsb())
+    other = make_pool(tmp_path, FakeBackend(), FakeAsb())
+    key = key_hash("key")
+    with pool._acquisition_lock(key):
+        with pool._acquisition_lock(key):
+            pass
+        with pytest.raises(BridgeError, match="Another process"):
+            with other._acquisition_lock(key):
+                pytest.fail("nested release lost ownership")
+    assert not list(pool.root.glob("*.acquire.lock"))
+    with other._acquisition_lock(key):
+        pass

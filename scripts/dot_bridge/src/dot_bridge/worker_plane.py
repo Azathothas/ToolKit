@@ -1989,6 +1989,28 @@ def _legacy_receipt(agents, held, view):
     return mark
 
 
+@contextmanager
+def _acquiring(lock):
+    """Serialize opening and retiring the same inode, never the work under the lock."""
+    if os.name != "posix":
+        with lock.acquire(timeout=0):
+            yield
+        return
+    path = Path(lock.lock_file)
+    guard = FileLock(str(path.with_name(path.name[:2] + ".acquire.guard")))
+    with guard.acquire(timeout=1, poll_interval=0.005):
+        lock.acquire(timeout=0)
+    try:
+        yield
+    finally:
+        with ExitStack() as cleanup:
+            cleanup.callback(lock.release)
+            if lock.lock_counter == 1:
+                with suppress(OSError, Timeout), guard.acquire(timeout=1, poll_interval=0.005):
+                    cleanup.close()
+                    path.unlink(missing_ok=True)
+
+
 def _legacy_fork(slot, held, registry, journal, leases, gate, view, inspect_only):
     from .env_access import _verified_computers
 
@@ -2078,7 +2100,7 @@ def _legacy_fork(slot, held, registry, journal, leases, gate, view, inspect_only
     with ExitStack() as locks:
         view["blocked_check"] = "owner_lock"
         locks.enter_context(gate or FileLock(str(registry.root / "managed.lock"), timeout=0))
-        locks.enter_context(FileLock(str(registry.root / (worker + ".acquire.lock")), timeout=0))
+        locks.enter_context(_acquiring(FileLock(str(registry.root / (worker + ".acquire.lock")))))
         for label, lock in (
             ("closed_generation", FileLock(str(agents / "team.lock"))),
             ("registry", registry.lock),
@@ -4804,12 +4826,15 @@ class WorkerPool:
                 gate = self._acquisition_gates[khash] = FileLock(str(self.root / f"{khash}.acquire.lock"))
             return gate
 
+    @contextmanager
     def _acquisition_lock(self, khash: str):
         lock = self._acquisition_gate(khash)
-        try:
-            return lock.acquire(timeout=0)
-        except Timeout as exc:
-            raise BridgeError("Another process is acquiring this worker key.", code="busy") from exc
+        with ExitStack() as locks:
+            try:
+                locks.enter_context(_acquiring(lock))
+            except Timeout as exc:
+                raise BridgeError("Another process is acquiring this worker key.", code="busy") from exc
+            yield
 
     @contextmanager
     def preparing_turn(self, key: str):
