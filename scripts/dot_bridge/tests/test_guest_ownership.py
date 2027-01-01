@@ -995,3 +995,28 @@ def test_only_released_kits_stay_known():
     unreleased = ("c4e52a", "9678ec", "35bc22", "183a33", "93876e")
     assert not [kit for kit in guest.PREVIOUS_KITS if kit.startswith(unreleased)]
     assert "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314" in guest.PREVIOUS_KITS  # 0.2.3, 0.2.4
+
+
+@posix
+def test_the_users_own_trust_in_the_proxy_only_warns_in_a_strict_guest(machine, capsys):
+    pem = Path(trust.__file__).with_name("isrg-root-x1.crt").read_bytes()
+    machine.check("warp")
+    bundle = machine.root(trust.BUNDLE)
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    bundle.write_bytes(pem)  # Installed by the user of the guest.
+    machine.check("warp")
+    assert "guest-up: warning:" in capsys.readouterr().err
+
+
+@posix
+@pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
+def test_the_drill_of_a_strict_guest_accepts_the_users_own_trust_in_the_proxy(tmp_path):
+    source = (Path(trust.__file__).with_name("tls_drill.sh")).read_text(encoding="utf-8")
+    found = source[source.index("certificate() {") : source.index("python=/usr/bin/python3")]
+    anchor = Path(trust.__file__).with_name("isrg-root-x1.crt")
+    found = found.replace("/usr/local/share/compute-proxy.pem", str(anchor))
+    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(anchor.read_text("ascii"))).hexdigest()
+    program = f'bundle="{anchor}"\n{found}certificate "$1" strict'
+    done = subprocess.run(["sh", "-c", program, "sh", digest], capture_output=True, text=True)
+    assert done.returncode == 0 and "warning" in done.stderr, done.stderr
+    assert subprocess.run(["sh", "-c", program, "sh", "0" * 64], capture_output=True).returncode != 0
