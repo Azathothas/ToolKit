@@ -94,6 +94,27 @@ def forbidden(text):
     return caught.value
 
 
+@pytest.mark.parametrize("second", ["full", "at a pace", "without a pace"])
+def test_the_status_announces_the_second_payer_before_the_limit(tmp_path, monkeypatch, second):
+    """Every Dot account has to be full, so the last one counts. One without a pace gives no time at all."""
+    homes = [tmp_path / name for name in "ab"]
+    times = {homes[0]: dot_limits._stamp(time.time() + 1800)}
+    if second == "at a pace":
+        times[homes[1]] = dot_limits._stamp(time.time() + 3600)
+    monkeypatch.setattr(dot_limits, "health", lambda home: {"full": second == "full" and home == homes[1]})
+    monkeypatch.setattr(dot_limits, "blocked", lambda evidence: evidence["full"])
+    monkeypatch.setattr(dot_limits, "repeated_estimate", lambda home: {"estimated_empty_at": times.get(home)})
+    members = [SimpleNamespace(profile=SimpleNamespace(codex_home=home)) for home in homes]
+    monkeypatch.setattr(gateway, "_managed_pool", lambda *args, **kwargs: SimpleNamespace(members=members))
+    settings = SimpleNamespace(dot_pool="pair", codex_fallback_model=CODEX_MODEL, codex_daily_limit=None)
+    status = gateway.fallback_status(tmp_path, settings)
+    if second == "without a pace":
+        assert "expected_at" not in status and "expected" not in status
+        return
+    assert status["expected_at"] == (times[homes[1]] if second == "at a pace" else times[homes[0]])
+    assert status["expected"].startswith("Estimate: ") and status["expected_at"][11:16] in status["expected"]
+
+
 def test_switch_stays_after_restart_and_counts(enabled):
     r = enabled
     first = r.ask("thread", DOT_MODEL)

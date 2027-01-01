@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import json
+import time
 
 import pytest
 from conftest import write_auth_json
@@ -297,6 +298,27 @@ def test_first_turn_window_idle_gap_and_pace():
     assert expired["tokens"] == 0
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="Windows sets no zone for one process.")
+@pytest.mark.parametrize(
+    ("zone", "text"),
+    [
+        ("UTC0", "20:02 UTC on 2027-01-15"),
+        ("IST-5:30", "20:02 UTC on 2027-01-15 (01:32 here on 2027-01-16)"),
+        ("EST5", "20:02 UTC on 2027-01-15 (15:02 here)"),
+    ],
+)
+def test_an_estimate_names_the_local_time_too(monkeypatch, zone, text):
+    from dot_bridge.dot_limits import clock_text
+
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        assert clock_text(1800043320) == text
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
 def test_thresholds_once_per_window_and_surface(tmp_path):
     from dot_bridge import dot_limits, events
     from dot_bridge.analytics import AnalyticsLedger
@@ -314,7 +336,7 @@ def test_thresholds_once_per_window_and_surface(tmp_path):
     assert dot_limits.new_warnings(tmp_path, usage, "quota") == []
 
 
-def test_paired_start_and_profile_median(tmp_path):
+def test_paired_start_and_largest_window(tmp_path):
     from dot_bridge import dot_limits
     from dot_bridge.analytics import AnalyticsLedger
 
@@ -337,12 +359,22 @@ def test_paired_start_and_profile_median(tmp_path):
     write(-100000, "completed", 600)
     write(-99900, "failed", error=dot_limits.WORKER)
     write(-7200, "started", key="same")
-    write(-60, "completed", 475, key="same")
+    write(-60, "completed", 575, key="same")
     usage = dot_limits.snapshot(tmp_path, now=now)["worker_usage"]
-    assert usage["estimated_limit_tokens"] == 500
+    assert usage["estimated_limit_tokens"] == 600 and usage["limit_basis"] == "largest window seen"
     assert usage["warning_threshold"] == 95
     assert usage["since"] == dot_limits._stamp(now - 7200)
-    assert usage["last_hour_tokens"] == 475
+    assert usage["last_hour_tokens"] == 575
+    assert dot_limits.pace_text(usage).startswith("Estimate: at the pace of the last hour full at 08:02 UTC")
+    # More than ever before: nobody can tell the end. Then the service refuses, and that is no estimate any more.
+    write(-50, "completed", 50)
+    usage = dot_limits.snapshot(tmp_path, now=now)["worker_usage"]
+    assert usage["beyond_largest_window"] and usage["estimated_percent"] == 100 and not usage["estimated_empty_at"]
+    assert "No estimate" in dot_limits.pace_text(usage)
+    write(-40, "failed", error=dot_limits.WORKER)
+    usage = dot_limits.snapshot(tmp_path, now=now)["worker_usage"]
+    assert usage["limit_met"] and usage["estimated_percent"] == 100 and not usage["estimated_empty_at"]
+    assert dot_limits.pace_text(usage) == "The service refused, so this window is full."
 
 
 def test_gateway_logs_estimate_on_the_turn_that_crosses(tmp_path):

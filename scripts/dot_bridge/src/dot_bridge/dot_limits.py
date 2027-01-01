@@ -1226,12 +1226,16 @@ class WorkerUsage:
         if self.start is not None and now >= self.start + WINDOW_SECONDS:
             self.through = max(self.through, self.start + WINDOW_SECONDS)
             self.reset()
-        level = round(statistics.median(self.samples)) if self.samples else FALLBACK_TOKENS
-        percent = 100 * self.tokens / level if self.start is not None else None
+        # The service names no size. The largest window that it ever served here is the best evidence of one.
+        level = max(self.samples) if self.samples else FALLBACK_TOKENS
+        beyond = self.start is not None and self.tokens >= level and not self.refused
+        percent = None
+        if self.start is not None:
+            percent = 100.0 if self.refused else min(100.0, 100 * self.tokens / level)
         end = self.start + WINDOW_SECONDS if self.start is not None else None
         empty = None
-        if self.start is not None and self.tokens >= level:
-            empty = now
+        if self.refused or beyond:
+            pass  # It is full, or larger than every window before it. Then no pace tells its end.
         elif self.recent:
             eta = now + (level - self.tokens) * 3600 / self.recent
             if eta <= end:
@@ -1247,15 +1251,55 @@ class WorkerUsage:
             estimated_at=_stamp(now),
             tokens_at_refusals=self.samples,
             estimated_limit_tokens=level,
-            limit_basis="profile refusal median" if self.samples else "500M fallback",
+            limit_basis="largest window seen" if self.samples else "500M fallback",
             estimated_end_at=_stamp(end),
             estimated_empty_at=_stamp(empty),
+            limit_met=self.refused,
+            beyond_largest_window=beyond,
             last_hour_tokens=self.recent,
             estimated_percent=round(percent, 1) if percent is not None else None,
             warning=threshold is not None,
             warning_threshold=threshold,
             coverage="retained local worker traffic",
         )
+
+
+def clock_text(at):
+    """A moment in UTC, and beside it the time on the clock of this computer if that is another one."""
+    when = datetime.fromtimestamp(at, UTC)
+    here = when.astimezone()
+    text = f"{when:%H:%M} UTC on {when:%Y-%m-%d}"
+    if here.utcoffset():
+        text += f" ({here:%H:%M} here{f' on {here:%Y-%m-%d}' if here.date() != when.date() else ''})"
+    return text
+
+
+def pace_text(usage):
+    """When this window is full at the present pace, in words that nobody takes for a promise."""
+    if usage["limit_met"]:
+        return "The service refused, so this window is full."
+    if usage["beyond_largest_window"]:
+        return "No estimate: this window is already larger than each one before it."
+    if at := usage["estimated_empty_at"]:
+        at = datetime.fromisoformat(at).timestamp()
+        return f"Estimate: at the pace of the last hour full at {clock_text(at)}."
+    if usage["last_hour_tokens"]:
+        return "Estimate: at the pace of the last hour this window ends before it is full."
+    return "No estimate: no measured use in the last hour."
+
+
+def pool_full_at(homes):
+    """When the last of these accounts is full at its present pace. None if one of them has no such time."""
+    times = []
+    for home in homes:
+        if blocked(health(home)):
+            times.append(time.time())
+            continue
+        at = repeated_estimate(home)["estimated_empty_at"]
+        if not at:
+            return None
+        times.append(datetime.fromisoformat(at).timestamp())
+    return max(times, default=None)
 
 
 def new_warnings(home, usage, surface):

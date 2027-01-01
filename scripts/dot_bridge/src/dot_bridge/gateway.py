@@ -1687,6 +1687,24 @@ def without_consent(home, settings):
     ]
 
 
+def _second_payer_expected(home, settings):
+    """Announce the other credits before the last Dot account is full. Nothing decides by this estimate."""
+    from . import dot_limits
+
+    try:
+        pool = _managed_pool(home, settings.dot_pool, require_sign_in=False)
+        at = dot_limits.pool_full_at([m.profile.codex_home for m in pool.members])
+    except (BridgeError, OSError, ValueError):
+        return None
+    if at is None or at <= time.time():
+        return None
+    return dict(
+        expected_at=datetime.fromtimestamp(at, timezone.utc).isoformat(),
+        expected=f"Estimate: at the pace of the last hour every Dot account is full at {dot_limits.clock_text(at)}. "
+        "Codex credits then pay for new messages.",
+    )
+
+
 def fallback_status(home, settings):
     """Messages are counted, not amounts, so no field may look like an amount."""
     from .gateway_share import Shares
@@ -1703,8 +1721,10 @@ def fallback_status(home, settings):
     except BridgeError as exc:
         stops = " Until then no request goes on with Codex credits." if out["limit_per_day"] is not None else ""
         return dict(out, error=f"{exc}{stops}")
+    expected = _second_payer_expected(home, settings) if out["enabled"] and usage["left"] != 0 else None
     return dict(
         out,
+        **expected or {},
         answered_today=usage["used"],
         left_today=usage["left"],
         stepped_in_at=usage["since"],

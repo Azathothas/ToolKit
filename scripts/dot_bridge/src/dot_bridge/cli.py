@@ -2725,9 +2725,6 @@ def _profile_quotas(pctx, args):
 def _worker_estimate_text(usage):
     level = usage["estimated_percent"]
     percent = "unknown" if level is None else f"{level:g}%"
-    empty = usage["estimated_empty_at"] or (
-        "beyond this window" if usage["last_hour_tokens"] else "unknown (no measured use in the last hour)"
-    )
     estimated = usage.get("estimated_tokens", 0)
     tokens = f"{usage['tokens'] - estimated:,} observed"
     if estimated:
@@ -2737,7 +2734,7 @@ def _worker_estimate_text(usage):
         f"  Dot worker window estimate {usage['since'] or 'unknown'} to {usage['estimated_end_at'] or 'unknown'}. "
         f"{tokens} tokens of about {usage['estimated_limit_tokens']:,} ({usage['limit_basis']}), "
         f"{usage['requests']} requests, {usage['unmeasured']} unmeasured. Estimated level {percent}{warnings}. "
-        f"Estimated empty at last-hour pace: {empty}."
+        f"{dot_limits.pace_text(usage)}"
     )
 
 

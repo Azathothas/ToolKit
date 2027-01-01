@@ -249,8 +249,10 @@ Check `signed_out_members` in `/healthz` on loopback for the member positions. `
 
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
 The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
-Used tokens include cached input. The usual limit is the median total at this profile's retained refusals,
-or a 500 million token fallback. The empty-time estimate uses measured usage in the trailing hour.
+Used tokens include cached input. The service names no size. The estimate takes the largest window that it served this
+profile before a retained refusal, or a 500 million token fallback. The time at which the window is full uses the
+measured use of the last hour. If a window grows beyond the largest one, there is no such time. After a refusal
+`limit_met` is true and the level is 100 %.
 
 Missing turns and counters affect all estimates. Three operator observations support this rule.
 Quota, the gateway log and `dot_bridge events` warn once at each estimated level of 80% and 95%.
@@ -2264,6 +2266,10 @@ If that leaves nobody, as in the mode `subagent`, the gateway runs and refuses e
 In a standalone `serve` the option holds for every member, also for one that joins later.
 Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
 The pool then uses Dot only.
+
+While Dot is still open, `gateway status` shows `expected_at` under `codex_fallback`. This is an estimate of when the
+last Dot account is full at the pace of the last hour. It takes the largest window that each account ever served, for
+the service names no size. Without such a time the field is missing. Nothing decides by it.
 
 `dot_bridge gateway status` shows under `codex_fallback` if it is on, when it started, how many messages Codex answered
 today for each reason, and with a limit how many are left. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in

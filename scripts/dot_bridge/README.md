@@ -7147,6 +7147,10 @@ In a standalone `serve` the option holds for every member, also for one that joi
 Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
 The pool then uses Dot only.
 
+While Dot is still open, `gateway status` shows `expected_at` under `codex_fallback`. This is an estimate of when the
+last Dot account is full at the pace of the last hour. It takes the largest window that each account ever served, for
+the service names no size. Without such a time the field is missing. Nothing decides by it.
+
 `dot_bridge gateway status` shows under `codex_fallback` if it is on, when it started, how many messages Codex answered
 today for each reason, and with a limit how many are left. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in
 `x-dot-bridge-fallback-reason`: `limit`, `paused`, `switched_off`, or `continuation` for the next messages of a
