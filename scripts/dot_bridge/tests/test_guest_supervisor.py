@@ -729,4 +729,4 @@ machine || true
         assert "the guest goes on" in said and "the router is back" in said, said
         assert "is tried again in 1 s" in said and "tried again in 2 s" in said and "has its network again" in said
     else:
-        assert "the guest goes on" not in said and "the network program ended" in said, said
+        assert "is tried again in" not in said and "the network program ended" in said, said
