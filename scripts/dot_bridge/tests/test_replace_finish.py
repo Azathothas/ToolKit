@@ -842,6 +842,7 @@ def test_the_timer_compares_the_previous_disk_as_the_end_does(swapped, disks, tm
 
     monkeypatch.setattr(swap.work, "remote", remote)
     row = swapped.rows[OLD]
+    row["compute"]["grant"] = time.time() + 600  # The timer looks only at a lease with a grant.
     found = swap.compute_replace_old.check(swapped.manager, OLD, row, row["compute"]["replacement_old"])
     expected = {
         "index": None,
