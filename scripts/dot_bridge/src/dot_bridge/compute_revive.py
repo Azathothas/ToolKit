@@ -368,13 +368,19 @@ class Listing:
     def running(self):
         """(handle, name) of each one."""
         seen = {worker for worker in entries(self.home) if (entry(self.home, worker) or {}).get("runs")}
+        needs_timer = False
         for worker, asked in self.asked.items():
             with suppress(Exception):  # A hint. It must not take the listing away.
                 phase = asked.result(timeout=10)
                 if lives(phase) and self.manager.record(worker) is None:
-                    if worker not in seen:
+                    if entry(self.home, worker) is None:
                         arm(self.home, worker)  # The timer ends it, as its user has asked before.
+                    needs_timer = True
                     seen.add(worker)
                 elif phase in PHASE_STOPPED:
                     seen.discard(worker)
+        if needs_timer:
+            from .compute_maintenance import ensure_for_leases
+
+            ensure_for_leases(self.manager)
         return [(worker, (machine(self.home, worker) or {}).get("name") or worker) for worker in sorted(seen)]

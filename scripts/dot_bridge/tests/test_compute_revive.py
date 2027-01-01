@@ -281,11 +281,13 @@ def test_the_list_finds_a_machine_that_came_back_after_the_last_look(service, mo
     s.down(skip_copy=True)
     while s.visit(31):
         pass
+    s.started.clear()  # The timer exited after the last scheduled look.
     s.arrive()
     monkeypatch.setattr(owned_compute, "Environments", lambda *a: s.m)
     monkeypatch.setattr(owned_compute, "compute_root", container_lock.compute_root)
     report = owned_compute.inventory(s.m.home, s.lease.backend, s.m.asb)
     assert [row["name"] for row in report["resources"] if row["kind"] == "ended_machine"] == [HANDLE]
+    assert s.started == [s.m.home]
     assert s.visit(5) and s.phase == "deleted"  # Its user has already asked for the end.
 
 
