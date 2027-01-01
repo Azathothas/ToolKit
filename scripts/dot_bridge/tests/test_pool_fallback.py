@@ -1054,6 +1054,7 @@ def test_a_crash_never_brings_back_a_consent_that_was_taken_back(tmp_path, monke
     text = json.dumps(dict(instance=instance, port=1234, mode="worker", version=gateway.RECORD_VERSION, settings=now))
     if record != "missing":
         (root / "managed.json").write_text("{" if record == "unreadable" else text)
+    (root / "gateway-settings.json").write_text(json.dumps(now))
     seen = []
 
     class Started(Exception):

@@ -197,6 +197,8 @@ DEFAULT_MAX_CONCURRENT = 32
 HEALTH_SLOT_WAIT_S = 0.25
 CANCEL_SLOT_WAIT_S = 5
 SHARE_WAIT_S = 10
+# A place that opens at another gateway of this home. One that opens here wakes the first request at once.
+PLACE_LOOK_S = 2.0
 # A held request says in the access log why it waits: at the start, at a new reason, and again after this time.
 WAIT_NOTE_S = 600
 DEFAULT_SOCKET_TIMEOUT = 15.0
@@ -4091,7 +4093,8 @@ def create_http_server(
             if full:
                 # Every place is taken. Ask again soon, for places end at any time.
                 wait.not_before = time.monotonic() + min(
-                    exc.retry_after, SHARE_WAIT_S if client_share else min(limit_wait.POLL_S, SHARE_WAIT_S)
+                    exc.retry_after,
+                    SHARE_WAIT_S if client_share else limit_wait.POLL_S if mixed else min(PLACE_LOOK_S, SHARE_WAIT_S),
                 )
             if full and exc.conversation:
                 since = self._queue[2] if self._queue else self._limit.started

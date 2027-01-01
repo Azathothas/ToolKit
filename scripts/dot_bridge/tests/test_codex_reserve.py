@@ -461,7 +461,6 @@ def test_machine_stream_waits_in_order(reserve, monkeypatch):
     from test_provider_bridge import completed
 
     monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.25)
-    monkeypatch.setattr("dot_bridge.limit_wait.POLL_S", 0.25)  # Both have to be seen waiting at once.
     wall = Clock(monkeypatch)
     reserve.shares.set(*CODEX, 1, None)
     assert reserve.ask("first").status_code == 200
@@ -547,7 +546,7 @@ def test_machine_stream_deadline_and_disconnect(reserve, monkeypatch):
         "POST", reserve.h.base + PATH, headers=headers, json=dict(model=CODEX_MODEL, input="hello", stream=True)
     ) as stream:
         assert stream.status_code == 200
-        assert waits(reserve.h)
+        until(lambda: waits(reserve.h))
 
     def departed():
         with reserve.shares.transaction() as db:

@@ -1414,6 +1414,7 @@ def test_scheduler_sleeps_only_until_the_first_due_window(tmp_path, clock, monke
         sleeps.append(seconds)
         manager.close()
 
-    monkeypatch.setattr(limit_wait, "time", SimpleNamespace(monotonic=lambda: 100, sleep=sleep))
+    monkeypatch.setattr(limit_wait, "time", SimpleNamespace(monotonic=lambda: 100))
+    monkeypatch.setattr(manager._wake, "wait", sleep)  # A freed place ends this pause early.
     manager._run()
     assert sleeps == [0.25]

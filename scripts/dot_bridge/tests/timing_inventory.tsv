@@ -220,25 +220,24 @@ test_codex_reserve.py	288	test_a_turn_holds_its_place_as_long_as_it_runs	time.sl
 test_codex_reserve.py	300	test_a_turn_holds_its_place_as_long_as_it_runs	time.sleep	0.02
 test_codex_reserve.py	315	test_the_place_of_a_dead_gateway_ends_after_one_period	embedded time.sleep	600.0
 test_codex_reserve.py	463	test_machine_stream_waits_in_order	dot_bridge.http_server.SHARE_WAIT_S	0.25
-test_codex_reserve.py	464	test_machine_stream_waits_in_order	dot_bridge.limit_wait.POLL_S	0.25
-test_codex_reserve.py	497	test_a_wait_for_the_client_share_is_no_wait_for_all_accounts	dot_bridge.http_server.SHARE_WAIT_S	0.25
-test_codex_reserve.py	536	test_machine_stream_deadline_and_disconnect	limit_wait_seconds	0.6
-test_codex_reserve.py	571	test_machine_stream_waits_for_recorded_reset.evidence	time.time() + offset	0.7
-test_codex_reserve.py	590	test_queue_rank_survives_client_admission	shares.wait	1.0
-test_codex_reserve.py	591	test_queue_rank_survives_client_admission	shares.wait	2.0
-test_codex_reserve.py	605	test_machine_stream_waits_after_empty_quota_refusal.window	time.time() + offset	0.5
-test_codex_reserve.py	628	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room.window	time.time() + offset	2.0
-test_codex_reserve.py	637	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room	LEAST_S	1.0
-test_codex_reserve.py	652	test_served_turn_reopens_only_its_account	CONFIRM_S	0.0
-test_codex_reserve.py	705	test_waiters_notice_cleared_windows	WINDOW_CHECK_S	0.1
-test_codex_reserve.py	728	test_background_reads_share_budget_and_resume_stream	WINDOW_CHECK_S	0.1
-test_codex_reserve.py	773	test_false_zeros_allow_only_one_turn_before_refusal	replace(microsecond)	0.0
-test_codex_reserve.py	827	test_wait_for_early_release_before_weekly_deadline	WINDOW_CHECK_S	0.1
-test_codex_reserve.py	846	test_trial_taken_during_selection_still_reports_recorded_limit	CONFIRM_S	0.0
-test_codex_reserve.py	851	test_trial_taken_during_selection_still_reports_recorded_limit	_queue_s	0.0
-test_codex_reserve.py	869	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	WINDOW_CHECK_S	0.1
-test_codex_reserve.py	874	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	_queue_s	0.0
-test_codex_reserve.py	1180	test_mixed_credit_pool_keeps_member_capacity	router._queue_s	0.0
+test_codex_reserve.py	496	test_a_wait_for_the_client_share_is_no_wait_for_all_accounts	dot_bridge.http_server.SHARE_WAIT_S	0.25
+test_codex_reserve.py	535	test_machine_stream_deadline_and_disconnect	limit_wait_seconds	0.6
+test_codex_reserve.py	570	test_machine_stream_waits_for_recorded_reset.evidence	time.time() + offset	0.7
+test_codex_reserve.py	589	test_queue_rank_survives_client_admission	shares.wait	1.0
+test_codex_reserve.py	590	test_queue_rank_survives_client_admission	shares.wait	2.0
+test_codex_reserve.py	604	test_machine_stream_waits_after_empty_quota_refusal.window	time.time() + offset	0.5
+test_codex_reserve.py	627	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room.window	time.time() + offset	2.0
+test_codex_reserve.py	636	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room	LEAST_S	1.0
+test_codex_reserve.py	651	test_served_turn_reopens_only_its_account	CONFIRM_S	0.0
+test_codex_reserve.py	704	test_waiters_notice_cleared_windows	WINDOW_CHECK_S	0.1
+test_codex_reserve.py	727	test_background_reads_share_budget_and_resume_stream	WINDOW_CHECK_S	0.1
+test_codex_reserve.py	772	test_false_zeros_allow_only_one_turn_before_refusal	replace(microsecond)	0.0
+test_codex_reserve.py	826	test_wait_for_early_release_before_weekly_deadline	WINDOW_CHECK_S	0.1
+test_codex_reserve.py	845	test_trial_taken_during_selection_still_reports_recorded_limit	CONFIRM_S	0.0
+test_codex_reserve.py	850	test_trial_taken_during_selection_still_reports_recorded_limit	_queue_s	0.0
+test_codex_reserve.py	868	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	WINDOW_CHECK_S	0.1
+test_codex_reserve.py	873	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	_queue_s	0.0
+test_codex_reserve.py	1179	test_mixed_credit_pool_keeps_member_capacity	router._queue_s	0.0
 test_command_contract.py	328	test_interrupted_setup_keeps_the_ready_report	shell sleep	300.0
 test_compute_clone_proof.py	92	test_copy_a_prepared_pair_refreshes_source_and_checks_both_disks.send	routes.transfer(sample_seconds)	0.01
 test_compute_clone_routes.py	40	test_transfer_resumes_after_a_lost_ack_and_checks_bytes	routes.transfer(sample_seconds)	0.02
@@ -1177,17 +1176,16 @@ test_hotfix_pid.py	43	test_a_reused_pid_never_blocks_the_installer	shell sleep	1
 test_hotfix_pid.py	73	test_a_live_installer_still_blocks_a_second_one	shell sleep	60.0
 test_idle_places.py	36	Service.__init__.script	time.sleep	seconds
 test_idle_places.py	58	test_twenty_messages_at_once	SPACING_S	0.05
-test_idle_places.py	90	test_twenty_messages_one_after_the_other	time.monotonic() - began	2.0
-test_idle_places.py	289	test_who_waited_longer_gets_the_idle_place	shares.wait	1.0
-test_idle_places.py	310	test_the_wait_is_visible_and_ends_with_the_time_of_the_client	time.monotonic() - began	2.5
-test_idle_places.py	334	test_a_message_that_dot_ended_gets_the_place_that_opens	time.sleep	0.3
-test_idle_places.py	347	test_a_wait_for_a_place_asks_calmly	POLL_S	0.5
-test_idle_places.py	348	test_a_wait_for_a_place_asks_calmly	SPACING_S	0.5
-test_idle_places.py	384	test_a_client_that_leaves_while_its_message_asks_again	httpx.post(timeout)	1.5
-test_idle_places.py	387	test_a_client_that_leaves_while_its_message_asks_again	time.sleep	0.3
-test_idle_places.py	389	test_a_client_that_leaves_while_its_message_asks_again	time.sleep	1.0
-test_idle_places.py	403	test_a_client_that_leaves_the_queue_costs_nothing	httpx.post(timeout)	1.0
-test_idle_places.py	407	test_a_client_that_leaves_the_queue_costs_nothing	time.sleep	0.5
+test_idle_places.py	287	test_who_waited_longer_gets_the_idle_place	shares.wait	1.0
+test_idle_places.py	308	test_the_wait_is_visible_and_ends_with_the_time_of_the_client	time.monotonic() - began	2.5
+test_idle_places.py	332	test_a_message_that_dot_ended_gets_the_place_that_opens	time.sleep	0.3
+test_idle_places.py	345	test_a_wait_for_a_place_asks_calmly	dot_bridge.http_server.PLACE_LOOK_S	0.5
+test_idle_places.py	346	test_a_wait_for_a_place_asks_calmly	SPACING_S	0.5
+test_idle_places.py	382	test_a_client_that_leaves_while_its_message_asks_again	httpx.post(timeout)	1.5
+test_idle_places.py	385	test_a_client_that_leaves_while_its_message_asks_again	time.sleep	0.3
+test_idle_places.py	387	test_a_client_that_leaves_while_its_message_asks_again	time.sleep	1.0
+test_idle_places.py	401	test_a_client_that_leaves_the_queue_costs_nothing	httpx.post(timeout)	1.0
+test_idle_places.py	405	test_a_client_that_leaves_the_queue_costs_nothing	time.sleep	0.5
 test_job_wait_lease_contention.py	22	test_job_wait_does_not_spend_five_seconds_retrying_a_one_second_wait	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	37	test_job_wait_reports_expiry_during_service_lookup	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	59	test_job_wait_bounds_the_inner_admission_retry	compute_job.tool(timeout_s)	1.0

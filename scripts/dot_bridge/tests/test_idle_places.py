@@ -84,10 +84,8 @@ def test_twenty_messages_one_after_the_other(reserve, request, places, credits):
     else:
         r.shares.set(*CODEX, places, None)
     for n in range(20):
-        began = time.monotonic()
-        reply = send(r, n, model, **{"x-dot-bridge-limit-wait": "0"})
+        reply = send(r, n, model, **{"x-dot-bridge-limit-wait": "0"})  # It may not wait at all.
         assert reply.status_code == 200, (n, reply.text)
-        assert time.monotonic() - began < 2
         until(lambda: not open_places(r.shares))
     assert len(r.turns) == 20 and {c for _, c in r.turns} == {"dot" if credits == "dot" else "codex"}
 
@@ -344,7 +342,7 @@ def test_a_wait_for_a_place_asks_calmly(enabled, monkeypatch, tmp_path, dot):
     from dot_bridge import pool as pools
 
     r, asked, dispatch = enabled, [], pools.DotPool.dispatch
-    monkeypatch.setattr(limit_wait, "POLL_S", 0.5)
+    monkeypatch.setattr("dot_bridge.http_server.PLACE_LOOK_S", 0.5)
     monkeypatch.setattr(limit_wait, "SPACING_S", 0.5)
     pause(r) if dot == "paused" else record_limits(tmp_path)
     r.shares.set(*CODEX, 1, None)

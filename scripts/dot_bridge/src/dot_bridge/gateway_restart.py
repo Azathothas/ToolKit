@@ -386,27 +386,38 @@ class _Known:
         self.text, self.pending, self.seen = json.dumps(record), True, self._stamp()
         return self.check()
 
+    def _read(self):
+        """The text of the file and its instance. An error if it is damaged.
+
+        This process stays small, so it reads only JSON. The settings of a gateway that runs change only by `put`."""
+        text = read_shared(self.path)
+        row = json.loads(text)
+        owner, settings = row["instance"], row.get("settings")
+        if not isinstance(owner, str) or not isinstance(settings, (dict, type(None))):
+            raise ValueError
+        if self.text and owner == self.instance and settings != json.loads(self.text).get("settings"):
+            raise ValueError
+        return text, owner
+
     def check(self):
         """True if the file is good now."""
-        from .gateway import _read_record
-
         if self.pending and self._stamp() != self.seen:
             with suppress(*UNREADABLE):
-                _read_record(self.path)
+                self._read()
                 self.pending = False  # Somebody wrote a good record since. It is newer, or not ours.
         if not self.pending:
             if self.text and self._stamp() == self.seen:
                 return True
             self.seen = self._stamp()
             try:
-                self.text, _ = _good_record(self.path, self.instance)
+                text, owner = self._read()
+                if owner != self.instance:
+                    return False  # The record of another gateway is not ours to change.
+                self.text = text
                 return True
             except UNREADABLE:
-                with suppress(*UNREADABLE):
-                    if _read_record(self.path)["instance"] != self.instance:
-                        return False  # The record of another gateway is not ours to change.
-            if not self.text:
-                return False
+                if not self.text:
+                    return False
             print("The gateway record was damaged. It is written again.", file=sys.stderr)
             row = json.loads(self.text)
             row.pop("starting", None)  # It serves. The end of the start can be what got lost.
@@ -575,7 +586,7 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
     if instance:
         folder = Path(args[1]) / ".dot_bridge"
         row = None
-        if crashes:
+        if crashes and "--port" in args:
             args, overrides, row = _after_crash(folder, instance, args)
         known = _Known(folder / "managed.json", instance)
         if row:
