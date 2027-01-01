@@ -740,10 +740,22 @@ class WorkerElsewhere(BridgeError):
         )
 
 
+# A turn saves its worker several times. Each copy is a second forced write, which a loaded disk makes the client wait for.
+COPY_S = 60
+
+
+def _owned(row):
+    """The row without what every turn changes: what remains says which worker exists and whose it is."""
+    lasting = {k: v for k, v in row.items() if k not in ("last_used_at", "turns", "requested", "confirmed")}
+    lasting["status"] = "live" if row.get("status") in ("active", "idle") else row.get("status")
+    return lasting | {"made": (row.get("confirmed") or {}).get("environment")}
+
+
 class WorkerRegistry:
     """`registry.json` with a schema version, written atomically under a file lock.
 
-    Every save also writes `registry.json.bak` (the last good copy). A damaged registry is moved
+    `registry.json.bak` is the last good copy. A save renews it if a worker begins, ends or gets another
+    owner, and otherwise once in `COPY_S`, so only the activity in it can be older. A damaged registry is moved
     aside to `registry.corrupt-<stamp>.json` and the backup is loaded, loudly (warning log and
     `recovered`); with no usable backup the load fails with `invalid_registry`.
     """
@@ -830,11 +842,21 @@ class WorkerRegistry:
                     and rows[key].get("thread_id") != old.get("thread_id")
                 ):
                     rows[key_hash("retired:" + old["archive_claim"])] = old
-            self._save(rows)
+            self._save(rows, previous)
 
-    def _save(self, rows):
+    def _copy_due(self, rows, previous):
+        if {k: _owned(row) for k, row in rows.items()} != {k: _owned(row) for k, row in previous.items()}:
+            return True
+        try:
+            return not 0 <= time.time() - self.backup.stat().st_mtime < COPY_S
+        except OSError:
+            return True
+
+    def _save(self, rows, previous):
         payload = {"schema_version": REGISTRY_SCHEMA_VERSION, "workers": rows}
         _atomic_write_json(self.path, payload)
+        if not self._copy_due(rows, previous):
+            return
         # The primary is the commit point. Never compensate a committed fork or spare transfer.
         try:
             _atomic_write_json(self.backup, payload)

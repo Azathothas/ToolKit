@@ -4941,7 +4941,8 @@ class WorkerBridge:
         binding.record_worker(tag, session.generation, fresh=fresh)
         binding.prefix = full_hashes
         binding.environment = environment.mode
-        st.store.save(binding)
+        if not checkpoint:  # With a receipt, open() saves this very record next, and must not go on without it.
+            st.store.save(binding)
         exchange = Exchange(
             self,
             st,

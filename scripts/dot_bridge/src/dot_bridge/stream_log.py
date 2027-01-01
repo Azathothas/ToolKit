@@ -45,8 +45,7 @@ class StreamLog:
                 created = True
                 _chmod_private(marker)
                 stream.write(json.dumps([redact_text(request_id), wire]).encode())
-                stream.flush()
-                os.fsync(stream.fileno())
+                # Recovery needs it after the end of this process, which the system outlives. So nothing waits for the disk.
         except OSError:
             # Access logging is best effort, including on a read-only volume.
             pass

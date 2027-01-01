@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: 0BSD
+"""A forced disk write costs seconds on a loaded disk. An answer forces what says "sent" or "owned", and nothing twice."""
+
+import json
+import os
+import sys
+import time
+from collections import Counter
+
+from dot_bridge import model_health, worker_plane
+from test_limit_wait import CAP, PATH, clock, completed, h, person  # noqa: F401
+
+
+def record_forced(monkeypatch, rows):
+    real = os.fsync
+
+    def fsync(fd):
+        frame = sys._getframe(1)
+        while frame and frame.f_code.co_name != "atomic_write_bytes":
+            frame = frame.f_back
+        path = frame and frame.f_locals["path"]
+        real(fd)
+        rows.append((path and (path.parent.name if path.parent.name in ("bindings", "replay") else path.name), frame))
+        if frame:
+            rows[-1] = (rows[-1][0], frame.f_locals["data"])
+
+    monkeypatch.setattr(os, "fsync", fsync)
+
+
+def follow(reply):
+    more = dict(type="message", role="user", content=[dict(type="input_text", text="more")])
+    return CAP["body"] | {"input": [*CAP["body"]["input"], *reply["output"], more]}
+
+
+def test_an_answer_forces_each_record_once_for_each_step(h, clock, monkeypatch):  # noqa: F811
+    reply = completed(h.post(PATH, CAP["body"], person(1)))
+    forced, sent = [], []
+    record_forced(monkeypatch, forced)
+    submit = h.asb.add_user_message
+
+    def add(*args, **kwargs):
+        sent.append(list(forced))
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(h.asb, "add_user_message", add)
+    who = person(1) | {"x-codex-turn-id": "second", "turn-id": "second"}
+    assert completed(h.post(PATH, follow(reply), who))["output_text"]
+    names = Counter(name for name, _ in forced)
+    # Not forced: the copy of the registry, the marker of the access log and a repeated "this model works".
+    assert None not in names and "registry.json.bak" not in names and "worker-model-health.json" not in names
+    # Before the submission, after it, and with the finished answer.
+    assert names["bindings"] == 3 and names["replay"] == 5
+    # What says "sent" and "owned" is on the disk before the submission.
+    (before,) = sent
+    receipts = [json.loads(data) for name, data in before if name == "replay"]
+    assert [r["phase"] for r in receipts] == ["prepared", "dispatching"] and receipts[-1]["client_message_id"]
+    assert "bindings" in dict(before) and "registry.json" in dict(before)
+
+
+def test_the_copy_of_the_registry_follows_each_owner_and_is_forced(tmp_path, monkeypatch):
+    forced = []
+    record_forced(monkeypatch, forced)
+    registry = worker_plane.WorkerRegistry(tmp_path)
+
+    def copies(key, **change):
+        """How often this change forces the copy."""
+        forced.clear()
+        registry.update(key, lambda row: {**(row or {}), **change} if change else None)
+        assert [name for name, _ in forced].count("registry.json") == 1
+        return [name for name, _ in forced].count("registry.json.bak")
+
+    def copied():
+        return json.loads(registry.backup.read_text())["workers"]
+
+    assert copies("a", thread_id="t1", status="active", owner="me", turns=0) == 1
+    assert copies("a", status="idle", turns=1, last_used_at="later", confirmed={"usage": 5}) == 0
+    assert copies("b", thread_id="t2", status="active", owner="me") == 1 and copied()["b"]["thread_id"] == "t2"
+    assert copies("a", owner=None) == 1 and copied()["a"]["turns"] == 1
+    assert copies("a", confirmed={"environment": "made"}) == 1
+    assert copies("a", status="archived") == 1 and copied()["a"]["status"] == "archived"
+    assert copies("b") == 1 and "b" not in copied()
+    # Without such a change it is renewed once a minute, and a clock that went back does not stop that.
+    assert copies("a", turns=2) == 0
+    for moved in (-61, 3600):
+        os.utime(registry.backup, (time.time() + moved,) * 2)
+        assert copies("a", turns=3) == 1
+    # The older copy still names every worker if the registry is damaged.
+    assert copies("a", turns=4) == 0
+    registry.path.write_bytes(b"")
+    assert registry.load()["a"]["turns"] == 3 and registry.recovered
+
+
+def test_a_working_model_is_noted_once_a_minute(tmp_path, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(model_health.time, "time", lambda: now[0])
+
+    def noted(accepted=True):
+        model_health.observe(tmp_path, "account", "model-a", accepted=accepted)
+        return model_health._row(tmp_path, "account")["models"]["model-a"]
+
+    assert noted() == {"at": 1000.0}
+    now[0] += 59
+    assert noted() == {"at": 1000.0}
+    now[0] += 1
+    assert noted() == {"at": 1060.0}
+    now[0] += 1
+    assert noted(False) == {"at": 1061.0, "since": 1061.0}  # A refusal is noted at once, and so is its end.
+    now[0] += 1
+    assert noted() == {"at": 1062.0, "returned": 1062.0}
