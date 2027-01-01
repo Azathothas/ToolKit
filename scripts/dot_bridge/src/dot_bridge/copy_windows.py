@@ -149,25 +149,27 @@ def open_comparison(path):
 
 
 def owned_by_user(fd):
-    """Check the owner of the held file against TokenUser of this process."""
+    """Check the owner of the held file against TokenUser and TokenOwner, the owner of what this process makes."""
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     pointer, ref = ctypes.c_void_p, ctypes.byref
     token, owner, descriptor = pointer(), pointer(), pointer()
     if not advapi.OpenProcessToken(pointer(-1), 0x0008, ref(token)):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        size = wintypes.DWORD()
-        advapi.GetTokenInformation(token, 1, None, 0, ref(size))
-        user = ctypes.create_string_buffer(size.value)
-        if not advapi.GetTokenInformation(token, 1, user, size, ref(size)):
-            raise ctypes.WinError(ctypes.get_last_error())
+        names = []
+        for kind in (1, 4):
+            size = wintypes.DWORD()
+            advapi.GetTokenInformation(token, kind, None, 0, ref(size))
+            names.append(ctypes.create_string_buffer(size.value))
+            if not advapi.GetTokenInformation(token, kind, names[-1], size, ref(size)):
+                raise ctypes.WinError(ctypes.get_last_error())
         handle = pointer(msvcrt.get_osfhandle(fd))
         error = advapi.GetSecurityInfo(handle, 1, 1, ref(owner), None, None, None, ref(descriptor))
         if error:
             raise ctypes.WinError(error)
         try:
-            sid = ctypes.cast(user, ctypes.POINTER(pointer))[0]
-            return bool(advapi.EqualSid(owner, pointer(sid)))
+            sids = [ctypes.cast(name, ctypes.POINTER(pointer))[0] for name in names]
+            return any(advapi.EqualSid(owner, pointer(sid)) for sid in sids)
         finally:
             kernel.LocalFree(descriptor)
     finally:

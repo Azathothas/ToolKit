@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: 0BSD
 import json
+import os
+import subprocess
+import sys
 import tomllib
 
 import pytest
 
 from dot_bridge import client_entries, install_mcp
+from dot_bridge.fileio import SettingsFile
 
 BOM = b"\xef\xbb\xbf"
 
@@ -202,6 +206,64 @@ def test_foreign_link(tmp_path, monkeypatch):
     with pytest.raises(ValidationError, match="owned by you"):
         install_mcp.update_codex_config(tmp_path)
     assert target.read_bytes() == b"# keep"
+
+
+# A process says itself who owns the files that it makes: the user, or the group of the administrators.
+OWNERS = """
+import ctypes, json, os, pathlib, sys
+from dot_bridge import copy_windows, owner_only
+pointer, ref = ctypes.c_void_p, ctypes.byref
+advapi = ctypes.WinDLL("advapi32")
+token, me, group = pointer(), ctypes.create_string_buffer(256), ctypes.create_string_buffer(68)
+assert advapi.OpenProcessToken(pointer(-1), 0x88, ref(token))  # TOKEN_QUERY | TOKEN_ADJUST_DEFAULT
+assert advapi.GetTokenInformation(token, 1, me, len(me), ref(ctypes.c_ulong()))
+assert advapi.CreateWellKnownSid(26, None, group, ref(ctypes.c_ulong(len(group))))
+makers = {"user": ctypes.cast(me, ctypes.POINTER(pointer))[0], "group": ctypes.addressof(group)}
+def become(name):
+    sid = pointer(makers[name])
+    return advapi.SetTokenInformation(token, 4, ref(sid), ctypes.sizeof(sid))  # TokenOwner
+if not become("group"):
+    sys.exit(print("null"))
+home = pathlib.Path(sys.argv[1])
+files = {"user": home / "user", "group": home / "group", "system": pathlib.Path(os.environ["SYSTEMROOT"], "System32", "ntdll.dll")}
+for name in makers:
+    assert become(name)
+    files[name].write_bytes(b"")
+seen = {}
+for name in makers:
+    assert become(name)
+    for what, path in files.items():
+        with path.open("rb") as held:
+            seen[f"{name} sees {what}"] = [owner_only.owned_by_user(path), copy_windows.owned_by_user(held.fileno())]
+print(json.dumps(seen))
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows owners")
+def test_the_group_of_administrators_is_the_owner_only_where_it_owns_new_files(tmp_path):
+    """Windows gives the new files of the built-in Administrator to that group, so a linked settings file was refused.
+
+    Another administrator is a member too, but owns what he makes himself. For him a file of the group is not his."""
+    done = subprocess.run([sys.executable, "-c", OWNERS, tmp_path], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    if (seen := json.loads(done.stdout)) is None:
+        pytest.skip("only an administrator can give a file to the group")
+    assert seen == {
+        "user sees user": [True, True],
+        "user sees group": [False, False],
+        "user sees system": [False, False],
+        "group sees user": [True, True],
+        "group sees group": [True, True],
+        "group sees system": [False, False],
+    }
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows owners")
+def test_a_linked_settings_file_that_this_account_made_is_accepted(tmp_path):
+    target = tmp_path / "target"
+    target.write_bytes(b"# keep")
+    link(tmp_path / "config.toml", target)
+    assert SettingsFile(tmp_path / "config.toml").target == target.resolve()
 
 
 @pytest.mark.parametrize("json_file", [False, True])
