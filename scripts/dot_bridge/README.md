@@ -801,6 +801,7 @@ dot_bridge events --until machine.back=NAME
 | Guest falls back or returns to its requested route | `machine.route_fallback`, `machine.route_restored` |
 | Work or an incomplete check on the previous machine | `machine.replaced_has_changes` |
 | Service, one event for many machines | `service.outage`, `service.outage_ended` |
+| Change of what a renewal depends on, once for an account | `service.contract_changed`, `service.contract_restored` |
 | Quiet measurement window | `lease.quiet`, `lease.quiet_ended` |
 | Lease | `lease.checks_failed`, `lease.renewed`, `lease.renewal_failed`, `lease.journal_failed`, `lease.ended`, `lease.ending`, `lease.closing`, `lease.revived` |
 | Disk | `disk.high` |
@@ -808,7 +809,7 @@ dot_bridge events --until machine.back=NAME
 | Job of `compute job` | `job.finished`, `job.lost`. The subject is `LEASE/JOB`. They come with the next look at the machine, within about 4 minutes |
 | Worker | `worker.finished`, `worker.failed`, `worker.question` |
 | Quota | `quota.estimate80`, `quota.estimate95` |
-| Gateway | `gateway.started`, `gateway.stopped`, `gateway.limited`, `gateway.open` |
+| Gateway | `gateway.started`, `gateway.stopped`, `gateway.limited`, `gateway.open`, `gateway.credit_change` |
 | Signin | `signin.ending`, `signin.ended` |
 
 Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first.
@@ -3028,7 +3029,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--name NAME` | `optional` | `The same as NAME.` |
 | `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image, usually 6 to 10 minutes. Bridge limit (fixed): 30 minutes. Several names make theirs side by side. A configuration stays until you delete it with dot_bridge configuration delete.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
-| `--via {warp,out}` | `optional` | `New guest route. Default out uses the platform proxy.` |
+| `--via {warp,out}` | `optional` | `New guest route. Default out uses the platform proxy. warp: that proxy cannot read headers or body. Everyday work is as fast as with out, one large download is about five times slower.` |
 | `--no-fallback` | `optional` | `Keep only the selected guest route. If it fails the guest loses network access.` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -4725,13 +4726,16 @@ dot_bridge gateway status --owner-only
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
 | `--dot-pool DOT_POOL` | `at most one in group 3` | `Profile pool this profile gateway uses from its next start.` |
 | `--no-dot-pool` | `at most one in group 3` | `Configure single-profile routing.` |
-| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). subagent is refused because Codex credits are never a fallback.` |
-| `--allow-codex-credits` | `optional` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
+| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). Use --credit-order for usage refusals.` |
+| `--allow-codex-credits` | `optional` | `Allow Codex credits for --mode subagent or an explicit credit order at startup.` |
 | `--max-body-mib N` | `optional` | `Bridge limit for request bodies in MiB (default 64, range 1-256).` |
 | `--rate-limit-per-minute N` | `optional` | `Bridge limit on requests per minute per principal (default 600).` |
 | `--idle-refresh-days N` | `at most one in group 4` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 4` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--codex-cap TOKENS\|PERCENT` | `optional` | `Stop admitting new ordered Codex turns after this many reported tokens, or when a usage window reaches this percentage. Resets on gateway start.` |
+| `--credit-order ORDER` | `optional` | `Try dot, codex, dot,codex or codex,dot in order on usage refusals. Codex requires --allow-codex-credits.` |
+| `--credits-for MODEL=ORDER` | `optional, repeatable` | `Override the credit order for one model. Repeat for more models. Append :OTHERMODEL to name a replacement on the second credit.` |
 | `--limit-wait SECONDS` | `optional` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model used when the client omits it.` |
@@ -4892,6 +4896,9 @@ dot_bridge serve --token-file FILE
 | `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--codex-cap TOKENS\|PERCENT` | `optional` | `Stop admitting new ordered Codex turns after this many reported tokens, or when a usage window reaches this percentage. Resets on gateway start.` |
+| `--credits ORDER` | `optional` | `Try dot, codex, dot,codex or codex,dot in order on usage refusals. Codex requires --allow-codex-credits.` |
+| `--credits-for MODEL=ORDER` | `optional, repeatable` | `Override the credit order for one model. Repeat for more models. Append :OTHERMODEL to name a replacement on the second credit.` |
 | `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--allow-older-release` | `optional` | `Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.` |
 | `--pool-slots N` | `optional, default 8` | `Concurrent requests per Dot pool member.` |
@@ -4914,9 +4921,9 @@ dot_bridge serve --token-file FILE
 | `--rate-limit-per-minute, --rate-limit N` | `optional, default 600` | `Max requests per minute per principal (--rate-limit is the old spelling).` |
 | `--default-plane {worker,room,subagent}` | `optional, default worker` | `Plane for requests without a dot: slug or x-dot-bridge-plane header (default worker, Dot credits; subagent spends Codex credits and needs --allow-codex-credits).` |
 | `--force-plane {worker,room,subagent,echo}` | `optional` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
-| `--allow-codex-credits` | `optional` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.` |
+| `--allow-codex-credits` | `optional` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header, in explicit credit orders and in /mcp tools. Off by default.` |
 | `--dots-only` | `optional` | `Same as --force-plane room. A cloud alias or request header takes priority.` |
-| `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
+| `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). Use --credits to order payers. Plane fallback is reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model for requests that name none.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort for requests that name none.` |
 | `--mcp-tool-set {workers,full,legacy,compute}` | `optional, default workers` | `Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full (workers plus dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
@@ -7286,7 +7293,7 @@ Consent shares instructions, history, tools, results and portable media.
 
 Pools reject caller routing overrides, projects, rooms and fallback.
 
-By default a pool spends only its members' Dot credits. Managed pools keep that rule.
+By default a pool spends only its members' Dot credits.
 For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
 Repeat `--codex-model` for more models. The gateway matches the resolved model name.
 
@@ -8078,6 +8085,15 @@ For matching failures within three minutes, `compute ssh`, `compute check` and `
 Connection failures can come from the network of this PC or the service.
 The message gives the last good contact and a time to try again. A key refusal or an expired lease still gets its own explanation.
 
+The lease timer samples the fields used for renewal about hourly. Per account it can also make three read-only
+checks per rolling day, plus three for failed renewals or confirmation. Matching observations at least 15 minutes apart
+confirm an address, RPC, field or TLS change. A proxy-route TLS failure leaves the origin certificate unconfirmed.
+Read the confirmed evidence in `doctor`, `compute top` and `compute list`. JSON and MCP inventory include
+`service_drift` with the expected and observed values. The events feed records `service.contract_changed` and
+`service.contract_restored` once per transition.
+The timer sends credentials only to the configured endpoint. It records a redirect as evidence and never adopts its destination.
+An expired sign-in, lost connection or temporary service failure does not establish a contract change. Commands read local findings.
+
 Repeated portal checks reuse the existing portal keeper. They start one if it is missing.
 
 The port of a machine can be another one after a new disk. Keep no copy of it in your own programs, and use NAME.dbr.
@@ -8249,6 +8265,7 @@ A fresh invocation
 without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
 returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
 and reserves the ID even when a refusal or an interruption prevents the launch. Such a receipt can exist without a listed job.
+A setup script that the lease replaced with a newer one before its start answers `setup_superseded` and never starts.
 
 On `start_unconfirmed`, inspect the job list on the original lease and profile before starting more work.
 Over HTTP MCP, use the suggested `compute_job` list call in the same session. Ask the gateway operator for steps that need local access.
@@ -8698,6 +8715,9 @@ command running there. The first line says which way the copy takes, and the las
 | `rendezvous` | The rendezvous Worker. It is the next way if the relay does not start. | The configured operator store on the PC |
 | `pc` | Through this PC, with at most two streams. It is slow and never chosen by itself. | SSH forwarding on both machines |
 
+With `--via rendezvous`, the receiver asks for several batches at once. As it verifies each batch it requests
+another, keeping the sender within the relay's buffer limits.
+
 For the relay, the source machine makes the pairs.
 A new pair can use both the relay and a public DERP server.
 The transfer can continue over either one if the other goes away.
@@ -8783,6 +8803,12 @@ portal explicitly.
 
 The first bulk connection uses the admitted lease's remaining lifetime to mint a Worker lease. The operator's DPAPI
 store is under %USERPROFILE%/.dbr-rendezvous/state. RDV_STATE_DIR overrides it.
+For SSH and copy, the PC tries once more after HTTP 503, a connection break or a timeout while creating the lease.
+The first attempt has up to five seconds and the second one up to 30, within the remaining setup time.
+If no answer came, the Worker may have made a lease that nobody can use. The PC notes each request before it is sent,
+and the operator's `revoke-all` names the ones without an answer and when they end at the latest.
+If the PC loses its connection while waiting for a partner, it redials the same lease within the original wait.
+On a direct connection it tries another address when DNS offers one.
 
 RDV_WORKER=v0100 selects protocol 2 and the frozen Worker. The default build supports RDV_COALESCE=0 and
 RDV_PROXY_DETACH=0 on the PC, -linger-park and -no-ready-cap on the guest, and READY_MS=0 on the Worker. A Worker
@@ -9000,6 +9026,17 @@ On one guest with podnet beta.32, `out` was faster for one large download.
 A single 25 MB download reached 35 to 56 MB/s on `out`.
 WARP reached 10 to 11 MB/s on one stream and 41 to 43 MB/s downloading 1 GB across 16 streams.
 
+Both routes in turns on 1 January 2027, the middle of four rounds. This is one guest on one evening:
+
+| Work | `out` | `warp` |
+| --- | --- | --- |
+| Login from the PC | 5.2 s | 5.3 s |
+| Small HTTPS request | 200 ms | 215 ms |
+| `git clone` of cpython at depth 1 | 9.4 s | 7.8 s |
+| `pip install` of jupyterlab | 41.7 s | 42.2 s |
+| 240 MB in one download | 49 MB/s | 9 MB/s |
+| 240 MB in 8 parallel downloads | 45 MB/s | 34 MB/s |
+
 For a new guest, run `dot_bridge compute up dev --via warp`. WARP carries TCP, UDP and DNS through a tunnel.
 On this route, TLS stays intact between the guest and the destination. The platform proxy cannot read the headers or body.
 Podnet uses its relay behind the proxy and keeps the WARP device across restarts.
@@ -9204,7 +9241,8 @@ A null timestamp means the record has no time for that observation. A null repai
 | `replacement_old` | Inspect the old machine and save remaining outputs before retirement. |
 | `signin_ended` | Sign in again for this profile. |
 | `signin_ending` | Renew this profile's sign-in before its grant needs renewal. |
-| `traffic_readable` | Traffic is readable. Configure an encrypted route before sending private data. |
+| `traffic_readable` | A guest that asked for WARP has readable traffic. Traffic is readable. Configure an encrypted route before sending private data. |
+| `contract_changed` | The service answers a renewal in another way than this version expects. |
 | `publication_deferred` | Close the programs holding the previous launchers so publication can finish. |
 
 To receive changes, set `on_fault = ["program", "arg"]` under `[dot_bridge.compute]` in the profile's
@@ -9477,7 +9515,7 @@ them the small files first. Exceeding these general limits makes the save partia
 
 Restore applies selected Git settings for identity, branches, remotes, fetch, pull and push.
 SSH usernames are allowed. By default, save excludes HTTP URLs with login details or query strings and remote URLs containing passwords.
-Excluded settings make the save partial. Use `--include-credentials` only if the destination can hold secrets.
+The receipt counts withheld setting values as routine exclusions. Use `--include-credentials` only if the destination can hold secrets.
 Other custom settings stay under `patches/REPOSITORY/.saved` for inspection.
 
 A completed save with routine exclusions reports
@@ -10264,7 +10302,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/{handle}.renewal-warning` | `Workers and cloud` | `lease_space` | `Empty. The PC had no space to record a renewal, and commands warn until the next one is stored.` |
 | `D/env/{handle}.replacement-grant.lock` | `Workers and cloud` | `compute_replace_old` | `Serialize recovery grant decisions between the timer and handover.` |
 | `D/env/{handle}.{renewal\|ended}.lock` | `Workers and cloud` | `compute_revive` | `A renewal that is being sent, and one look at an ended machine at a time.` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. events-route.jsonl and events-route.1 record route changes, revived leases and lease journal failures. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. events-contract.jsonl and events-contract.1 record renewal contract changes and recoveries, with service.contract_*.stamp for duplicate suppression. events-route.jsonl and events-route.1 record route changes, revived leases and lease journal failures. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fitness-outbox/{prepare.json,*.ready,sender.lock}` | `Local changes` | `fitness_delivery` | `Fitness notices between the lease list and their journal. A damaged one is dropped.` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
@@ -10499,6 +10537,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
 | `~/.dot_bridge/compute/{account}/made-configurations/{hash}` | `Workers and cloud` | `cloud_worker_env` | `Record that this computer made a configuration. Only such a one is updated or deleted` |
+| `~/.dot_bridge/compute/{account}/service-contract.json[.lock]` | `Workers and cloud` | `service_drift` | `Read-only probe budget, pending observations and confirmed renewal contract changes` |
 | `~/.dot_bridge/compute/{account}/start-{hash}.lock` | `Workers and cloud` | `compute_configurations` | `Reserve a configuration by name from publication through the first start` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |

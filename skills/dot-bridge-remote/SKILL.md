@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=f619ea4fdec5fba1e3e40884733a16f477cf2609b5756f489c848f2ba3953b98 -->
+<!-- bridge-sha256: PinnedSha256=70b88b5327e809a84ebd0ab1f0eb4d527f503a1318b44db8eb56f6368ea1adbe -->
 
 # dot-bridge-remote
 
@@ -427,6 +427,9 @@ dot_bridge serve --token-file FILE
 | `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--codex-cap TOKENS\|PERCENT` | `optional` | `Stop admitting new ordered Codex turns after this many reported tokens, or when a usage window reaches this percentage. Resets on gateway start.` |
+| `--credits ORDER` | `optional` | `Try dot, codex, dot,codex or codex,dot in order on usage refusals. Codex requires --allow-codex-credits.` |
+| `--credits-for MODEL=ORDER` | `optional, repeatable` | `Override the credit order for one model. Repeat for more models. Append :OTHERMODEL to name a replacement on the second credit.` |
 | `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--allow-older-release` | `optional` | `Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.` |
 | `--pool-slots N` | `optional, default 8` | `Concurrent requests per Dot pool member.` |
@@ -449,9 +452,9 @@ dot_bridge serve --token-file FILE
 | `--rate-limit-per-minute, --rate-limit N` | `optional, default 600` | `Max requests per minute per principal (--rate-limit is the old spelling).` |
 | `--default-plane {worker,room,subagent}` | `optional, default worker` | `Plane for requests without a dot: slug or x-dot-bridge-plane header (default worker, Dot credits; subagent spends Codex credits and needs --allow-codex-credits).` |
 | `--force-plane {worker,room,subagent,echo}` | `optional` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
-| `--allow-codex-credits` | `optional` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.` |
+| `--allow-codex-credits` | `optional` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header, in explicit credit orders and in /mcp tools. Off by default.` |
 | `--dots-only` | `optional` | `Same as --force-plane room. A cloud alias or request header takes priority.` |
-| `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
+| `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). Use --credits to order payers. Plane fallback is reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model for requests that name none.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort for requests that name none.` |
 | `--mcp-tool-set {workers,full,legacy,compute}` | `optional, default workers` | `Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full (workers plus dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |

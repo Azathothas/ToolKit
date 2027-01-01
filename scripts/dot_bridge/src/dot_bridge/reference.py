@@ -2992,6 +2992,7 @@ A fresh invocation
 without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
 returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
 and reserves the ID even when a refusal or an interruption prevents the launch. Such a receipt can exist without a listed job.
+A setup script that the lease replaced with a newer one before its start answers `setup_superseded` and never starts.
 
 On `start_unconfirmed`, inspect the job list on the original lease and profile before starting more work.
 Over HTTP MCP, use the suggested `compute_job` list call in the same session. Ask the gateway operator for steps that need local access.
