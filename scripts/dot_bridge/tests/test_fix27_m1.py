@@ -563,3 +563,36 @@ def test_quiet_replacement_checks_near_expiry(tmp_path):
         if now - driver._last_probe_at >= driver._probe_interval():
             driver._check_silence(now)
     assert driver.status == "completed" and driver.text == "alphabet"
+
+
+@pytest.mark.parametrize("count", [1, 3])
+@pytest.mark.parametrize("landed", [True, False])
+def test_input_write_recovery(monkeypatch, count, landed):
+    from dot_bridge import upload_slots
+    from dot_bridge.errors import AsbRpcError
+
+    monkeypatch.setattr(upload_slots, "PAUSES", (0,))
+    client = EnvAsb()
+    unary, execute = client.unary, client._exec
+    attempts = []
+
+    def flaky(method, request, **kw):
+        if method.endswith("/WriteFile") and not request["path"].endswith(READY_MARKER):
+            attempts.append(request["path"])
+            if len(attempts) == 1:
+                if landed:
+                    unary(method, request, **kw)
+                raise AsbRpcError("lost reply", rpc_code="UNAVAILABLE")
+        return unary(method, request, **kw)
+
+    def unpack(fs, argv, req):
+        if argv[:2] == ["sh", "-c"]:
+            assert fs.pop(argv[-3]).endswith(b"abc")
+            return {"exit_code": 0, "stdout": "verified"}
+        return execute(fs, argv, req)
+
+    client.unary, client._exec = flaky, unpack
+    result = stage(client, [InputFile(str(i), bytes([97 + i])) for i in range(count)])
+    assert attempts == [attempts[0]] * (1 if landed else 2)
+    assert result["input_route"] == ("archive" if count == 3 else "per_file")
+    assert "/workspace/" + READY_MARKER in client.files["env"]

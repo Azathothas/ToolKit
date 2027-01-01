@@ -397,3 +397,30 @@ def test_invalid_row_points_to_both_inventories():
         ea._environment_id({"environmentId": None})
     assert "dot_bridge dot computers" in str(failure.value)
     assert "dot_bridge dot-worker list" in str(failure.value)
+
+
+@pytest.mark.parametrize("landed", [True, False])
+@pytest.mark.parametrize("size", [50, 2500])
+def test_push_reconciles_broken_write(tmp_path, monkeypatch, landed, size):
+    from dot_bridge import upload_slots
+
+    monkeypatch.setattr(upload_slots, "PAUSES", (0,))
+    access, asb = make(tmp_path, chunk_bytes=1024)
+    source = tmp_path / "data"
+    source.write_bytes(b"x" * size)
+    calls = []
+    real = access.service.write_file
+
+    def flaky(env, path, data, **kw):
+        calls.append(path)
+        if len(calls) == 1:
+            if landed:
+                real(env, path, data, **kw)
+            raise ConnectionResetError()
+        real(env, path, data, **kw)
+
+    access.service.write_file = flaky
+    result = access.push(source, "/workspace/f")
+    assert len(calls) == result["parts"] + int(not landed)
+    assert asb.files["env-1"] == {"/workspace/f": source.read_bytes()}
+    assert sum(e[2:3] == [ea.PUT_FINALIZE_SCRIPT] for e in asb.execs) == 1

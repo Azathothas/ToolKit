@@ -216,6 +216,47 @@ def _sha_of(text: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+def upload_file(service, env, path, data, write, timeout=300):
+    """Repeat only the transfer. A lost acknowledgement may hide a complete file."""
+    from .upload_slots import upload
+    from .upstream import current_deadline, request_deadline
+
+    attempted = False
+    end = time.monotonic() + timeout
+    if (outer := current_deadline()) is not None:
+        end = min(end, outer)
+
+    def remaining():
+        left = end - time.monotonic()
+        if left <= 0:
+            raise BridgeError("Upload timed out before verification. Retry the upload.", code="timeout_error")
+        return left
+
+    def send():
+        nonlocal attempted
+        if attempted:
+            result = service.execute(
+                env,
+                ["bash", "-c", STAT_SCRIPT, "_", path],
+                timeout_ms=max(1, int(remaining() * 1000)),
+                rpc_timeout=remaining(),
+            )
+            lines = result["stdout"].splitlines()
+            if result["exit_code"] == 0 and len(lines) == 2 and (digest := _sha_of(lines[1])):
+                if digest == hashlib.sha256(data).hexdigest():
+                    return
+            elif result["exit_code"] != 2:
+                raise BridgeError(
+                    "Could not verify the interrupted upload. Check the destination before retrying.",
+                    code="env_bad_response",
+                )
+        attempted = True
+        write(env, path, data, timeout=remaining())
+
+    with request_deadline(end):
+        upload(send)
+
+
 def _clip(text: str, cap: int) -> tuple[str, bool]:
     data = text.encode("utf-8")
     if len(data) < cap:
@@ -877,11 +918,11 @@ docker "$@" info --format 'driver {{.Driver}}' && docker "$@" system df --format
         try:
             upload = time.monotonic()
             if parts == 1:
-                self.service.write_file(env, stage + "/data", data)
+                upload_file(self.service, env, stage + "/data", data, self.service.write_file)
             else:
                 for n in range(parts):
                     chunk = data[n * self.chunk_bytes : (n + 1) * self.chunk_bytes]
-                    self.service.write_file(env, f"{stage}/p.{n:06d}", chunk)
+                    upload_file(self.service, env, f"{stage}/p.{n:06d}", chunk, self.service.write_file)
             transfer = time.monotonic() - upload
             res = self.service.execute(
                 env,

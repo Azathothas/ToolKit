@@ -1237,7 +1237,9 @@ class WorkerSession:
 
         if self.environment.mode != "managed":
             raise ValidationError("Input files are uploaded only to a managed container.")
-        svc = EnvService(self.pool.asb)
+        from .input_archive import InputService
+
+        svc = InputService(self.pool.asb)
         started = time.monotonic()
         deadline = started + timeout_s
 

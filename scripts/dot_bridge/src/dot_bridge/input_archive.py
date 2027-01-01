@@ -5,6 +5,7 @@ import hashlib
 import json
 import secrets
 
+from .cloud_env import EnvService
 from .errors import BridgeError
 from .input_files import MANAGED_ROOT, READY_MARKER
 
@@ -76,6 +77,18 @@ except (ValueError, OSError):
     sys.exit(1)
 print("verified")
 """
+
+
+class InputService(EnvService):
+    """Recover inside stage_write so each file has one deadline and one verification."""
+
+    def _write(self, env_id, path, data, timeout):
+        if path == f"{MANAGED_ROOT}/{READY_MARKER}":
+            return super()._write(env_id, path, data, timeout)
+
+        from .env_access import upload_file
+
+        upload_file(self, env_id, path, data, super()._write, timeout)
 
 
 def upload_archive(service, target, files, remaining, upload):
