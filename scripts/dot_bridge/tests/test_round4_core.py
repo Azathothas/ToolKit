@@ -47,7 +47,8 @@ def test_long_progress_keeps_redaction_context(dispatcher, kind, prefix, http):
     try:
         # On a loaded machine the first look alone can take a whole wait. So wait for the report and not for a time.
         while f"{kind} active" not in str(messages):
-            d.team.call("wait", {"timeout": 0.5}, ctx)        assert "SENTINEL" not in str(messages)
+            d.team.call("wait", {"timeout": 0.5}, ctx)
+        assert "SENTINEL" not in str(messages)
     finally:
         tool(d, "close", name="live")
 
