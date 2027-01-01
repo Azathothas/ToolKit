@@ -164,7 +164,14 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
     monkeypatch.setattr(updater, "path_launcher", lambda: launcher)
     monkeypatch.setattr(updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=[]))
     monkeypatch.setattr(updater, "clients", lambda *a, **kw: {})
-    monkeypatch.setattr(updater, "public_writer", lambda *_: nullcontext())
+    if os.name != "nt":
+        # The real public_writer uses distinct descriptors for the two update commands.
+        import fcntl
+
+        def lock(fd, mode, count):
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(locking=lock, LK_NBLCK=1))
     monkeypatch.setattr(updater, "writer", lambda *_: nullcontext())
     monkeypatch.setattr(updater, "check_windows_target", lambda _: None)
     monkeypatch.setattr(bootstrap, "holders", lambda _: [])
@@ -191,7 +198,16 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
         updater.release_archive, "git_commit_tree", lambda oid: TREE if oid == COMMIT else pytest.fail(oid)
     )
 
+    contenders = []
+
     def install(folder, command, tree):
+        if not args.dry_run and folder.name == "dot-bridge-v0.2.6":
+            from concurrent.futures import ThreadPoolExecutor
+
+            other = SimpleNamespace(**(vars(args) | {"to": "dot-bridge-v0.2.4"}))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                contenders.append(pool.submit(updater.update_release, other).result(timeout=10))
+            assert not (versions / other.to).exists()
         assert (command[-1], tree) == updater.release_archive.archive_identity(COMMIT, TREE)
         (folder / "bin").mkdir(parents=True)
         (folder / "bin" / launcher.name).write_text(folder.name)
@@ -221,7 +237,12 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
     assert "launcher" in gateway_preview["preview"] and "if_idle" not in gateway_preview
     assert not versions.exists()
     args.dry_run = False
-    for pin, expected in ((None, "0.2.6"), ("dot-bridge-v0.2.2", "0.2.2"), ("dot-bridge-v0.2.5", "0.2.5")):
+    for pin, expected in (
+        (None, "0.2.6"),
+        ("dot-bridge-v0.2.4", "0.2.4"),
+        ("dot-bridge-v0.2.2", "0.2.2"),
+        ("dot-bridge-v0.2.5", "0.2.5"),
+    ):
         args.to = pin
         report = updater.update_release(args)
         assert "error" not in report, report.get("error")
@@ -229,12 +250,14 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
         assert report["gateways"][str(home)] == running
         assert json.loads((stage / "plan.json").read_bytes())["new"] == name
         assert (bins / launcher.name).read_text() == "original"
+    assert len(contenders) == 1 and "Another installer or update runs" in contenders[0]["error"]
     held.clear()
     bootstrap.resume_publication(root, bins, name)
     assert not stage.exists() and bootstrap.current(root)[1] == base
 
 
-def test_public_dispatch_reads_selection_after_recovery(pending, monkeypatch):
+@pytest.mark.parametrize("args", [["mcp"], ["gateway", "autostart", "check"]])
+def test_public_dispatch_reads_selection_after_recovery(pending, monkeypatch, args):
     import sys
     from dot_bridge import __main__ as entry
 
@@ -250,12 +273,12 @@ def test_public_dispatch_reads_selection_after_recovery(pending, monkeypatch):
     monkeypatch.setattr(bootstrap, "recover", superseded)
     monkeypatch.setattr(entry, "run", entry.run)
     monkeypatch.setattr(entry, "cg_profile", entry.cg_profile)
-    monkeypatch.setattr(sys, "argv", [str(bins / "dot_bridge.exe"), "mcp"])
+    monkeypatch.setattr(sys, "argv", [str(bins / "dot_bridge.exe"), *args])
     calls = []
     monkeypatch.setattr(subprocess, "call", lambda argv: calls.append(argv) or 0)
     bootstrap.publication_guard(root, bins)
     assert entry.run() == 0
-    assert calls == [[folder / "tools/dot-bridge/Scripts/dot_bridge.exe", "mcp"]]
+    assert calls == [[folder / "tools/dot-bridge/Scripts/dot_bridge.exe", *args]]
 
 
 def test_pin_keeps_the_publication_aware_updater(pending, monkeypatch):
