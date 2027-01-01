@@ -1381,7 +1381,11 @@ def publication_preview(blocked, bins, tag, *, install=None):
         programs = ", ".join(f"{app} ({count})" for app, count in counts.items())
         details.append(f"{name}: {programs or 'no holder identified'}")
     waiting = "; ".join(details)
-    if install is None:
+    if tag is None:
+        message = (
+            f"The launcher replacement of an earlier update is waiting for {waiting}. Close those programs when ready."
+        )
+    elif install is None:
         message = (
             f"{TAG.fullmatch(tag)[1]} is selected. Launcher replacement is waiting for {waiting}. "
             "Close those programs when ready. Replacement finishes automatically. "
@@ -1442,6 +1446,9 @@ def _update_release(args, *, ask=None):
 
             if advice := posix_install.staging_advice(root):
                 report["installation_advisories"] = advice
+        # What holds the launchers is known without the release site, which can refuse for an hour.
+        if args.dry_run and os.name == "nt" and (held := pending_launchers(root)):
+            report["publication"] = publication_preview(held, public_launcher(root).parent, None)
         try:
             tag = release(args.to)
         except (urllib.error.URLError, TimeoutError) as exc:
