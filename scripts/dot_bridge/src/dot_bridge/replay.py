@@ -1730,6 +1730,12 @@ def claim(
         if expire and receipt.data.get("phase") == "not_admitted":
             # Settled as never submitted, so the request may still run.
             receipt.rejected()
+        if expire and (seconds := receipt.data.get("reader_timeout")):
+            raise BridgeError(
+                f"The gateway stopped this turn after {seconds / 60:g} minutes without a reader. "
+                "Send a new message in this conversation to continue.",
+                code="reader_timeout",
+            )
         can_replace = (
             receipt.data.get("state") == "retired"
             and receipt.data.get("phase") == "terminal"
@@ -1739,12 +1745,6 @@ def claim(
         if can_replace and not recover_missing:
             # The caller can start a fresh submission under the same key.
             receipt.rejected()
-        if expire and not can_replace and (seconds := receipt.data.get("reader_timeout")):
-            raise BridgeError(
-                f"The gateway stopped this turn after {seconds / 60:g} minutes without a reader. "
-                "Send a new message in this conversation to continue.",
-                code="reader_timeout",
-            )
         if (
             expire
             and "settled_text" not in receipt.data
