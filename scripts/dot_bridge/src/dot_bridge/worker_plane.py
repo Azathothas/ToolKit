@@ -1239,7 +1239,6 @@ class WorkerSession:
             raise ValidationError("Input files are uploaded only to a managed container.")
         from .input_archive import InputService
 
-        svc = InputService(self.pool.asb)
         started = time.monotonic()
         deadline = started + timeout_s
 
@@ -1251,6 +1250,7 @@ class WorkerSession:
                 raise BridgeError("Input upload deadline exceeded.", code="input_upload_failed")
             return min(left, cap)
 
+        svc = InputService(self.pool.asb, remaining)
         env_id: str | None = None
         while True:
             remaining(poll_s)

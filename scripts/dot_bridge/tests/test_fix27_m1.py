@@ -646,3 +646,34 @@ def test_missing_archive_then_size_refusal_keeps_per_file_fallback(monkeypatch):
     files = [InputFile(str(i), bytes([i]) * 200) for i in range(3)]
     assert stage(rpc, files)["input_route"] == "per_file_fallback"
     assert all(rpc.files["env"]["/workspace/" + f.path] == f.data for f in files)
+
+
+def test_cancel_during_missing_file_probe_prevents_resend(monkeypatch):
+    from dot_bridge import upload_slots
+    from dot_bridge.errors import AsbRpcError, BridgeError
+    from dot_bridge.input_staging import _current
+
+    monkeypatch.setattr(upload_slots, "PAUSES", (0,))
+    client = EnvAsb()
+    unary, execute = client.unary, client._exec
+    path = "/workspace/note"
+    writes = []
+
+    def send(method, request, **kw):
+        if method.endswith("/WriteFile") and request["path"] == path:
+            writes.append(path)
+            if len(writes) == 1:
+                raise AsbRpcError("lost reply", rpc_code="UNAVAILABLE")
+        return unary(method, request, **kw)
+
+    def cancel(fs, argv, req):
+        result = execute(fs, argv, req)
+        if argv[-1] == path:
+            _current.get().staging.stop.set()
+        return result
+
+    client.unary, client._exec = send, cancel
+    with pytest.raises(BridgeError):
+        stage(client, [InputFile("note", b"input")])
+    assert writes == [path]
+    assert path not in client.files["env"]

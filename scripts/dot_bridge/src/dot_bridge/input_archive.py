@@ -82,12 +82,24 @@ print("verified")
 class InputService(EnvService):
     """Recover inside stage_write so each file has one deadline and one verification."""
 
+    def __init__(self, asb, remaining=None):
+        super().__init__(asb)
+        self.remaining = remaining
+
+    def _unary(self, method, request, *, timeout):
+        from .input_staging import _current
+
+        if upload := _current.get():
+            timeout = min(timeout, upload.check_deadline())
+        if self.remaining is not None:
+            timeout = self.remaining(timeout)
+        return super()._unary(method, request, timeout=timeout)
+
     def _write(self, env_id, path, data, timeout):
         if path == f"{MANAGED_ROOT}/{READY_MARKER}":
             return super()._write(env_id, path, data, timeout)
 
         from .env_access import upload_file
-
         from .input_staging import _current
 
         upload = _current.get()
