@@ -161,6 +161,9 @@ def test_repeat_before_complete_receipt_is_published(h, monkeypatch, path, strea
         body.update(messages=[dict(role="user", content="hello")], max_tokens=64)
     headers = {"idempotency-key": "same", "anthropic-version": "2023-06-01"}
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 900)
+    # Only the answer is compared below. On a slow machine lines that keep the first stream open would be in it.
+    monkeypatch.setattr(h.server.state.config, "sse_keepalive_seconds", 600)
+    monkeypatch.setattr(replay, "HEARTBEAT_S", 600)
     clock = Mock(wraps=time)
     clock.monotonic.side_effect = lambda: time.monotonic() + offset
     clock.time.side_effect = lambda: time.time() + offset
