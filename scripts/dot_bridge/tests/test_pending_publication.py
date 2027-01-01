@@ -117,6 +117,33 @@ def test_preview_reports_live_holders_and_selection(pending, monkeypatch):
     assert before == {p: p.read_bytes() for p in before}
 
 
+@pytest.mark.parametrize("intent", [True, False])
+def test_version_that_started_before_the_publication_names_it(pending, monkeypatch, intent):
+    """The old launcher adds the state. A call that passed it just before the publication reaches the selected release."""
+    import sys
+    from types import SimpleNamespace
+    from dot_bridge import distribution, release_layout, updater
+
+    root, bins, _, stage, held, _ = pending
+    tag = "dot-bridge-v" + distribution.__version__
+    versions = root / release_layout.VERSIONS
+    private = versions / tag / "tools/dot-bridge"
+    private.mkdir(parents=True)
+    (versions / "current").write_text(tag)
+    if intent:  # The helper removes it after the first attempt, while the launcher is still held.
+        (versions / "first-publication.json").write_text(json.dumps({"tag": tag, "status": "pending"}))
+    windows = SimpleNamespace(**(vars(os) | {"name": "nt"}))
+    for module in (distribution, release_layout, updater):
+        monkeypatch.setattr(module, "os", windows)
+    monkeypatch.setattr(sys, "prefix", str(private))
+    monkeypatch.setattr(distribution, "build_commit", lambda: None)
+    monkeypatch.setattr(distribution, "installed_command", lambda: bins / "dot_bridge.exe")
+    info = distribution.version_info()
+    assert info["version"] == distribution.__version__ and info["publication_state"] == "publication_deferred"
+    held.clear()
+    bootstrap.recover(root, bins)
+    assert not stage.exists() and "publication_state" not in distribution.version_info()
+
 def test_running_base_follows_the_pending_selection_for_a_rollback(pending):
     from dot_bridge.release_layout import newest_build, VERSIONS, selected
     from dot_bridge.updater import point

@@ -182,4 +182,16 @@ def version_info() -> dict:
 
         if state := released_update_probe(root):
             report["first_installation"] = state
+    if os.name == "nt" and "first_installation" not in report:
+        # The old launcher adds this state. A call that started before the publication passed it already.
+        from .updater import publication_under_way
+
+        try:
+            waiting = publication_under_way(root)
+        except (OSError, ValueError):
+            waiting = False  # A version query answers in any state of the installation.
+        if waiting:
+            report.update(
+                publication_state="publication_deferred", publication_message="Launcher replacement is in progress."
+            )
     return report
