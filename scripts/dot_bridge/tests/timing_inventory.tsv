@@ -1999,6 +1999,8 @@ test_share_door.py	628	test_a_note_cannot_claim_an_unrelated_process	shell sleep
 test_share_door.py	641	test_a_note_cannot_claim_an_unrelated_process	share_door.time.sleep	0.0
 test_share_door.py	660	test_protected_roots_do_not_open_their_subtrees	shell sleep	60.0
 test_share_door.py	664	test_protected_roots_do_not_open_their_subtrees	share_door.time.sleep	0.0
+test_share_door.py	753	test_pid_reassigned_during_membership_scan_is_never_signalled	share_door.time.sleep	0.0
+test_share_door.py	862	test_a_mark_alone_cannot_authorize_signalling_another_users_job	share_door.time.sleep	0.0
 test_shared_connection.py	120	test_a_thread_switch_after_the_stream_id_breaks_no_call.slow	time.sleep	0.005
 test_shared_connection.py	132	test_a_call_that_times_out_ends_no_other_call	executor.submit(timeout)	0.3
 test_shared_connection.py	144	test_silent_streams_hold_up_no_short_call	time.monotonic() - start	3.0
