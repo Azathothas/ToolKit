@@ -280,3 +280,20 @@ def test_private_windows_creation_under_shared_folder(tmp_path):
         assert not owner_only.shared(path) and not owner_only.shared(child)
     user_scheduler.make_directory(parent, exist_ok=True)
     assert owner_only.shared(parent)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Map a UNC filename onto a real local SQLite file")
+def test_affinity_opens_a_database_with_a_unc_file_uri(tmp_path, monkeypatch):
+    from pathlib import Path, PureWindowsPath
+
+    # POSIX can open //tmp/... as a local filename. Give SQLite the URI pathlib emits for a Windows share.
+    def unc_uri(path):
+        return PureWindowsPath("//" + path.as_posix().lstrip("/")).as_uri()
+
+    monkeypatch.setattr(Path, "as_uri", unc_uri)
+    pool = tmp_path / "with # and %"
+    store = Affinity(pool)
+    with store.connected():
+        store.note("member", code="server_busy")
+    assert store.health("member").failures == 1
+    assert (pool / "affinity.sqlite3").is_file()

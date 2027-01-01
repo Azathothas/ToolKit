@@ -325,7 +325,11 @@ class Affinity:
                 raise PoolError()
         except OSError as exc:
             raise PoolError() from exc
-        self._database_uri = self.path.as_uri() + "?mode=rw"
+        uri = self.path.as_uri()
+        if not uri.startswith("file:///"):
+            # SQLite accepts the UNC server as part of the filename, but may reject a nonlocal URI authority.
+            uri = "file:%2F%2F" + uri.removeprefix("file://")
+        self._database_uri = uri + "?mode=rw"
         with self.transaction() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS routes(
