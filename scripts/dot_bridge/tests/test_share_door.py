@@ -350,7 +350,7 @@ def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path,
     (folder / "until").write_text(str(time.time() + 60))
     job = subprocess.Popen(["sleep", "300"])
     monkeypatch.setattr(share_door, "root", lambda: tmp_path)
-    monkeypatch.setattr(share_door, "members", lambda ident, doors: {job.pid})
+    monkeypatch.setattr(share_door, "members", lambda ident, doors, unverified: {job.pid})
     with monkeypatch.context() as patch, pytest.raises(OSError, match="1 of its programs did not end"):
         # Only here, where nothing can end. The next look needs its waits: a killed job takes a moment to go.
         patch.setattr(share_door.time, "sleep", lambda seconds: None)
@@ -825,3 +825,28 @@ def test_cleanup_finds_the_keeper_without_writable_notes(tmp_path, monkeypatch):
             assert keeper.poll() is not None
         finally:
             keeper.communicate()
+
+
+def test_a_mark_alone_cannot_authorize_signalling_another_users_job(tmp_path, monkeypatch):
+    monkeypatch.setattr(share_door, "root", lambda: tmp_path)
+    with subprocess.Popen(
+        [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
+        env={**os.environ, share_door.MARK: A},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as job:
+        try:
+            assert job.stdout.readline() == b"ready\n"
+            real_stat = Path.stat
+            proc = Path(f"/proc/{job.pid}")
+
+            def stat_owner(path, *args, **kwargs):
+                return SimpleNamespace(st_uid=os.getuid() + 1) if path == proc else real_stat(path, *args, **kwargs)
+
+            monkeypatch.setattr(Path, "stat", stat_owner)
+            monkeypatch.setattr(share_door.time, "sleep", lambda delay: None)
+            monkeypatch.setattr(share_door, "strike", lambda *_: pytest.fail("signal without ownership evidence"))
+            with pytest.raises(OSError, match="ownership unverified"):
+                share_door.finish(A)
+        finally:
+            job.communicate()

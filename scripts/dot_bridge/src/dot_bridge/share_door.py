@@ -222,7 +222,7 @@ def living(processes):
     return {pid for pid, born in processes.items() if birth(pid) == born}
 
 
-def members(ident, doors=None):
+def members(ident, doors=None, unverified=None):
     """Every process of a share: its connections, and what carries its mark, with all that these started."""
     mark, first, closed = f"{MARK}={ident}", set(), []
     for name in os.listdir("/proc"):
@@ -239,9 +239,23 @@ def members(ident, doors=None):
             argv = ["sudo", "-n", "grep", "-lszxF", "-e", mark, *closed]
             done = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
             first.update(int(line.split("/")[2]) for line in done.stdout.splitlines() if line in closed)
+    # Other accounts can set this environment variable too. Their processes need a
+    # verified parent in this share before cleanup can ask a privileged helper to signal them.
+    disputed = set()
+    for pid in first:
+        try:
+            if Path(f"/proc/{pid}").stat().st_uid != os.getuid():
+                disputed.add(pid)
+        except OSError:
+            disputed.add(pid)
+    first -= disputed
     for processes in (share_doors(ident) if doors is None else doors).values():
         first.update(living(processes))
-    return descendants(first)
+    found = descendants(first)
+    if unverified is not None:
+        unverified.clear()
+        unverified.update(pid for pid in disputed - found if birth(pid))
+    return found
 
 
 def strike(pid, born, number):
@@ -316,15 +330,19 @@ def out_of_reach(pid):
 def finish(ident, *spared):
     """`end` for a whole share. A job of root can stay, on a machine whose sudo asks for a password. Then its keeper
     stays too, because nobody else can name the job at the next look. It goes by itself when it has no job left."""
-    doors = share_doors(ident)
+    doors, unverified = share_doors(ident), set()
 
     def find():
-        return members(ident, doors)
+        return members(ident, doors, unverified)
 
     ended, left = end(find, lambda: living(doors["serve"]) | {*spared})
     if not any(map(out_of_reach, left)):
         more, left = end(find, lambda: {*spared})
         ended += more
+    if unverified:
+        raise OSError(
+            f"Share ownership unverified for {len(unverified)} marked processes. Inspect their owners and retry."
+        )
     return ended, left
 
 
