@@ -44,7 +44,7 @@ from typing import Any
 import httpx
 from filelock import Timeout
 
-from .fileio import _ensure_private_dir, read_shared
+from .fileio import _ensure_private_dir, read_shared, settled
 from .profile_locks import FileLock
 from . import dot_limits, replay, rpc_log
 from .analytics import estimate_tokens
@@ -5144,9 +5144,9 @@ class WorkerBridge:
             if receipt:
                 attempted = set(receipt.data.get("attempted", receipt.data.get("submitted", ())))
                 if calls[call_id] not in attempted:
-                    receipt.save(**(receipt.data | {"attempted": sorted(attempted | {calls[call_id]})}))
                     # As before a submission: after a power cut the record before would say that it was never sent.
-                    replay.settle_rename(receipt.path)
+                    with settled():
+                        receipt.save(**(receipt.data | {"attempted": sorted(attempted | {calls[call_id]})}))
             wait = TOOL_REPLY_S + _reply_bytes(output) / TOOL_REPLY_BYTES_S
             try:
                 with request_deadline(time.monotonic() + wait):

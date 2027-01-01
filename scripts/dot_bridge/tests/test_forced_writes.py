@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -29,6 +30,8 @@ def record_forced(monkeypatch, rows):
 
     def fsync(fd):
         frame = sys._getframe(1)
+        if frame.f_code.co_name == "_force_folder":
+            frame = None  # The folder of a renamed file, not its content.
         while frame and frame.f_code.co_name != "atomic_write_bytes":
             frame = frame.f_back
         path = frame and frame.f_locals["path"]
@@ -61,7 +64,7 @@ def test_an_answer_forces_each_record_once_for_each_step(h, clock, monkeypatch):
     names = Counter(name for name, _ in forced)
     # Not forced: the copy of the registry, the marker of the access log and a repeated "this model works".
     assert "registry.json.bak" not in names and "worker-model-health.json" not in names
-    assert names[None] == 1  # The rename of the receipt that says "sent".
+    assert names[None] == (0 if os.name == "nt" else 1)  # The folder, for the rename that says "sent".
     # Before the submission, after it, and with the finished answer.
     assert names["bindings"] == 3 and names["replay"] == 5
     # What says "sent" and "owned" is on the disk before the submission.
@@ -72,6 +75,7 @@ def test_an_answer_forces_each_record_once_for_each_step(h, clock, monkeypatch):
 
 
 def record_renames(monkeypatch, steps):
+    """Each rename, each force of a folder, and on Windows each move that waits for the disk."""
     replace, force = os.replace, os.fsync
 
     def renamed(src, dst, **options):
@@ -85,12 +89,23 @@ def record_renames(monkeypatch, steps):
 
     monkeypatch.setattr(os, "replace", renamed)
     monkeypatch.setattr(os, "fsync", forced)
+    if os.name == "nt":
+        through = fileio._move_through
+
+        def moved(src, dst):
+            through(src, dst)
+            steps.append(("renamed", Path(dst)))
+            steps.append(("through", Path(dst)))
+
+        monkeypatch.setattr(fileio, "_move_through", moved)
 
 
 def outlives_a_power_cut(steps, wanted):
-    """The last rename of this record is on the disk: a later force took its folder, or on Windows the file."""
+    """The last rename of this record is on the disk: a later force took its folder, or Windows moved it through."""
     number, path = [(n, what) for n, (kind, what) in enumerate(steps) if kind == "renamed" and wanted(what)][-1]
-    found = (path if os.name == "nt" else path.parent).stat()
+    if os.name == "nt":
+        return ("through", path) in steps[number:]
+    found = path.parent.stat()
     return ("forced", (found.st_dev, found.st_ino)) in steps[number:]
 
 
@@ -168,22 +183,33 @@ def test_a_started_codex_worker_outlives_a_power_cut_before_the_submission(tmp_p
 def test_a_rename_that_cannot_be_forced_leaves_the_request_unsent(tmp_path, monkeypatch):
     receipt = replay.Receipt(tmp_path / "receipt.json")
     receipt.save(state="submitting", phase="prepared", created_at=1)
-    monkeypatch.setattr(replay, "settle_rename", Mock(side_effect=PermissionError("another program has it open")))
-    with pytest.raises(PermissionError):
+    step = "_move_through" if os.name == "nt" else "_force_folder"
+    monkeypatch.setattr(fileio, step, Mock(side_effect=OSError(errno.EIO, "disk")))
+    with pytest.raises(OSError, match="disk"):
         receipt.dispatch()
     saved = json.loads(receipt.path.read_text(encoding="utf-8"))
     assert saved["phase"] == receipt.data["phase"] == "prepared" and "client_message_id" not in saved
 
 
-@pytest.mark.parametrize("answer", [errno.EINVAL, errno.EBADF])
+@pytest.mark.skipif(os.name == "nt", reason="Windows settles the move itself")
+@pytest.mark.parametrize("answer", [errno.EINVAL, errno.EBADF, errno.EIO])
 def test_a_folder_that_cannot_be_forced_stops_nothing_and_a_broken_disk_does(tmp_path, monkeypatch, answer):
-    path = tmp_path / "record"
-    path.write_text("x")
     monkeypatch.setattr(os, "fsync", Mock(side_effect=OSError(answer, "not here")))
-    fileio.settle_rename(path)
-    monkeypatch.setattr(os, "fsync", Mock(side_effect=OSError(errno.EIO, "disk")))
-    with pytest.raises(OSError, match="disk"):
-        fileio.settle_rename(path)
+    with pytest.raises(OSError) if answer == errno.EIO else nullcontext():
+        fileio._force_folder(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the flag of a Windows call")
+def test_windows_moves_a_settled_file_through_to_the_disk(tmp_path, monkeypatch):
+    path, flags, load = tmp_path / "record", [], fileio._move_through
+    monkeypatch.setattr(fileio, "_move_through", lambda src, dst: flags.append("through") or load(src, dst))
+    fileio.atomic_write_text(path, "one")
+    assert not flags
+    with fileio.settled():
+        fileio.atomic_write_text(path, "two")
+    assert flags == ["through"] and path.read_text() == "two" and list(tmp_path.iterdir()) == [path]
+    with pytest.raises(FileNotFoundError):
+        load(tmp_path / "missing", path)
 
 
 def test_the_copy_of_the_registry_follows_each_owner_and_is_forced(tmp_path, monkeypatch):

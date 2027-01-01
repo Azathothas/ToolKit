@@ -693,7 +693,7 @@ def test_a_client_that_left_in_the_middle_has_no_answer(enabled):
 
 
 @pytest.mark.parametrize("patience", [1, 30], ids=["gives up", "waits"])
-def test_a_client_without_a_stream_that_gives_up_has_no_answer(enabled, patience):
+def test_a_client_without_a_stream_that_gives_up_has_no_answer(enabled, monkeypatch, patience):
     """A library with a timeout closes the connection, and the answer is written into nowhere. Then it asks again."""
     r, asb = enabled, enabled.h.asb
     answer = asb.script
@@ -704,6 +704,17 @@ def test_a_client_without_a_stream_that_gives_up_has_no_answer(enabled, patience
         return []
 
     asb.script = script
+    handler = r.h.server.RequestHandlerClass
+    send, first = handler._send_json, []
+
+    def accepted(self, status, *args, **kwargs):
+        # The system takes all bytes of an answer, also if the other side has closed the connection already.
+        if patience == 1 and status == 200 and not first:
+            first.append(True)
+            self.wfile = Mock(write=len)
+        send(self, status, *args, **kwargs)
+
+    monkeypatch.setattr(handler, "_send_json", accepted)
     body, head = dict(model=DOT_MODEL, input="hello", stream=False), {"Authorization": "Bearer " + TOKEN}
     # A new connection for each request, and it closes at once after a complete answer.
     try:
