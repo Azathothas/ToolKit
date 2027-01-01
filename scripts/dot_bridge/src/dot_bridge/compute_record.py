@@ -509,8 +509,11 @@ def env_names(home):
         return None
 
 
+NOTE = ".work"
+
+
 def note_path(path):
-    return Path(path).with_suffix(".work")
+    return Path(path).with_suffix(NOTE)
 
 
 @contextmanager

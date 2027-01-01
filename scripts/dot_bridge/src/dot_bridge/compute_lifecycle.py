@@ -45,7 +45,7 @@ from .compute_errors import (
     told,
 )
 from .compute_fleet_mark import spare
-from .compute_record import clock_text, describe, holder, note_path, quiet_deadline, soon_text, step
+from .compute_record import NOTE, clock_text, describe, holder, quiet_deadline, soon_text, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvExpiredError, redact_text
 from .runtime_env import CLOCK_SKEW_TTL_SECONDS, recent_service_time, server_clock_offset
@@ -1869,8 +1869,7 @@ def projection(
         )
     from . import lease_space
 
-    warned = lease_space.marker(home, worker)
-    if (names is None or warned.name in names) and warned.exists():
+    if (names is None or worker + lease_space.MARK in names) and lease_space.marker(home, worker).exists():
         out["warning"] = " ".join(
             filter(
                 None, (out.get("warning"), "The PC could not record a lease renewal. Check the lease journal volume.")
@@ -1923,8 +1922,9 @@ def projection(
         out["warning"] = " ".join(filter(None, (out.get("warning"), finding["text"])))
     if found := [*compute_machine.warnings(out["machine"], out["name"] or worker), *route_warnings(member, now)]:
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
-    lock = home / ".dot_bridge" / "env" / (worker + ".lock")
-    if (names is None or note_path(lock).name in names) and (work := holder(lock)):
+    if (names is None or worker + NOTE in names) and (
+        work := holder(home / ".dot_bridge" / "env" / (worker + ".lock"))
+    ):
         out["work"] = {**work, "since": utc(work["since"])}
     if member.get("replacement_old"):
         from .compute_replace_old import status as old_status

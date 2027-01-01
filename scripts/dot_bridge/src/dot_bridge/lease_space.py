@@ -17,8 +17,11 @@ WRITE_ERRORS = (*CAPACITY_ERRORS, errno.EIO)
 IO_MESSAGE = "WARNING: The PC could not write the lease journal. Check the lease journal volume for I/O errors."
 
 
+MARK = ".renewal-warning"
+
+
 def marker(home, worker):
-    return home / ".dot_bridge" / "env" / (worker + ".renewal-warning")
+    return home / ".dot_bridge" / "env" / (worker + MARK)
 
 
 def failed(home, worker, number=errno.ENOSPC):
@@ -38,7 +41,7 @@ def warn(home):
     if not folder.is_dir():
         return
     with suppress(OSError):
-        if any(folder.glob("*.renewal-warning")):
+        if any(folder.glob("*" + MARK)):
             print(
                 "WARNING: The PC could not record a lease renewal. Free space or repair the lease journal volume.",
                 file=sys.stderr,
