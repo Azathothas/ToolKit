@@ -91,3 +91,11 @@ def test_a_kept_lease_that_is_left_out_has_a_line(tmp_path, monkeypatch, capsys,
     code, calls, out = run(tmp_path, monkeypatch, capsys, EXTENDED, **fields)
     (row,) = json.loads(out)["machines"]
     assert code == 0 and not calls and row["skipped"] and said in row["detail"]
+
+
+def test_an_old_cached_grant_cannot_hide_a_sign_in_failure(tmp_path, monkeypatch, capsys):
+    refused = {"reason": "reauth_required", "error_class": "definitive_refusal"}
+    code, calls, out = run(tmp_path, monkeypatch, capsys, refused, grant=-3600)
+    (row,) = json.loads(out)["machines"]
+    assert calls == [HANDLE] and code == 1
+    assert row["reason"] == "reauth_required" and not row.get("skipped")

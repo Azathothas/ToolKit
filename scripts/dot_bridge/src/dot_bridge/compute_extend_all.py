@@ -6,7 +6,7 @@ from .asb import AsbClient
 from .auth import AuthManager
 from .backend import DotsBackendClient
 from .compute_admission import prefix
-from .compute_draft import grant_ended, other_build, service_time
+from .compute_draft import other_build, service_time
 from .compute_session import alias_of
 from .env_access import Environments
 from .msys_paths import bridge_command
@@ -90,9 +90,9 @@ def extend_kept(context, args):
             ):
                 batch, _ = life.for_each(Environments(home, backend, asb), list(names), extend)
             for handle, result in zip(names, batch["machines"], strict=True):
-                # A grant that is over and an answer that will not change: nothing is left to save.
-                if result["exit_code"] and grant_ended(rows[handle]) and result.get("error_class") != "transient":
-                    why = f"it has expired ({result.get('reason')})."
+                # Only the live result can establish expiry, even if the recorded grant is in the past.
+                if result["exit_code"] and result.get("reason") in ("lease_expired", "machine_deleted"):
+                    why = result.get("detail") or result["reason"]
                     results.append(skipped(profile, names[handle], handle, why))
                     continue
                 results.append({**result, "handle": handle, "name": f"{profile}/{names[handle]}"})
