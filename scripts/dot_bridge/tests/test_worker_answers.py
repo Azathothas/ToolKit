@@ -9,6 +9,16 @@ from test_round3_core import dispatcher as dispatcher
 from dot_bridge import dot_limits
 
 
+def test_a_worker_without_arguments_may_say_null(dispatcher):
+    """Clients send null for a tool that needs no arguments, and it has always counted as none."""
+    d, _ = dispatcher
+    request = dict(id=1, method="tools/call", params={"name": "worker_list"})
+    for params in ({}, {"arguments": None}, {"arguments": {}}):
+        assert "result" in d.handle_message({**request, "params": {**request["params"], **params}})
+    request["params"]["arguments"] = []
+    assert d.handle_message(request)["error"]["code"] == -32602
+
+
 @pytest.mark.parametrize("action", ["spawn", "send"])
 def test_known_limit_refuses_before_acceptance(dispatcher, tmp_path, action):
     d, bundle = dispatcher
@@ -147,16 +157,6 @@ def test_fork_capacity_excludes_workers_past_fork(dispatcher, monkeypatch):
     )
     monkeypatch.setattr(d.team, "_fork_limit", lambda: 2)
     assert d.team._fork_capacity([row], {"batch": list(states)}) == {"limit": 2, "running_now": 2, "queued": 1}
-
-
-def test_call_arguments_may_be_omitted_but_must_be_an_object(dispatcher):
-    d, _ = dispatcher
-    params = {"name": "worker_list"}
-    request = dict(id=1, method="tools/call", params=params)
-    assert "result" in d.handle_message(request)
-    for value in (None, []):
-        params["arguments"] = value
-        assert d.handle_message(request)["error"]["code"] == -32602
 
 
 def test_unknown_tool_points_to_discovery(dispatcher):
