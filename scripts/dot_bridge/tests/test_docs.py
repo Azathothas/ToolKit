@@ -831,3 +831,23 @@ def test_gateway_guide_shows_pause_preview_credit_scope_and_undo():
     assert "--credits dot" in guide and "--credits codex" in guide
     assert "--allow-last" in guide and "gateway status" in guide
     assert "dot_bridge gateway share resume --account PROFILE" in guide
+
+
+def test_editor_save_between_rename_attempts(tmp_path, monkeypatch):
+    documentation.refresh(tmp_path)
+    path = tmp_path / "skills/dot-bridge/SKILL.md"
+    path.write_text("first edit")
+    replace = Path.replace
+
+    def busy(source, target):
+        if target == path and path.read_text() == "first edit":
+            path.write_text("latest edit")
+            error = PermissionError()
+            error.winerror = 5
+            raise error
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", busy)
+    with pytest.raises(ValidationError, match="changed while staging"):
+        documentation.refresh(tmp_path, force=True)
+    assert path.read_text() == "latest edit"

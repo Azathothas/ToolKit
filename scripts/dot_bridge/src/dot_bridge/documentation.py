@@ -103,10 +103,10 @@ def reconcile(
                 tmp.write(data)
             if snapshot(staged) != data:
                 raise ValueError(f"Staging failed for {path}")
-            if previous is not ... and (linked(path) or linked(path.parent) or snapshot(path) != previous):
-                raise ValueError(f"{path.name} changed while staging")
             # Windows refuses the rename while a scanner or reader holds either file.
             for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, None):
+                if previous is not ... and (linked(path) or linked(path.parent) or snapshot(path) != previous):
+                    raise ValueError(f"{path.name} changed while staging")
                 try:
                     staged.replace(path)
                     break
