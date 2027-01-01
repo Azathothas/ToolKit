@@ -807,15 +807,25 @@ class Collection:
         if others:  # They can run programs, so the restore does not put them into force.
             self.extra(repo, name, b"\0".join(others) + b"\0")
 
-    def collect_includes(self):
+    def collect_includes(self, waiting):
         """Screen included settings only where the survey would otherwise collect a file."""
         candidates = {*self.scan["loose"], *self.scan["told"], *self.private}
+        # The survey only searches dependency trees for repositories. Git enumerates their files later.
+        worktrees = {repo for repo, row in waiting if not row["bare"]}
+        repositories = {Path(row["path"]) for row in self.scan["repos"]}
         occupied = set(self.private.values())
         while self.includes:
             path, repo = self.includes.popitem()
             if path in self.included:
                 continue
-            if path in candidates and not self.exclusion(path):
+            candidate = path in candidates
+            if not candidate and (tree := next((p for p in path.parents if p in repositories), None)) in worktrees:
+                candidate = (
+                    ".git" not in path.relative_to(tree).parts
+                    and not self.inside_remade(path.parent, tree)
+                    and path.is_file()
+                )
+            if candidate and not self.exclusion(path):
                 try:
                     info, data = read_included_settings(path, FILE_LIMIT)
                     name = f"git-config-include-{len(self.included) + 1}"
@@ -1181,7 +1191,7 @@ class Collection:
         if not self.scan["credentials"]:
             self.includes.update(omitted_includes(self.scan, self.git))
         if self.includes:
-            self.collect_includes()
+            self.collect_includes(waiting)
         for repo, row in waiting:
             if not row["bare"]:
                 try:

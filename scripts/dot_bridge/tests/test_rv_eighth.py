@@ -266,3 +266,12 @@ def test_a_save_of_an_earlier_head_goes_on_and_comes_back(machine, end, tmp_path
     subprocess.run([machine.dest / "restore.sh", again, before], check=True, capture_output=True)
     assert listing(again / "workspace/app") == listed
     print("RESTORED", len(listed), "files of", before[:12])
+
+
+def test_included_settings_in_a_retained_dependency_worktree(machine, end, tmp_path):
+    clone = pushed(venv(machine.work / "app") / "lib")
+    (clone / "preferences").write_text("[user]\n\tname = Local preference\n")
+    git(clone, "config", "include.path", "../preferences")
+    ended, saved, rows = end()
+    assert ended and repos(saved)
+    assert b"Local preference" in everything(restored(machine, tmp_path))
