@@ -898,3 +898,35 @@ def test_profile_move_drains_watcher_started_before_first_publication(tmp_path, 
         watching.result(timeout=5)
     assert destination.is_dir() and not home.exists()
     assert not (destination / ".dot_bridge" / "podssh" / "active.json").exists()
+
+
+def test_live_024_watcher_keeps_its_pool_during_upgrade(admitted, tmp_path, monkeypatch):  # noqa: F811
+    import runpy
+    import history
+
+    manager, worker, row = admitted
+    path = "src/dot_bridge/podssh_pool.py"
+    history.unpack(tmp_path / "old", "dot-bridge-v0.2.4", path)
+    prior = runpy.run_path(str(tmp_path / "old" / path), run_name="dot_bridge.prior_pool")
+    calls = []
+    generation = pool.generation
+    fake_pool(monkeypatch, calls)
+    monkeypatch.setattr(pool, "generation", generation)
+    exe = tmp_path / "mux"
+    exe.touch()
+    service = pool.Pool(manager.home, exe)
+    token = "a" * 32
+    (service.root / token).mkdir(parents=True)
+    registry = dict(
+        token=token,
+        version=str(exe),
+        generation=prior["generation"](exe),
+        watcher=pool.identity(os.getpid()),
+        owners=[],
+        machines={},
+    )
+    pool.write(service.path, registry)
+    identity = login.binding(manager.home, worker, row, "portal", False)
+    with pytest.raises(login.Unavailable):
+        service.reserve(worker, "portal", False, identity, [], True)
+    assert not calls and pool.read(service.path)["machines"] == {}

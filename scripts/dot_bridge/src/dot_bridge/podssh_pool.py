@@ -30,7 +30,9 @@ MAX_PENDING = 64
 
 def generation(exe):
     info = exe.stat()
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    # The watcher and its clients must also agree on the login binding. Both
+    # releases can use the same mux executable while hashing different fields.
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, 2]
 
 
 def identity(pid):
