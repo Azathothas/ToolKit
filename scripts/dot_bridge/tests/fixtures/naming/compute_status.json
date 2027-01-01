@@ -26,11 +26,11 @@
     "content": [
       {
         "type": "text",
-        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument. It takes lease, verbose."
       }
     ],
     "structuredContent": {
-      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "error": "Unknown option arguments.unexpected_fixture_argument. It takes lease, verbose.",
       "code": "validation_error",
       "error_code": "validation_error"
     },

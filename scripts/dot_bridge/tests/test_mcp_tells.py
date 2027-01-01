@@ -90,10 +90,17 @@ def test_the_folder_for_uploads_is_shown_before_a_path_is_chosen(server, tmp_pat
 
 @pytest.mark.parametrize("tool_set", ["full", "compute"])
 def test_each_env_tool_names_the_targets_that_it_takes(server, tool_set):
-    tools = {k: v["inputSchema"]["properties"] for k, v in listing(server(tool_set=tool_set)).items()}
-    with_pc = {k for k, v in tools.items() if "pc" in v.get("target", {}).get("enum", ())}
-    assert with_pc == {"env_status", "env_info"}
-    assert tools["env_ls"]["target"]["enum"] == ["dot-workspace"]
+    from dot_bridge.env_access import PC_VERBS
+
+    told = {
+        name: tool["inputSchema"]["properties"]["target"]["description"]
+        for name, tool in listing(server(tool_set=tool_set)).items()
+        if "target" in tool["inputSchema"]["properties"]
+    }
+    assert {"env_ls", "env_read", "env_exec", "env_push"} <= told.keys()
+    for name, text in told.items():
+        if name.removeprefix("env_") not in PC_VERBS:
+            assert "pc: env_status, env_info only" in text, name
 
 
 @pytest.mark.parametrize(

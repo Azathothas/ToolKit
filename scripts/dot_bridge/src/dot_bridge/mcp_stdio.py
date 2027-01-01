@@ -2693,16 +2693,8 @@ ENV_TARGET_PROPS: dict[str, Any] = {
     "target": {
         "type": "string",
         "enum": ["dot-workspace", "pc"],
-        "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.",
-    },
-}
-# The tools that run something or touch files. The linked PC takes none of them (env_access.PC_VERBS).
-ENV_WORK_PROPS: dict[str, Any] = {
-    **ENV_TARGET_PROPS,
-    "target": {
-        "type": "string",
-        "enum": ["dot-workspace"],
-        "description": "The Dot's own cloud workspace (explicit opt-in).",
+        # env_access.PC_VERBS. The value stays in every schema: it is an old one, and the refusal says why.
+        "description": "dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.",
     },
 }
 ENV_CAP_PROP = {
@@ -2994,7 +2986,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
             "Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout "
             "and stderr (capped).",
             {
-                **ENV_WORK_PROPS,
+                **ENV_TARGET_PROPS,
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                 "cwd": {"type": "string", "description": "Absolute directory (worker default /workspace)."},
                 "timeout_ms": {
@@ -3012,7 +3004,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
         ToolSpec(
             "env_read",
             "Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).",
-            {**ENV_WORK_PROPS, "path": {"type": "string"}, "output_bytes_cap": ENV_CAP_PROP},
+            {**ENV_TARGET_PROPS, "path": {"type": "string"}, "output_bytes_cap": ENV_CAP_PROP},
             ("path",),
             ro,
             dot_workspace(h_read),
@@ -3022,7 +3014,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
             "Write one file in a cloud environment (text or data_base64). Written through a partial file, "
             "verified by sha256, then renamed into place.",
             {
-                **ENV_WORK_PROPS,
+                **ENV_TARGET_PROPS,
                 "path": {"type": "string"},
                 "text": {"type": "string"},
                 "data_base64": {"type": "string"},

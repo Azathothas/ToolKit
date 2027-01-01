@@ -23,11 +23,11 @@
     "content": [
       {
         "type": "text",
-        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument. It takes dot, include_cloud, include_shareable_computers, profile, include_personal."
       }
     ],
     "structuredContent": {
-      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "error": "Unknown option arguments.unexpected_fixture_argument. It takes dot, include_cloud, include_shareable_computers, profile, include_personal.",
       "code": "validation_error",
       "error_code": "validation_error"
     },

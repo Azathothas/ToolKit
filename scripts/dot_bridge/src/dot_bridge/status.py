@@ -338,7 +338,8 @@ def step_after(exc, prog):
         return {"command": command}
     if isinstance(exc, ProfileIsolationError) and str(exc).startswith("Unknown profile "):
         return {"command": "dot_bridge profiles"}
-    return {"command": f"{prog} --help"} if isinstance(exc, ValidationError) else None
+    # A kind of its own, such as a file that is too large, is no wrong argument of this command line.
+    return {"command": f"{prog} --help"} if type(exc) is ValidationError else None
 
 
 def run_status(args):

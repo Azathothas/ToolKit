@@ -61,11 +61,11 @@
     "content": [
       {
         "type": "text",
-        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument.\nerror_stage=validation correlation_id=acacacacacacacacacacacac"
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument. It takes expected_generation_id, compact, mine, name, generation_id, current.\nerror_stage=validation correlation_id=acacacacacacacacacacacac"
       }
     ],
     "structuredContent": {
-      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "error": "Unknown option arguments.unexpected_fixture_argument. It takes expected_generation_id, compact, mine, name, generation_id, current.",
       "code": "validation_error",
       "error_code": "validation_error",
       "correlation_id": "acacacacacacacacacacacac",

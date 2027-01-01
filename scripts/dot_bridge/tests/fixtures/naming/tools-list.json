@@ -1689,9 +1689,10 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace"
+              "dot-workspace",
+              "pc"
             ],
-            "description": "The Dot's own cloud workspace (explicit opt-in)."
+            "description": "dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only."
           },
           "argv": {
             "type": "array",
@@ -1742,9 +1743,10 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace"
+              "dot-workspace",
+              "pc"
             ],
-            "description": "The Dot's own cloud workspace (explicit opt-in)."
+            "description": "dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only."
           },
           "path": {
             "type": "string"
@@ -1781,9 +1783,10 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace"
+              "dot-workspace",
+              "pc"
             ],
-            "description": "The Dot's own cloud workspace (explicit opt-in)."
+            "description": "dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only."
           },
           "path": {
             "type": "string"
@@ -1823,7 +1826,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only."
+            "description": "dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only."
           }
         },
         "additionalProperties": false
@@ -1848,9 +1851,10 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace"
+              "dot-workspace",
+              "pc"
             ],
-            "description": "The Dot's own cloud workspace (explicit opt-in)."
+            "description": "dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only."
           },
           "path": {
             "type": "string"
@@ -1881,9 +1885,10 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace"
+              "dot-workspace",
+              "pc"
             ],
-            "description": "The Dot's own cloud workspace (explicit opt-in)."
+            "description": "dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only."
           },
           "local": {
             "type": "string",
@@ -1919,9 +1924,10 @@
           "target": {
             "type": "string",
             "enum": [
-              "dot-workspace"
+              "dot-workspace",
+              "pc"
             ],
-            "description": "The Dot's own cloud workspace (explicit opt-in)."
+            "description": "dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only."
           },
           "remote": {
             "type": "string"

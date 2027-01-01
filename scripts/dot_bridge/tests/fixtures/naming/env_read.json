@@ -27,11 +27,11 @@
     "content": [
       {
         "type": "text",
-        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument. It takes worker, target, path, output_bytes_cap."
       }
     ],
     "structuredContent": {
-      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "error": "Unknown option arguments.unexpected_fixture_argument. It takes worker, target, path, output_bytes_cap.",
       "code": "validation_error",
       "error_code": "validation_error"
     },

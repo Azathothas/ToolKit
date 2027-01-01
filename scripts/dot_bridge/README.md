@@ -6101,13 +6101,13 @@ Required inputs are `argv`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"target":{"description":"The Dot's own cloud workspace (explicit opt-in).","enum":["dot-workspace"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
+{"annotations":{},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
 ```
 
 ### env_history
@@ -6161,13 +6161,13 @@ Required inputs are `path`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List a directory in a cloud environment.","inputSchema":{"additionalProperties":false,"properties":{"path":{"type":"string"},"target":{"description":"The Dot's own cloud workspace (explicit opt-in).","enum":["dot-workspace"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_ls"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List a directory in a cloud environment.","inputSchema":{"additionalProperties":false,"properties":{"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_ls"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"List a directory in a cloud environment.","inputSchema":{"additionalProperties":false,"properties":{"path":{"type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_ls"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"List a directory in a cloud environment.","inputSchema":{"additionalProperties":false,"properties":{"path":{"type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_ls"}
 ```
 
 ### env_pull
@@ -6181,13 +6181,13 @@ Required inputs are `remote, local`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"The Dot's own cloud workspace (explicit opt-in).","enum":["dot-workspace"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{},"description":"Download in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"remote":{"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
+{"annotations":{},"description":"Download in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"remote":{"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
 ```
 
 ### env_push
@@ -6201,13 +6201,13 @@ Required inputs are `local, remote`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"The Dot's own cloud workspace (explicit opt-in).","enum":["dot-workspace"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{},"description":"Upload in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"remote":{"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
+{"annotations":{},"description":"Upload in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"remote":{"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
 ```
 
 ### env_read
@@ -6221,13 +6221,13 @@ Required inputs are `path`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"target":{"description":"The Dot's own cloud workspace (explicit opt-in).","enum":["dot-workspace"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
 ```
 
 ### env_start
@@ -6261,7 +6261,7 @@ Required inputs are `none`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Status, phase, shell and working directory of a cloud environment (also target=pc).","inputSchema":{"additionalProperties":false,"properties":{"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_status"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Status, phase, shell and working directory of a cloud environment (also target=pc).","inputSchema":{"additionalProperties":false,"properties":{"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_status"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
@@ -6301,13 +6301,13 @@ Required inputs are `path`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"target":{"description":"The Dot's own cloud workspace (explicit opt-in).","enum":["dot-workspace"],"type":"string"},"text":{"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"text":{"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace"],"type":"string"},"text":{"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
+{"annotations":{},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"text":{"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
 ```
 
 ### worker_adopt

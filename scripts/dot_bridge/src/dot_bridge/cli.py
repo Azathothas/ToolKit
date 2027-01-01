@@ -3628,10 +3628,8 @@ def _no_folder(path) -> str | None:
 
 def _result_root(option, path):
     """Checked here, where its option has a name. The server looks again before each use."""
-    from .result_files import ResultFileError
-
     if path and (why := _no_folder(path)):
-        raise ResultFileError(f"{option}: {path} {why}. Name an existing folder.")
+        raise ValidationError(f"{option}: {path} {why}. Name an existing folder.", code="result_file_refused")
     return Path(path) if path else None
 
 

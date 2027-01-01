@@ -1283,7 +1283,7 @@ def _history(dispatcher, ctx, limit):
 
 def env_parity_specs(dispatcher, tool_spec, ro, destructive):
     """env_ls, env_push, env_pull, env_info and env_history: the env CLI verbs of the same names."""
-    from .mcp_stdio import ENV_TARGET_PROPS, ENV_WORK_PROPS, _env_access
+    from .mcp_stdio import ENV_TARGET_PROPS, _env_access
 
     def access(args, ctx):
         http_owner(dispatcher, ctx)
@@ -1310,7 +1310,7 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         tool_spec(
             "env_ls",
             "List a directory in a cloud environment.",
-            {**ENV_WORK_PROPS, "path": {"type": "string"}},
+            {**ENV_TARGET_PROPS, "path": {"type": "string"}},
             ("path",),
             ro,
             h_ls,
@@ -1318,7 +1318,7 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         tool_spec(
             "env_push",
             "Upload in chunks and verify SHA-256.",
-            {**ENV_WORK_PROPS, "local": LOCAL, "remote": {"type": "string"}},
+            {**ENV_TARGET_PROPS, "local": LOCAL, "remote": {"type": "string"}},
             ("local", "remote"),
             destructive,
             h_push,
@@ -1327,7 +1327,7 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
             "env_pull",
             "Download in chunks and verify SHA-256.",
             {
-                **ENV_WORK_PROPS,
+                **ENV_TARGET_PROPS,
                 "remote": {"type": "string"},
                 "local": LOCAL,
                 "force": {"type": "boolean"},
