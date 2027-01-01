@@ -705,3 +705,28 @@ for _ in $(seq 100); do [ ! -e "$R/began" ] || break; sleep 0.1; done
 """
     code, said = bash(vm, body)
     assert code == 0, said
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_router_that_cannot_join_leaves_a_strict_guest_running(vm, strict):
+    """The router dies while its only way is down. It is tried again until the way is back."""
+    (vm / "answers").touch()
+    fallback = ', "fallback": false' if strict else ""
+    (vm / "podnet-net.env").write_text('{"https_proxy": "", "via": "warp"%s}' % fallback)
+    (vm / "router").write_text('[ ! -e "$DOT_BRIDGE_GUEST_HOME"/down ] || exit 69\n' + ROUTER)
+    body = """
+AWAY=1
+touch "$W"/seed/rw/alive; (while sleep 0.5; do touch "$W"/seed/rw/alive; done) &
+(sleep 2; touch "$W"/down; kill -KILL "$(cat "$R"/passt.pid)"; sleep 4
+ ! runs "$(cat "$R"/linux.pid)" || echo "the guest goes on"; rm "$W"/down; sleep 8
+ runs "$(cat "$R"/passt.pid)" && echo "the router is back"; touch "$R"/stop; kill -KILL "$(cat "$R"/linux.pid)") &
+machine || true
+[ ! -e "$R"/why ] || cat "$R"/why
+"""
+    code, said = bash(vm, body, timeout=40)
+    assert code == 0, said
+    if strict:
+        assert "the guest goes on" in said and "the router is back" in said, said
+        assert "is tried again in 1 s" in said and "tried again in 2 s" in said and "has its network again" in said
+    else:
+        assert "the guest goes on" not in said and "the network program ended" in said, said

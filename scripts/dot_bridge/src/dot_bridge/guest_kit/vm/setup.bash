@@ -335,7 +335,7 @@ watch() {                                                           # in the bac
 }
 
 answers() { timeout 12 bash -c "exec 3<>/dev/tcp/$loopback/$(conf ssh_port) && read -r -n 4 -t 10 -u 3 b && [ \"\$b\" = SSH- ]" 2>/dev/null; }      # the banner of sshd: the network program takes the connection for a dead machine, too
-SILENT=120 FIRST=600 DISK=600 LOOK=5 JOIN=60                          # seconds: without a sign of life; before the first one; for a machine that waits for the disk; between two looks; for a guest to find its new network program
+SILENT=120 FIRST=600 DISK=600 LOOK=5 JOIN=60 AWAY=60                  # seconds: without a sign of life; before the first one; for a machine that waits for the disk; between two looks; for a guest to find its new network program; before a router that could not join is tried again
 # What the machine says about itself: rw/state of an image with version 2 of the seed, rw/alive and rw/end of one with version 1. A file that is
 # older than $W/life, the start of the kernel, is of the life before: nothing is deleted before a start, so that the image can tell how that one ended.
 told() { [ "$W/seed/rw/$1" -nt "$W"/life ]; }
@@ -409,12 +409,18 @@ if verb == 'end':
 P
 }
 guard() {                                                           # PID: stays with one life of the machine and ends it when it hangs, writes why into $R/why
-  local p=$1 net begun last limit quiet looks=0 told=0; begun=$(date +%s); net=$(cat "$R"/passt.pid)
+  local p=$1 net begun last limit quiet looks=0 told=0 due=0 pause=$AWAY; begun=$(date +%s); net=$(cat "$R"/passt.pid)
   finish() { echo "$1" > "$R"/why; echo "$(date -u +%FT%TZ) $1: it is started again"; lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "$1" || true; kill -"$2" "$p" 2>/dev/null || true; }
   while sleep "$LOOK" && runs "$p"; do                              # it outlives a supervisor that is killed, and then nobody collects these
     if grep -qa "Kernel panic - not syncing" "$R"/console; then sleep "$LOOK"; finish "the guest kernel panicked" KILL; return 0; fi
     if ! runs "$net" && [ ! -e "$R"/stop ]; then                      # without it the kernel powers off in order on a TERM
-      if rejoin "$p"; then net=$(cat "$R"/passt.pid); continue; fi; [ ! -e "$R"/stop ] || return 0
+      [ $SECONDS -ge $due ] || continue
+      if rejoin "$p"; then net=$(cat "$R"/passt.pid); pause=$AWAY; continue; fi; [ ! -e "$R"/stop ] || return 0
+      # Without fallback, a router that cannot join says nothing against the guest: it goes on, the router is tried again.
+      if [ "$(engine)" != qemu ] && grep -qs '"fallback": false' "$W"/podnet-net.env && ! runs "$(cat "$R"/passt.pid 2>/dev/null || echo 0)"; then
+        rm -f "$R"/why "$R"/router; unset rejoined; echo "$(date -u +%FT%TZ) the network program is tried again in $pause s, and the guest goes on"
+        due=$((SECONDS + pause)); [ $pause -ge $((AWAY * 8)) ] || pause=$((pause * 2)); continue
+      fi
       finish "the network program ended" TERM; for _ in $(seq 60); do runs "$p" || return 0; sleep 1; done; kill -KILL "$p" 2>/dev/null || true; return 0
     fi
     last=$(sign) limit=$SILENT; [ -n "$last" ] || last=$begun limit=$FIRST; [ "$(word)" != starting ] || limit=$FIRST
