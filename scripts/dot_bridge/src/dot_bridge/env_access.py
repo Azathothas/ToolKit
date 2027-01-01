@@ -216,7 +216,7 @@ def _sha_of(text: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
-def upload_file(service, env, path, data, write, timeout=300):
+def upload_file(service, env, path, data, write, timeout=300, *, private=True):
     """Repeat only the transfer. A lost acknowledgement may hide a complete file."""
     from .upload_slots import upload
     from .upstream import current_deadline, request_deadline
@@ -245,6 +245,11 @@ def upload_file(service, env, path, data, write, timeout=300):
             if result["exit_code"] == 0 and len(lines) == 2 and (digest := _sha_of(lines[1])):
                 if digest == hashlib.sha256(data).hexdigest():
                     return
+                if not private:
+                    raise BridgeError(
+                        "The interrupted upload found different contents. Check the destination before retrying.",
+                        code="input_upload_failed",
+                    )
             elif result["exit_code"] != 2:
                 raise BridgeError(
                     "Could not verify the interrupted upload. Check the destination before retrying.",

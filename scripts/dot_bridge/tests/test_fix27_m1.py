@@ -596,3 +596,30 @@ def test_input_write_recovery(monkeypatch, count, landed):
     assert attempts == [attempts[0]] * (1 if landed else 2)
     assert result["input_route"] == ("archive" if count == 3 else "per_file")
     assert "/workspace/" + READY_MARKER in client.files["env"]
+
+
+def test_input_recovery_preserves_intervening_edit(monkeypatch):
+    from dot_bridge import upload_slots
+    from dot_bridge.errors import AsbRpcError, BridgeError
+
+    monkeypatch.setattr(upload_slots, "PAUSES", (0,))
+    client = EnvAsb()
+    unary = client.unary
+    path = "/workspace/note"
+    writes = []
+
+    def lose_reply(method, request, **kwargs):
+        if method.endswith("/WriteFile") and request["path"] == path:
+            writes.append(path)
+            if len(writes) == 1:
+                unary(method, request, **kwargs)
+                client.files["env"][path] = b"editor save"
+                raise AsbRpcError("lost reply", rpc_code="UNAVAILABLE")
+        return unary(method, request, **kwargs)
+
+    client.unary = lose_reply
+    with pytest.raises(BridgeError):
+        stage(client, [InputFile("note", b"input")])
+    assert writes == [path]
+    assert client.files["env"][path] == b"editor save"
+    assert client.files["env"]["/workspace/" + READY_MARKER].startswith(b"FAILED")

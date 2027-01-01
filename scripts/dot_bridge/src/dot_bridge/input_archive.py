@@ -88,7 +88,11 @@ class InputService(EnvService):
 
         from .env_access import upload_file
 
-        upload_file(self, env_id, path, data, super()._write, timeout)
+        from .input_staging import _current
+
+        upload = _current.get()
+        private = upload is not None and path == upload.archive_path
+        upload_file(self, env_id, path, data, super()._write, timeout, private=private)
 
 
 def upload_archive(service, target, files, remaining, upload):
