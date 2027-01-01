@@ -54,3 +54,23 @@ def test_a_lease_whose_end_has_begun_is_left_alone(tmp_path, monkeypatch, capsys
     (row,) = json.loads(out)["machines"]
     assert code == 0 and not calls
     assert row["skipped"] and row["exit_code"] == 0 and "has begun" in row["detail"]
+
+
+def test_a_replaced_machine_is_skipped_with_its_reason(tmp_path, monkeypatch, capsys):
+    code, calls, out = run(tmp_path, monkeypatch, capsys, EXTENDED, replaced={"at": 1, "unmarked": False})
+    (row,) = json.loads(out)["machines"]
+    assert code == 0 and not calls and row["skipped"] and "replaced" in row["detail"]
+
+
+def test_a_dead_lease_is_skipped_and_no_failure(tmp_path, monkeypatch, capsys):
+    dead = {"reason": "lease_expired", "detail": "Compute lease has expired.", "error_class": "definitive_refusal"}
+    code, calls, out = run(tmp_path, monkeypatch, capsys, dead, grant=-3600, words=())
+    assert code == 0 and calls == [HANDLE]
+    assert "skipped" in out and "expired" in out
+
+
+@pytest.mark.parametrize("grant,error_class", [(3600, "definitive_refusal"), (-3600, "transient")])
+def test_another_failure_stays_one(tmp_path, monkeypatch, capsys, grant, error_class):
+    refused = {"reason": "renewal_refused", "error_class": error_class}
+    code, calls, out = run(tmp_path, monkeypatch, capsys, refused, grant=grant)
+    assert code == 1 and calls == [HANDLE] and not json.loads(out)["machines"][0].get("skipped")
