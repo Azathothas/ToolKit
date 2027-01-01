@@ -368,3 +368,44 @@ def test_the_scheduler_entry_waits_for_the_last_look(service, monkeypatch):
         pass
     compute_autostart.settle(s.m.home)
     assert removed == ["disable"]
+
+
+@pytest.mark.parametrize("end", ["nobody", "a request", "another PC", "down"])
+def test_a_long_lead_renews_no_machine_that_ended(service, end):
+    """`compute keep --renew-below 330m` asks for a renewal almost all the time, and a renewal revives a machine."""
+    s = service
+    row = s.m.record(HANDLE)
+    s.grant = int(time.time()) + 19_000
+    row["compute"].update(grant=s.grant, keep={"set_at": time.time(), "lead_seconds": 19_800})
+    s.m._store(HANDLE, row)
+    renew = lambda: compute_lifecycle.renew(s.m, HANDLE, time.time(), compute_maintenance.VISIT_WORK_S)  # noqa: E731
+    if end == "nobody":
+        assert renew() and s.log == ["resume"]
+        return
+    if end == "another PC":
+        s.phase = "deleted"
+        with pytest.raises(Exception, match="machine"):
+            renew()
+    elif end == "a request":
+        compute_lifecycle.request_retirement(s.m, HANDLE, True)
+        assert not renew()
+    else:
+        s.down(skip_copy=True)
+        assert not renew()
+    assert "resume" not in s.log
+
+
+def test_the_receipt_of_a_strict_guest_has_its_way_and_its_machine(service):
+    """One file ends the machine again and describes its replacement."""
+    from dot_bridge import compute_revive
+
+    s = service
+    row = s.m.record(HANDLE)
+    way = {"net": "podnet", "ram_percent": 80, "via": "warp", "fallback": False}
+    row["compute"]["guest_options"] = way
+    s.m._store(HANDLE, row)
+    s.down(skip_copy=True)
+    s.arrive()
+    assert s.visit(5) and s.phase == "deleted"
+    found = compute_revive.receipt(s.m.home, HANDLE)
+    assert found["replacement_template"]["guest_options"] == way and compute_revive.machine(s.m.home, HANDLE)

@@ -261,7 +261,7 @@ def old_release_runs(f):
 @linux
 @pytest.mark.parametrize("fault", ["the fetch", "the stop"])
 def test_a_restart_that_fails_leaves_the_record_as_the_guest_is(machine, monkeypatch, fault):
-    """A failure before the stop changes nothing, so the timer goes on. After it the guest counts as stopped."""
+    """A failure before the stop changes nothing. After it nobody knows whether the guest runs: the timer starts it."""
     from dot_bridge import compute_draft
 
     f = machine
@@ -292,7 +292,8 @@ def test_a_restart_that_fails_leaves_the_record_as_the_guest_is(machine, monkeyp
     if fault == "the fetch":
         assert after == before and after["admission"] == "admitted" and not (f.root / "actions").exists()
     else:
-        assert after["guest_stopped"] and after["admission"] == "incomplete" and "routes" not in after
+        assert after["guest_stopped"] is False and after["guest_repair_pending"]
+        assert after["admission"] == "incomplete" and "routes" not in after
 
 
 @linux
@@ -492,3 +493,45 @@ def test_a_refused_publication_names_the_command(lease):  # noqa: F811
     with pytest.raises(BridgeError, match="Stale or foreign") as refused:
         compute_draft.verify_publication(lease.m, lease.cfg["id"], lease.cfg, None, cwe.build_spec())
     assert f'configuration update --compute-configuration "{lease.cfg["name"]}"' in str(refused.value)
+
+
+STRICT = {"net": "podnet", "ram_percent": 80, "via": "warp", "fallback": False}
+
+
+@linux
+@pytest.mark.parametrize("action", ["up", "restart"])
+def test_a_strict_guest_with_older_files_stays_strict_when_its_way_is_down(machine, monkeypatch, action):
+    """The timer or a command starts it again with the files of this program, and WARP does not answer."""
+    f = machine
+    old_release_runs(f)
+    body = GUEST_UP.replace(
+        b"    print(json.dumps(told))",
+        b'    if sys.argv[1]!="stop":\n'
+        b'        told={"error":"guest_network_offline"} if (root/"away").exists() else '
+        b'{**told,"network":"podnet","route":"warp"}\n'
+        b"    print(json.dumps(told))",
+    )
+    f.program.files["guest_up.py"] = body
+    monkeypatch.setattr(guest, "KIT_DIGEST", guest.kit_digest({n: sha(b) for n, b in f.program.files.items()}))
+    monkeypatch.setattr(
+        guest,
+        "PREVIOUS_KITS",
+        (
+            guest.kit_digest({n: sha(b) for n, b in {**f.program.files, "guest_up.py": GUEST_UP}.items()}),
+            *guest.PREVIOUS_KITS,
+        ),
+    )
+    f.row["compute"].update(guest_options=dict(STRICT), admitted_at=1, admission="admitted")
+    f.m._store(HANDLE, f.row)
+    (f.root / "away").touch()
+    with pytest.raises(BridgeError) as failed:
+        guest.control(f.m, HANDLE, f.row, action)
+    assert failed.value.details["reason"] == "guest_network_offline" and failed.value.code == "upstream_unavailable"
+    member = f.m.record(HANDLE)["compute"]
+    assert member["guest_options"] == STRICT and member["guest_retry"]["count"] == 1
+    assert member["guest_route"]["way"] == "offline" and f.inbox() == f.program.own
+    (f.root / "away").unlink()
+    guest.record_network(f.row["compute"], guest.control(f.m, HANDLE, f.row, "up"))
+    member = f.row["compute"]
+    assert member["guest_route"]["way"] == "warp" and "guest_retry" not in member
+    assert f.actions()[-1] == ("up", sha(KERNEL)) and member["guest_kernel"] == sha(KERNEL)
