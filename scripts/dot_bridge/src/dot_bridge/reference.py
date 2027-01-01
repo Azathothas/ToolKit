@@ -2257,8 +2257,10 @@ With a limit, a gateway that cannot read or write the count sends nothing on Cod
 In the managed gateway the consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
 in with another account, serves Dot only. `gateway status` names it. Another pool needs the consent again.
 To allow all present members, repeat `gateway configure` with `--allow-codex-credits`.
-After a crash the gateway spends Codex credits only as far as its record and the saved settings both allow it. If its
-record is damaged, it goes on with Dot credits only, also in the mode `subagent`. Start it again to change that.
+A gateway that runs writes its record again if something damages it. If a crash took that memory too, nobody pays with
+something that nobody chose. Codex credits need the record and the saved settings, and Dot credits the saved settings.
+If that leaves nobody, as in the mode `subagent`, the gateway runs and refuses each message. The answer, its log and
+`after_crash` in `gateway status` name the cause and the one command that repairs it.
 In a standalone `serve` the option holds for every member, also for one that joins later.
 Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
 The pool then uses Dot only.

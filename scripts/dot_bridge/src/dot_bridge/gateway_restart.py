@@ -34,6 +34,8 @@ _listener = None
 _controller_pid = None
 # The supervisor did not read the options, so this first worker tells what is wrong or old in them.
 answers_alone = False
+after_crash = None  # What this gateway may not do since a crash, and the way out.
+RECORD_LOOK_S = 1.0
 
 
 class Drain(Exception):
@@ -58,7 +60,7 @@ def _receive_socket(control):
 
 
 def _worker(handle):
-    global _control, _listener, _controller_pid, answers_alone
+    global _control, _listener, _controller_pid, answers_alone, after_crash
     from . import gateway
     from .cli import main
 
@@ -66,6 +68,7 @@ def _worker(handle):
     # Only a first worker, which has the version of its supervisor, gets the last word.
     args, gateway._crashes, replacing, _controller_pid, *alone = json.loads(_control.recv_bytes())
     answers_alone = bool(alone)
+    after_crash = alone[1] if len(alone) > 1 else None
     if replacing:
         _control.send_bytes(str(os.getpid()).encode())
         _listener = _receive_socket(_control)
@@ -167,7 +170,7 @@ def _wait(control, deadline):
 
 
 class Generation:
-    def __init__(self, args, listener, deadline=None, *, alone=False, crashes=0, overrides=None):
+    def __init__(self, args, listener, deadline=None, *, alone=False, crashes=0, overrides=None, note=None):
         self.crashes = crashes
         self.resources = ExitStack()
         try:
@@ -209,7 +212,16 @@ class Generation:
                 )
             self.resources.callback(self._end)
             self.control.send_bytes(
-                json.dumps([args, crashes, listener is not None, os.getpid(), *([True] if alone else [])]).encode()
+                json.dumps(
+                    [
+                        args,
+                        crashes,
+                        listener is not None,
+                        os.getpid(),
+                        *([True] if alone else []),
+                        *([note] if alone and note else []),
+                    ]
+                ).encode()
             )
             if listener is not None:
                 _wait(self.control, deadline)
@@ -305,7 +317,7 @@ def quick(args):
         return supervise(args, alone=True)
 
 
-def _managed_args(root, instance, port, *, saved, crashed=False):
+def _managed_args(root, instance, port, *, saved):
     from .gateway import _read_record, _saved_settings, gateway_settings, require_dot_settings, serve_argv
 
     path = root / "managed.json"
@@ -320,16 +332,12 @@ def _managed_args(root, instance, port, *, saved, crashed=False):
             pass  # Somebody allowed it for the gateway that runs.
         else:
             require_dot_settings(values)  # As at a start: a saved route cannot spend other credits without a new word.
-    if crashed:
-        try:
-            kept = _saved_settings(root.parent) if (root / "gateway-settings.json").is_file() else {}
-        except BridgeError:
-            kept = {}
-        values = _both_allow(values, kept)
     settings, _ = gateway_settings(**values, environ={})
     if str(settings.port) != port:
         raise BridgeError("The saved port changed. Stop and start the gateway.")
     record.update(mode=settings.mode, settings=settings.serve_settings())
+    for key in ("after_crash", "starting"):
+        record.pop(key, None)
     env = settings.overrides()
     if settings.dot_pool and (profiles := record.get("profiles_config")):
         env["CG_PROFILES_CONFIG"] = profiles
@@ -340,8 +348,76 @@ def _managed_args(root, instance, port, *, saved, crashed=False):
 UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError, BridgeError)
 
 
+def _checked(values):
+    """These settings if a gateway can use them, else an error."""
+    from .gateway import gateway_settings
+
+    return gateway_settings(**values, environ={})[0].serve_settings()
+
+
+def _good_record(path, instance):
+    """The text and the content of managed.json, if it is the record of this gateway and not damaged."""
+    from .gateway import _read_record
+
+    text = read_shared(path)
+    record = _read_record(path)
+    if record["instance"] != instance:
+        raise BridgeError("Gateway ownership changed. Check gateway status.")
+    return text, dict(record, settings=_checked(record["settings"]))
+
+
+class _Known:
+    """The last good record of a gateway that runs. Whoever damages the file, it is written again from here."""
+
+    def __init__(self, path, instance):
+        self.path, self.instance = path, instance
+        self.text = self.seen = None
+        self.pending = False  # The text here is newer than the file.
+        self.check()
+
+    def _stamp(self):
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return None
+        return stat.st_mtime_ns, stat.st_size
+
+    def put(self, record):
+        self.text, self.pending = json.dumps(record), True
+        return self.check()
+
+    def check(self):
+        """True if the file is good now."""
+        from .gateway import _read_record
+
+        if not self.pending:
+            if self.text and self._stamp() == self.seen:
+                return True
+            self.seen = self._stamp()
+            try:
+                self.text, _ = _good_record(self.path, self.instance)
+                return True
+            except UNREADABLE:
+                with suppress(*UNREADABLE):
+                    if _read_record(self.path)["instance"] != self.instance:
+                        return False  # The record of another gateway is not ours to change.
+            if not self.text:
+                return False
+            print("The gateway record was damaged. It is written again.", file=sys.stderr)
+            row = json.loads(self.text)
+            row.pop("starting", None)  # It serves. The end of the start can be what got lost.
+            self.text = json.dumps(row)
+        try:
+            atomic_write_text(self.path, self.text, private=True)
+        except OSError as exc:
+            self.pending, self.error = True, exc
+            return False
+        self.seen, self.pending = self._stamp(), False
+        return True
+
+
 def _both_allow(now, saved):
-    """After a crash the gateway spends Codex credits only as far as its record and the saved settings allow it.
+    """Codex credits are spent after a crash only as far as the record and the saved settings allow it.
 
     The record can be older than the last restart, and `gateway configure` can have taken the consent back since."""
     out = dict(now)
@@ -364,36 +440,137 @@ def _both_allow(now, saved):
     return out
 
 
-def _dot_only(args):
-    """These arguments without the ones that spend Codex credits, and whether there were any."""
-    left, values = [], iter(args)
-    for value in values:
-        if value in ("--codex-model", "--codex-fallback-model", "--codex-daily-limit", "--codex-accounts"):
-            next(values, None)
-        elif value in ("--force-plane", "--fallback-plane"):
-            plane = next(values, "")
-            left += [value, plane if plane != "subagent" else "worker" if value == "--force-plane" else "none"]
-        elif value != "--allow-codex-credits":
-            left.append(value)
-    return left, left != list(args)
+def _settled(root):
+    """What the user saved last. Their copy with a checksum repairs a damaged file. None if neither is good."""
+    from .gateway import _journal_policy, _saved_settings
+
+    try:
+        if (root / "gateway-settings.json").is_file():
+            return _checked(_saved_settings(root.parent))
+    except UNREADABLE:
+        pass
+    try:
+        if policy := _journal_policy(root):
+            atomic_write_text(root / "gateway-settings.json", json.dumps(policy, sort_keys=True))
+            return _checked(policy)
+    except UNREADABLE:
+        pass
+    return None
+
+
+def _supervisor():
+    """The process that the start recorded: the outermost one of this gateway."""
+    found = None
+    with suppress(psutil.Error, OSError):
+        for proc in psutil.Process().parents():
+            if "dot_bridge.gateway" in proc.cmdline()[:5]:
+                found = proc
+    return dict(pid=found.pid, process_created=found.create_time()) if found else {}
+
+
+def _after_crash(root, instance, args):
+    """What a gateway may do after a crash: its arguments, its environment and its record.
+
+    Nobody pays with something that nobody chose. Without a good record only the saved settings count, and Codex
+    credits need both. If that leaves nobody, the gateway runs and refuses each message with the way out."""
+    from .gateway import RECORD_VERSION, _code_version, gateway_settings, serve_argv
+    from .distribution import installed_command
+
+    port = args[args.index("--port") + 1]
+    first = args[args.index("--force-plane") + 1] if "--force-plane" in args else "worker"
+    try:
+        _, record = _good_record(root / "managed.json", instance)
+        if str(record["port"]) != port or str(record["settings"]["port"]) != port:
+            raise ValueError
+    except UNREADABLE as exc:
+        if isinstance(exc, BridgeError) and "ownership" in str(exc):
+            raise
+        record = None
+    before = (record or {}).get("after_crash")
+    # A gateway for which nobody pays wrote its record itself. That is nobody's word.
+    now = record["settings"] if record and not (before and before["pays"] == "nobody") else None
+    if now and record.get("starting"):
+        # It crashed before its start could save anything. The record is a minute old and says what was asked.
+        allowed, pays = now, True
+    else:
+        saved = _settled(root)
+        allowed = _both_allow(now, saved or {}) if now else _both_allow(saved, {}) if saved else {}
+        # A mode that only knows Codex credits leaves nobody, and so does a good word for Dot that is missing.
+        wanted = (saved or now or {}).get("mode")
+        pays = (
+            allowed.get("allow_codex_credits")
+            if allowed.get("mode") == "subagent"
+            else wanted not in (None, "subagent")
+        )
+        if pays and now and saved and now["mode"] == "subagent" != saved["mode"]:
+            allowed = _both_allow(saved, {})  # The user chose Dot since.
+    settings = gateway_settings(**{"mode": "worker", **allowed, "port": int(port)}, environ={})[0]
+    asked = [s for s in (now, not (now and record.get("starting")) and saved) if s]
+    note = None if settings.allow_codex_credits else before
+    if not pays:
+        mode = (asked[-1] if asked else {"mode": first})["mode"]
+        words = "--allow-codex-credits" if mode == "subagent" else ""
+        if not saved:
+            words = f"--port {port} --mode {mode} {words}".strip()
+        note = dict(
+            pays="nobody",
+            why="The gateway crashed, and its record is damaged or does not agree with the saved settings. "
+            "So nobody knows who may pay for messages.",
+            command=f"dot_bridge gateway start {words}",
+        )
+    elif any(s.get("allow_codex_credits") for s in asked) and not settings.allow_codex_credits:
+        last = asked[-1]
+        if last is now:
+            command = f"dot_bridge gateway configure --port {port} --allow-codex-credits"
+            command += f" --dot-pool {now['dot_pool']}" if now.get("dot_pool") else ""
+            command += "".join(f" --codex-model {model}" for model in now.get("codex_models") or ())
+            if model := now.get("codex_fallback_model"):
+                command += f" --codex-fallback-model {model}"
+            command += ", then dot_bridge gateway restart --graceful"
+        elif last.get("allow_codex_credits") and last.get("dot_pool"):
+            command = "dot_bridge gateway restart --graceful"
+        elif last.get("allow_codex_credits"):
+            command = "dot_bridge gateway start --allow-codex-credits"
+        else:
+            command = ""  # The user took the consent back. That is no damage.
+        why = "The gateway crashed, and its record and the saved settings do not both allow Codex credits."
+        note = dict(pays="dot", why=why, command=command) if command else None
+    elif note and note["pays"] == "nobody":
+        note = None  # The user has chosen since.
+    env = None
+    if record:
+        env = settings.overrides()
+        if settings.dot_pool and (profiles := record.get("profiles_config")):
+            env["CG_PROFILES_CONFIG"] = profiles
+    else:
+        record = dict(
+            install_launcher=str(installed_command()),
+            version=RECORD_VERSION,
+            code_version=_code_version(),
+            instance=instance,
+            port=int(port),
+            **_supervisor(),
+        )
+    record = dict(record, mode=settings.mode, settings=settings.serve_settings())
+    record.pop("after_crash", None)
+    if note:
+        record["after_crash"] = note
+        print(f"{note['why']} Paid by: {note['pays']}. Run {note['command']}", file=sys.stderr)
+    return ["--codex-home", str(root.parent), "serve", *serve_argv(settings, root)], env, record
 
 
 def supervise(args, *, alone=False, crashes=0, instance=None):
-    overrides = None
-    if instance and crashes:
-        # A graceful restart can have changed the settings. After a crash a gateway that serves comes first, so without
-        # a readable record the first ones count. But nobody knows then if Codex credits are still allowed.
-        try:
-            args, _, overrides = _managed_args(
-                Path(args[1]) / ".dot_bridge", instance, args[args.index("--port") + 1], saved=False, crashed=True
-            )
-        except UNREADABLE as exc:
-            args, dropped = _dot_only(args)
-            if dropped:
-                print(
-                    f"Gateway record unreadable ({type(exc).__name__}). Started without Codex credits.", file=sys.stderr
-                )
-    active = Generation(args, None, alone=alone, crashes=crashes, overrides=overrides)
+    overrides = known = note = None
+    if instance:
+        folder = Path(args[1]) / ".dot_bridge"
+        row = None
+        if crashes:
+            args, overrides, row = _after_crash(folder, instance, args)
+        known = _Known(folder / "managed.json", instance)
+        if row:
+            known.put(row)
+            note = row.get("after_crash")
+    active = Generation(args, None, alone=alone, crashes=crashes, overrides=overrides, note=note)
     draining = []
     marker = request = None
     try:
@@ -406,7 +583,11 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
         marker = root / f"restart-{port}.json"
         record = dict(pid=os.getpid(), started=psutil.Process().create_time(), generation=secrets.token_hex(16))
         atomic_write_text(marker, json.dumps(record), private=True)
+        look = time.monotonic()
         while active.proc.poll() is None:
+            if known and time.monotonic() >= look:
+                look = time.monotonic() + RECORD_LOOK_S
+                known.check()
             for worker, deadline in draining.copy():
                 if worker.proc.poll() is not None or time.monotonic() >= deadline:
                     worker.resources.close()
@@ -418,6 +599,8 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
                     drain = float(drain) if drain else DRAIN_SECONDS
                     deadline = min(float(asked), time.monotonic() + HANDOFF_SECONDS)
                     candidate, owner, env = args, None, overrides
+                    if known:
+                        known.check()
                     if instance and (root / "gateway-settings.json").is_file():
                         candidate, owner, env = _managed_args(root, instance, port, saved=True)
                     replacement = active.replace(candidate, deadline, env)
@@ -439,14 +622,12 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
                     args, overrides = candidate, env
                     draining.append((previous, stop_by))
                     for left in reversed(range(5 if owner else 0)):
-                        try:
-                            atomic_write_text(root / "managed.json", json.dumps(owner), private=True)
+                        if known.put(owner):
                             break
-                        except OSError as exc:
-                            # The successor serves already. Its record must not end both.
-                            if not left:
-                                print(f"Gateway settings are in force but not recorded: {exc}", file=sys.stderr)
-                            time.sleep(0.2)
+                        # The successor serves already. Its record must not end both. It is tried again later.
+                        if not left:
+                            print(f"Gateway settings are in force but not recorded: {known.error}", file=sys.stderr)
+                        time.sleep(0.2)
                     # The successor already accepts. Keep it even if retirement cannot be confirmed.
                     record["previous_draining"] = previous.begin_drain(drain, min(deadline, stop_by))
                     record["generation"] = secrets.token_hex(16)
@@ -454,6 +635,8 @@ def supervise(args, *, alone=False, crashes=0, instance=None):
                 finally:
                     request.unlink(missing_ok=True)
             time.sleep(0.04)
+        if known and active.proc.returncode:
+            known.check()  # The next start after this crash reads it.
         return active.proc.returncode
     except KeyboardInterrupt:
         return 0

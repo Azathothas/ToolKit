@@ -29,6 +29,9 @@ log = logging.getLogger("dot_bridge.gateway_share")
 # Set only after a configured bearer authenticates, for the duration of its HTTP request.
 request_client = ContextVar("gateway_client", default=None)
 
+# Set once by the process that serves: after a crash nobody knows who may pay. Then no account spends anything here.
+nobody_pays = None
+
 ACTIVE = 180
 RETURN = 900
 REST = 60
@@ -101,6 +104,20 @@ class AccountPaused(ShareLimit):
         super().__init__("account", name, 0, until, until or now, now)
         self.fields["paused"] = True
         self.args = (f"Account {name} is paused. Ask the gateway operator to resume it.",)
+
+
+class NobodyPays(AccountPaused):
+    """A crash left no good word on who pays. The text has the cause and the command that repairs it."""
+
+    def __init__(self, name=""):
+        super().__init__(name, None, time.time())
+        self.fields.update(payer="nobody")
+        self.args = (nobody_pays,)
+
+
+def require_payer():
+    if nobody_pays:
+        raise NobodyPays()
 
 
 class NoCodexConsent(AccountPaused):
@@ -617,6 +634,8 @@ class Shares:
             return page is not None and not page.page[0] and not (check_caps and page.zero_caps)
 
     def paused(self, name, credits="dot"):
+        if nobody_pays:
+            return NobodyPays(name)
         if self._open_accounts():
             return None
         if self.exists():
@@ -639,6 +658,8 @@ class Shares:
     def all_paused_indefinitely(self, profiles):
         from .profiles import signed_out
 
+        if nobody_pays:
+            return True
         if not profiles or not self.exists():
             return False
         with self.transaction() as db:
@@ -654,6 +675,7 @@ class Shares:
     @contextmanager
     def use(self, name, kind):
         """Serialize admission with pause. A detached worker holds its claim through the last tool result."""
+        require_payer()
         from .replay import current_receipt
 
         receipt = current_receipt.get()
@@ -906,6 +928,8 @@ class Shares:
 
     def closed(self, kind, name):
         """The refusal of a place count of zero, None if this one takes new conversations. A read only."""
+        if nobody_pays:
+            return NobodyPays(name)
         if kind == "account" and self._open_accounts(check_caps=True):
             return None
         if not self.exists():
@@ -971,6 +995,7 @@ class Shares:
             raise
 
     def admit_many(self, subjects, conversations, *, run=None, now=None, require_open_account=False, account=None):
+        require_payer()
         # Admission checks pauses before taking places. An iterator must supply the same subjects to both.
         subjects = tuple(subjects)
         if not self._available() and CODEX not in subjects:

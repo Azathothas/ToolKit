@@ -744,7 +744,10 @@ class GatewayActivity:
             self.code_version = _code_version()
         else:
             # Freeze the same source snapshot the launcher took before spawning.
-            record = _read_record(root / "managed.json")
+            try:
+                record = _read_record(root / "managed.json")
+            except BridgeError:
+                record = {"instance": instance}  # Its supervisor writes it again. It never stops a gateway.
             if record["instance"] != instance:
                 raise BridgeError("Gateway ownership changed during startup.", code="gateway_record_invalid")
             self.code_version = record.get("code_version") or _code_version()
@@ -2266,6 +2269,11 @@ def manage(
                 if pending.with_suffix(".draining").exists():
                     _wait_for_drain(root)
                     active = False
+        note = record.get("after_crash") if active else None
+        if note and action == "start" and not token_only and (note["pays"] == "nobody" or opted_in):
+            # This word of the user repairs it. The gateway that it replaces refuses, or lacks these credits.
+            _stop_managed(root, record)
+            active = False
         if active:
             same_endpoint = record["port"] == settings.port and record["mode"] == settings.mode
             token = _reusable_token(token_path)
@@ -2290,6 +2298,9 @@ def manage(
             running = _running_settings(record, settings)
             out["overrides"] = running.overrides()
             out["advisories"] = _advisories(running, out, home)
+            if note:
+                out["after_crash"] = note
+                out["advisories"].insert(0, f"{note['why']} Paid by: {note['pays']}. Run {note['command']}")
             proof = _probe(record["port"], token, record["instance"])
             if proof is None and action == "start":
                 raise BridgeError("Gateway is busy. Retry shortly.", code="gateway_busy")
@@ -2411,6 +2422,7 @@ def manage(
             settings=requested,
             token_refresh=token_refresh,
             token_private=token_private,
+            starting=True,  # Until it has answered once and its settings are saved.
         )
         profiles = bridge_env.get("CG_PROFILES_CONFIG")
         if profiles and not settings.dot_pool:
@@ -2461,6 +2473,8 @@ def manage(
                 done["advisories"] = _advisories(settings, done, home)
                 if not token_only or not (root / "gateway-settings.json").is_file():
                     _save_settings(root, settings)
+                del record["starting"]
+                atomic_write_text(path, json.dumps(record))
                 return {"token": token} if token_only else done
             if time.monotonic() >= deadline:
                 break

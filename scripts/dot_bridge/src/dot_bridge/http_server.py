@@ -1599,6 +1599,12 @@ def create_http_server(
 
         managed = instance == bridge_env.get("DOT_BRIDGE_MANAGED_INSTANCE")
         activity = GatewayActivity(instance, dispatcher.profile_ctx.codex_home / ".dot_bridge" if managed else None)
+        if managed:
+            from . import gateway_restart
+
+            note = gateway_restart.after_crash or {}
+            closed = f"{note['why']} Run {note['command']}" if note.get("pays") == "nobody" else None
+            gateway_share.nobody_pays = closed
         if isinstance(dispatcher, McpDispatcher) and dispatcher.team is not None:
             dispatcher._team_options["gateway_activity"] = activity
     desktop_base = desktop_proxy.upstream_base(config.desktop_upstream) if config.usage_passthrough else None
@@ -4340,6 +4346,8 @@ def create_http_server(
                 "body_bytes": self._last_body_bytes,
             }
             try:
+                if not count:
+                    gateway_share.require_payer()
                 if wire == "responses":
                     self._check_pool(principal, body)
                 headers = self._messages.headers if self._messages else self.headers
