@@ -413,17 +413,18 @@ guard() {                                                           # PID: stays
   finish() { echo "$1" > "$R"/why; echo "$(date -u +%FT%TZ) $1: it is started again"; lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "$1" || true; kill -"$2" "$p" 2>/dev/null || true; }
   while sleep "$LOOK" && runs "$p"; do                              # it outlives a supervisor that is killed, and then nobody collects these
     if grep -qa "Kernel panic - not syncing" "$R"/console; then sleep "$LOOK"; finish "the guest kernel panicked" KILL; return 0; fi
-    if ! runs "$net" && [ ! -e "$R"/stop ]; then                      # without it the kernel powers off in order on a TERM
-      [ $SECONDS -ge $due ] || continue
+    if ! runs "$net" && [ ! -e "$R"/stop ] && [ $SECONDS -ge $due ]; then      # without it the kernel powers off in order on a TERM
       if rejoin "$p"; then net=$(cat "$R"/passt.pid); pause=$AWAY; continue; fi; [ ! -e "$R"/stop ] || return 0
       # Without fallback, a router that cannot join says nothing against the guest: it goes on, the router is tried again.
       if [ "$(engine)" != qemu ] && grep -qs '"fallback": false' "$W"/podnet-net.env && ! runs "$(cat "$R"/passt.pid 2>/dev/null || echo 0)"; then
         rm -f "$R"/why "$R"/router; unset rejoined; echo "$(date -u +%FT%TZ) the network program is tried again in $pause s, and the guest goes on"
-        due=$((SECONDS + pause)); [ $pause -ge $((AWAY * 8)) ] || pause=$((pause * 2)); continue
+        due=$((SECONDS + pause)); [ $pause -ge $((AWAY * 8)) ] || pause=$((pause * 2))
+      else
+        finish "the network program ended" TERM; for _ in $(seq 60); do runs "$p" || return 0; sleep 1; done; kill -KILL "$p" 2>/dev/null || true; return 0
       fi
-      finish "the network program ended" TERM; for _ in $(seq 60); do runs "$p" || return 0; sleep 1; done; kill -KILL "$p" 2>/dev/null || true; return 0
     fi
     last=$(sign) limit=$SILENT; [ -n "$last" ] || last=$begun limit=$FIRST; [ "$(word)" != starting ] || limit=$FIRST
+    runs "$net" || [ "$limit" -ge "$DISK" ] || limit=$DISK             # nobody can ask its SSH server now, so its silence has to last longer
     quiet=$(( $(date +%s) - last ))
     if [ $quiet -le "$limit" ] || answers; then
       [ $quiet -le "$limit" ] || [ $told != 0 ] || { told=1; echo "$(date -u +%FT%TZ) no sign of life in the share for $quiet s, but its SSH server answers: it goes on"; }

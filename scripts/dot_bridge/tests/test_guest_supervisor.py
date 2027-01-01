@@ -707,6 +707,24 @@ for _ in $(seq 100); do [ ! -e "$R/began" ] || break; sleep 0.1; done
     assert code == 0, said
 
 
+def test_a_strict_guest_that_hangs_without_its_router_is_started_again(vm):
+    """Its way stays down. Only the sign of life in the share tells of the guest then, and it gets more time."""
+    (vm / "answers").touch()
+    (vm / "podnet-net.env").write_text('{"https_proxy": "", "via": "warp", "fallback": false}')
+    (vm / "router").write_text('[ ! -e "$DOT_BRIDGE_GUEST_HOME"/down ] || exit 69\n' + ROUTER)
+    body = """
+AWAY=300 SILENT=1 DISK=6
+touch "$W"/seed/rw/alive; (for _ in $(seq 16); do sleep 0.5; touch "$W"/seed/rw/alive; done; date +%s > "$W"/hung) &
+(sleep 2; rm "$W"/answers; touch "$W"/down; kill -KILL "$(cat "$R"/passt.pid)") &
+machine || true
+echo "silent for $(($(date +%s) - $(cat "$W"/hung))) s"; cat "$R"/why
+"""
+    code, said = bash(vm, body, timeout=60)
+    assert code == 0, said
+    assert "and the guest goes on" in said and "no sign of life" in said.splitlines()[-1], said
+    assert int(re.search(r"silent for (\d+) s", said)[1]) >= 5, said
+
+
 @pytest.mark.parametrize("strict", [True, False])
 def test_a_router_that_cannot_join_leaves_a_strict_guest_running(vm, strict):
     """The router dies while its only way is down. It is tried again until the way is back."""
