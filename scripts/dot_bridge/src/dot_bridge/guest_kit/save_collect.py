@@ -47,9 +47,8 @@ from .save_rules import (
     nested_includes,
     newer,
     outside,
+    own_repository,
     remote_refs,
-    private_file,
-    own_work,
     omitted_includes,
     parent_directory,
     SAVE,
@@ -285,27 +284,6 @@ def survey(scan, until):
                     changed_store = True
         return changed_store
 
-    def own(found, path, store):
-        """If a repository in a folder that is left out has anything that its tool or its remote cannot give again."""
-        if found.get("problem"):
-            return True
-        if (store.is_dir() or not store.exists()) and private_file(scan, store if store.exists() else path):
-            return True
-        cargo = inside(path, (home / ".cargo/git",))
-        if cargo and not found["stashes"] and set(found["files"]) <= {".cargo-ok"} and found["uncommitted"] < 2:
-            commit = scan["run"](path, "rev-parse", "-q", "--verify", "HEAD").strip()
-            if not found["unpushed"] or commit.startswith(path.name) or path.parent == cargo / "db":
-                return False  # Cargo checks a commit out into a folder of its name and leaves this mark.
-        if own_work(found):
-            # uv clones from its own folder db, so a checkout has the commits of a folder here. It names it by its commit.
-            uv, clean = home / ".cache/uv/git-v0", not found["stashes"] and not found["uncommitted"]
-            made = clean and path.is_relative_to(uv / "checkouts")
-            head = scan["run"](path, "rev-parse", "-q", "--verify", "HEAD").strip() if made else ""
-            return not (path.parent == uv / "db" or made and head.startswith(path.name))
-        bare = not (path / ".git").exists()
-        ignored = "" if bare else scan["run"](path, "ls-files", "-oiz", "--exclude-standard")
-        return any(not inside_remade((path / name).parent, (path,), home) for name in ignored.split("\0") if name)
-
     kept = []
     changed_stores = {}
     for found in scan["repos"]:
@@ -326,7 +304,7 @@ def survey(scan, until):
             if top and not changed_store and not new(path):
                 note(top, BROUGHT_BY, False)
                 continue
-            if (temp or searched_only) and not own(found, path, store):
+            if (temp or searched_only) and not own_repository(scan, found, path, store):
                 if temp and not searched_only:
                     counts[path, AGAIN] = [False, 0, 0]
                     tallies.append((path, counts[path, AGAIN]))
