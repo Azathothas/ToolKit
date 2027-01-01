@@ -438,20 +438,26 @@ def renewal_due(row, grant, now, ahead=0, home=None):
     if another_machine(member) or ("admission" in member and not was_admitted(row)):
         return False  # A start that never passed its checks. Nobody can use it, so it ends with its first grant.
     requested = renewal_target(row)
-    lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
+    own = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
     # Compare the grant and absolute promises on the same clock after a PC clock step.
     current = service_time(now)
     left = grant - current
-    lead = lead + ahead if grant < requested else 0
+    # The largest of all leads counts. The own one ends with the asked lifetime, unless keep or quiet go on.
+    lead = own + ahead if grant < requested else 0
     if is_kept(row, current):
         requested = max(requested, kept_until(row))
         # The dedicated thread keeps running during repairs. Allow a minute for paced
         # starts without adding the entire repair budget to a five-hour lead.
-        lead = max(lead, keep_lead(member["keep"], home) + min(ahead, KEEP_QUEUE_S))
+        chosen = member["keep"].get("lead_seconds") or (profile_lead(home)[0] if home is not None else None)
+        lead = max(lead, (chosen or KEEP_LEAD_S) + min(ahead, KEEP_QUEUE_S))
+        if chosen is None:
+            lead = max(lead, max(own, QUIET_LEAD_S) + ahead)  # Never later than before there was a setting.
+        elif own > 1800:
+            lead = max(lead, own + ahead)  # A long checkpoint needs its time, whatever lead was chosen.
     if quiet_deadline(member) > current:
         requested = max(requested, member["quiet_until"])
-        lead = max(lead, QUIET_LEAD_S + ahead)
+        lead = max(lead, max(own, QUIET_LEAD_S) + ahead)
     if ahead and (previous.get("unanswered") or previous.get("reauth_required")):
         return grant < requested and 0 < left <= lead  # The timer puts its long work off until one try gets through.
     if left > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
