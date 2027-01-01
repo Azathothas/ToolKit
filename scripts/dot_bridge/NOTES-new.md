@@ -5,7 +5,7 @@
 **Update this if you use leased machines.** Guests get a kernel that fixes a fault which could return old memory in place of a mapped file. After the update, restart each running guest: `dot_bridge compute guest restart NAME`.
 
 - Updates finish while your apps are open, or say what still holds them.
-- Kept machines are renewed more reliably. While this PC is on, the bridge ends a machine that a late renewal started again.
+- Kept machines are renewed more reliably. A machine that a late renewal starts again within about a minute after its end is ended again.
 - You can end a replaced machine after you have already worked on the new one.
 - A new guest can take a route where the platform's proxy cannot read its TLS traffic.
 
@@ -48,7 +48,7 @@
 - On Windows, the lease timer no longer restarts without end while an app holds a launcher, so new machines are renewed.
 - A lease timer that stopped looking at a machine is replaced at a later command or scheduled check. One hung machine no longer stops the others.
 - A wrong clock or a full disk of your PC no longer keeps a renewal from being sent.
-- If a late renewal starts an ended machine again, the bridge sees it while this PC is on and ends it.
+- If a late renewal starts a machine again within about a minute after its end, the bridge ends it. It does not see a later restart.
 - The container login stays open while its guest is down.
 
 ### Replacing and copying
@@ -91,10 +91,10 @@ The old guest kernel could return old memory in place of a mapped file without a
 - `compute ssh-config --route tailnet` is refused and leaves your file alone. Before, it wrote a file without the route.
 - Without a Tailscale key, `compute up` starts without a tailnet. Options that need a tailnet refuse before anything is bought.
 - `compute check` ends with 1 for a guest that asked for WARP and is not on it.
+- If `config.toml` cannot be read, `compute up` refuses a new guest whose route would come from it. Before, it took the default route.
 - A job without its keeper that redirected both outputs and cleared its environment is refused.
 - `compute replace` refuses files whose encryption or attribute flags a copy cannot keep.
-- `env history --limit` takes 1 to 1000, and `serve --port` takes 0 to 65535. Other values are refused.
-- `status` and `backups list` refuse a Codex home that does not exist.
+- `serve --port` takes 0 to 65535. Other values are refused.
 - When GitHub's API cannot be asked, a short commit number, or a name both branch and tag, is refused.
 - An update that still waits for a launcher ends with exit code 13. JSON says `finished: true` only when the new version answers and no launcher replacement waits. A script that runs `update` should treat 13 as not finished.
 - While a launcher waits to be replaced, running gateways keep their versions.
