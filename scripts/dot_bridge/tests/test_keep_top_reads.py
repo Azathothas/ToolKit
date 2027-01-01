@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: 0BSD
+"""`compute top` reads config.toml once for a profile, however many leases it has."""
+
+import json
+import time
+
+import pytest
+
+from dot_bridge import compute_lifecycle as life
+from dot_bridge import compute_top, fileio
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["read", "failed-read"])
+def test_config_is_read_once_for_each_profile(tmp_path, monkeypatch, fails):
+    homes = {tmp_path / name: name for name in ("first", "second")}
+    for home in homes:
+        path = home / ".dot_bridge/env/leases.json"
+        path.parent.mkdir(parents=True)
+        member = dict(schema=2, admission="admitted", grant=time.time() + 20_000, ttl_seconds=3600, keep={"set_at": 1})
+        member["class"] = "dot_draft"
+        rows = {f"env-{n:032x}": dict(mode="draft", state="running", compute=member) for n in range(5)}
+        path.write_text(json.dumps(rows))
+        (home / "config.toml").write_text('[dot_bridge.compute]\nkeep_lead = "4h"\n')
+    read, reads = fileio.read_shared, []
+
+    def counted(path, *args, **options):
+        if path.name == "config.toml":
+            reads.append(path.parent.name)
+            if fails:
+                raise PermissionError(13, "busy", str(path))
+        return read(path, *args, **options)
+
+    monkeypatch.setattr(fileio, "read_shared", counted)
+    monkeypatch.setattr(compute_top, "homes", lambda home: homes)
+    life._file_lead.cache_clear()
+    answer = compute_top.look(next(iter(homes)))
+    assert len(answer["machines"]) == 10, answer["errors"]
+    assert sorted(reads) == ["first", "second"]
+    assert len(answer.get("setting_warnings", [])) == (2 if fails else 0)
