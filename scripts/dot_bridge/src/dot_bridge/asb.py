@@ -5223,7 +5223,8 @@ class AsbTurnDriver:
             _finish_attached_turn(self.asb, self.thread_id, self.turn_id, self.generated)
             self._finish(TURN_COMPLETED)
         elif status_class == "interrupted":
-            self.stop_confirmed = self._unscoped is None
+            # An end without an ID can be one of an earlier turn that the stream shows again.
+            self.stop_confirmed = bool(self.turn_id) and _scope_id("turn", body) == self.turn_id
             self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")
         elif status_class == "in_progress" and self.turn_id:
             self._running_seen = True

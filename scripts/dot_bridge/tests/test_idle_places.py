@@ -14,7 +14,7 @@ from test_codex_reserve import CODEX_MODEL, DOT_MODEL, clock, ended, h, reserve 
 from test_limit_wait import PATH, until
 from test_pool_fallback import LIMIT, enabled, pause, record_limits, service_shows  # noqa: F401
 from test_provider_bridge import completed
-from test_worker_plane import notif
+from test_worker_plane import done, notif
 
 from dot_bridge import limit_wait
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
@@ -227,7 +227,8 @@ def test_only_a_plain_refusal_frees_the_place(enabled, status, answer, free):
     assert (send(r, 2, DOT_MODEL, **now).status_code == 200) is free
 
 
-def test_a_stop_that_the_service_confirms_frees_the_place(enabled):
+@pytest.mark.parametrize("names", ["this turn", "no turn"])
+def test_a_stop_that_the_service_confirms_frees_the_place(enabled, names):
     """Somebody presses stop and begins anew. The new conversation waited a quarter of an hour for an empty place."""
     r, asb, answer, opened = enabled, enabled.h.asb, enabled.h.asb.script, []
     pause(r)
@@ -246,10 +247,12 @@ def test_a_stop_that_the_service_confirms_frees_the_place(enabled):
         first = pool.submit(send, r, 1, DOT_MODEL, **now)
         until(lambda: opened)
         assert send(r, 2, DOT_MODEL, **now).status_code == 429  # It still runs.
-        asb.interrupt_turn(*opened[0])  # The service says that this turn is interrupted.
+        thread, turn = opened[0]
+        # The service says that a turn is interrupted. Without its name it can be an earlier one of this thread.
+        asb.feed(thread).put(done(thread, turn if names == "this turn" else "", "TURN_STATUS_INTERRUPTED"))
         assert first.result(20).status_code != 200
     until(lambda: not open_places(r.shares))
-    assert send(r, 3, DOT_MODEL, **now).status_code == 200
+    assert send(r, 3, DOT_MODEL, **now).status_code == (200 if names == "this turn" else 429)
 
 
 def test_a_lost_turn_beside_a_proven_one_keeps_the_place(tmp_path):
