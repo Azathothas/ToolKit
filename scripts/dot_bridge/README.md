@@ -8610,6 +8610,7 @@ key. The bake copies bubblewrap or extracts it from the distribution's verified 
 namespaces.
 
 A guest keeps the files that started it. `compute guest restart LEASE` and a start by the lease timer take the current ones.
+`compute guest restart` ends the programs that run in the guest.
 A reboot inside the guest keeps its kernel. An old kernel can show old memory in a mapped file.
 `compute top`, `doctor` and the end of an update name the guests that run one. The lease timer reads the running kernel.
 "Started with" means that it has not looked since the last start.
@@ -8673,6 +8674,7 @@ A guest without fallback that runs is not ended when its way fails. Its status s
 A guest on the QEMU kernel cannot take a new router, so it restarts with it.
 
 If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
+Until it runs, declared outputs are not copied to this PC.
 If it stays offline, run `dot_bridge compute guest kill dev`, then `dot_bridge compute guest up dev`. That ends its programs.
 The timer does not repeat a first start that finds no network. Try `dot_bridge compute guest restart dev`.
 
