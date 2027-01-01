@@ -2078,7 +2078,7 @@ test_stuck_conversations.py	134	test_lost_thread_on_the_subagent_plane	Harness(c
 test_stuck_conversations.py	204	test_parallel_calls_with_one_acknowledged	time.sleep	0.5
 test_stuck_conversations.py	320	test_unverified_pause_after_restart_clears_within_the_bound	PAUSE_WAIT_S	0.2
 test_stuck_conversations.py	419	test_new_message_after_a_disconnect_stops_the_old_turn	time.sleep	0.01
-test_stuck_conversations.py	428	test_new_message_after_a_disconnect_stops_the_old_turn	time.monotonic() - started	3.0
+test_stuck_conversations.py	432	test_new_message_after_a_disconnect_stops_the_old_turn	time.sleep	int(reply.headers['retry-after'])
 test_stuck_conversations.py	599	test_receipt_lock_of_another_request_is_retryable.Quick.acquire	acquire(timeout)	0.05
 test_stuck_conversations.py	651	test_closed_call_does_not_hide_the_open_calls	Harness(confirm_wait_seconds)	0.0
 test_stuck_conversations.py	707	test_silent_turn_after_a_closed_call_is_bounded	MAX_OUTAGE_S	1.0

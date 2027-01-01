@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from provider_harness import ANSWER_S
 from test_limit_wait import PATH, clock, h, pooled, until  # noqa: F401
 from test_worker_plane import done, notif, tool_req
 
@@ -278,7 +279,7 @@ def test_a_turn_holds_its_place_as_long_as_it_runs(reserve, monkeypatch, left):
         assert most == [1, 2, 3]
         finish()
         if not left:
-            assert [r.result(20) for r in running] == [200] * 3
+            assert [r.result(ANSWER_S) for r in running] == [200] * 3
         end = time.monotonic() + 15
         while not open_turns:
             assert time.monotonic() < end
@@ -286,7 +287,7 @@ def test_a_turn_holds_its_place_as_long_as_it_runs(reserve, monkeypatch, left):
             while not last.done() and not open_turns:
                 time.sleep(0.02)
         finish()
-        assert last.result(20) == 200
+        assert last.result(ANSWER_S) == 200
     assert max(most) == 3
 
 
@@ -458,13 +459,13 @@ def test_machine_stream_waits_in_order(reserve, monkeypatch):
         assert len(reserve.turns) == 1
         wall.ahead += 70
         assert reserve.ask("late").status_code == 429
-        reply = second.result(8)
+        reply = second.result(ANSWER_S)
         assert ": dot-bridge waiting" in reply.text and ": dot-bridge admitted" in reply.text
         assert completed(reply)["output_text"] == "OK"
         ended(reserve.shares)
         assert len(reserve.turns) == 2 and not third.done()
         wall.ahead += 70
-        assert completed(third.result(8))["output_text"] == "OK"
+        assert completed(third.result(ANSWER_S))["output_text"] == "OK"
     assert len(reserve.turns) == 3
     assert until(lambda: any(row.get("placement_reason") for row in reserve.h.log(3)))
 
@@ -488,7 +489,7 @@ def test_a_wait_for_the_client_share_is_no_wait_for_all_accounts(reserve, monkey
         held(reserve.h, reply)
         assert reserve.h.server.state.limit_waits.snapshot()["reasons"] == {"client_full": 1}
         reserve.shares.remove("client", "first")
-        assert completed(reply.result(10))["output_text"] == "OK"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
     rows = until(lambda: len(found := [r for r in reserve.h.log(2) if r.get("status") == 200]) == 2 and found)
     assert not any(row.get("placement_reason") for row in rows)
 
@@ -541,7 +542,6 @@ def test_machine_stream_deadline_and_disconnect(reserve):
 
 def test_machine_stream_waits_for_recorded_reset(reserve, monkeypatch):
     from datetime import UTC, datetime
-    from provider_harness import ANSWER_S
     from test_limit_wait import clients, held, waits
     from test_provider_bridge import completed
 
@@ -625,7 +625,7 @@ def test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room(reser
     monkeypatch.setattr(quota_cache, "codex_limit", window)
     monkeypatch.setattr(codex_limits, "LEAST_S", 1)
     with clients(reserve.h) as pool:
-        reply = pool.submit(machine_stream, reserve, "one").result(12)
+        reply = pool.submit(machine_stream, reserve, "one").result(ANSWER_S)
     assert completed(reply)["output_text"] == "OK"
     asked = [account for account, _ in reserve.turns]
     assert asked[0] != asked[1] and len(asked) == (2 if full == "a" else 3) and asked[-1] == asked[1]
@@ -704,7 +704,7 @@ def test_waiters_notice_cleared_windows(reserve, tmp_path, monkeypatch):
         for row in codex_limits.refusals():
             assert codex_limits.clear(row["ref"], True)["status"] == "cleared"
         for reply in (first, second):
-            assert completed(reply.result(60))["output_text"] == "OK"
+            assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
     assert len(reserve.turns) == 2
 
 
@@ -744,7 +744,7 @@ def test_background_reads_share_budget_and_resume_stream(reserve, tmp_path, monk
         until(lambda: len(reads) == 2)
         assert reads[-1] == (1300, "b") and not reserve.turns
         now.return_value += 300
-        assert completed(stream.result(8))["output_text"] == "OK"
+        assert completed(stream.result(ANSWER_S))["output_text"] == "OK"
         assert reads[-1] == (1600, "a") and len(reads) == 3
         assert reserve.turns == [("a", "codex")]
 
@@ -785,7 +785,7 @@ def test_false_zeros_allow_only_one_turn_before_refusal(reserve, tmp_path, monke
             assert not reserve.turns
         finally:
             release.set()
-        assert first.result(60).status_code == 429
+        assert first.result(ANSWER_S).status_code == 429
     assert len(reserve.turns) == 1
     assert codex_limits.health(home)["retry_after"] == weekly
 
@@ -822,7 +822,7 @@ def test_wait_for_early_release_before_weekly_deadline(reserve, tmp_path, monkey
         held(reserve.h, stream)
         row = codex_limits.refusals()[0]
         assert codex_limits.clear(row["ref"], True)["status"] == "cleared"
-        assert completed(stream.result(60))["output_text"] == "OK"
+        assert completed(stream.result(ANSWER_S))["output_text"] == "OK"
 
 
 def test_trial_taken_during_selection_still_reports_recorded_limit(reserve, tmp_path, monkeypatch):
@@ -874,7 +874,7 @@ def test_woken_stream_keeps_waiting_when_pool_slots_are_taken(reserve, tmp_path,
         with router._condition:
             for load in router._load.values():
                 load.running = 0
-        assert completed(stream.result(8))["output_text"] == "OK"
+        assert completed(stream.result(ANSWER_S))["output_text"] == "OK"
 
 
 def test_worker_estimate_does_not_clear_a_recorded_pool_limit(reserve, tmp_path):
@@ -1118,7 +1118,7 @@ def test_held_stream_updates_an_earlier_pool_deadline(reserve, tmp_path, monkeyp
         assert first in status_text(status_screen(reserve.h.home))
         assert not reserve.turns
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
-        assert completed(reply.result(60))["output_text"] == "OK"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
 
 
 @pytest.mark.parametrize("open_credits", ["dot", "codex"])
@@ -1156,7 +1156,7 @@ def test_open_dot_member_wakes_a_mixed_credit_wait(reserve, tmp_path):
         reply = pool.submit(machine_stream, reserve, "one")
         held(reserve.h, reply)
         reserve.shares.set("account", "b", 2, None)
-        assert completed(reply.result(60))["output_text"] == "OK"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
     assert reserve.turns == [("b", "dot")]
 
 
@@ -1209,7 +1209,7 @@ def test_closed_codex_places_do_not_end_a_timed_dot_wait(reserve, tmp_path, chan
         else:
             reserve.shares.set("account", "b", 2, None)
             expected = ("b", "dot")
-        assert completed(reply.result(8))["output_text"] == "OK"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
     assert reserve.turns == [expected]
 
 
@@ -1256,7 +1256,7 @@ def test_newly_granted_member_serves_an_already_held_request(reserve, tmp_path, 
         assert not reply.done()
         active = replace(original, members=original.members[::-1], labels=("b", "a"))
         grant.write_text("[{}, {}]")
-        assert completed(reply.result(60))["output_text"] == "OK"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
     assert reserve.turns[-1] == ("b", credits)
     assert server.server.state.dot_pool.config.members == active.members
 
@@ -1292,7 +1292,7 @@ def test_model_incompatible_member_does_not_trigger_repeated_dispatch(reserve, t
         assert calls == [1]
         assert reserve.h.server.state.limit_waits.snapshot()["next_try"] == deadline
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
-        assert completed(reply.result(60))["output_text"] == "OK"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
 
 
 def test_mixed_wait_remembers_closed_places_beside_a_window(reserve, tmp_path, clock, monkeypatch):  # noqa: F811
@@ -1315,7 +1315,7 @@ def test_mixed_wait_remembers_closed_places_beside_a_window(reserve, tmp_path, c
         wait_for_checks(reserve.h, monkeypatch)
         assert dispatch.call_count == 1 and reserve.h.server.state.limit_waits.snapshot()["next_try"] == due
         reserve.shares.set(*CODEX, 2, None)
-        assert completed(reply.result(60))["output_text"] == "OK"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
     assert reserve.turns == [("a", "codex")]
 
 
@@ -1376,7 +1376,7 @@ def test_restored_sign_in_rechecks_an_excluded_member(reserve, tmp_path, monkeyp
         held(reserve.h, reply)
         restored = True
         write_auth_json(tmp_path / "a", account_id="acct-a", user_id="user-a")
-        assert completed(reply.result(60))["output_text"] == "OK"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
     assert reserve.turns == [("a", "codex")]
 
 
@@ -1411,5 +1411,5 @@ def test_pausing_first_window_updates_held_request_deadline(reserve, tmp_path, t
         expected = codex_limits._stamp(now + 900) if timed else later
         until(lambda: waits(reserve.h).get("next_try") == expected)
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
-        assert completed(reply.result(60))["output_text"] == "OK"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "OK"
     assert reserve.turns == [("b", "codex")]

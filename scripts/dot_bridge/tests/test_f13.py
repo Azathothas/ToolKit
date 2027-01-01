@@ -225,6 +225,11 @@ def test_real_supervisor(tmp_path, monkeypatch, failure):
             code += ";time.sleep(60)"
         return [sys.executable, "-I", "-c", code]
 
+    idle = fleet.stall
+    # A program that starts slowly is not silent. Only the first one falls silent, after its answer.
+    monkeypatch.setattr(
+        fleet, "stall", lambda row, now: idle(row, now) if len(calls) == 1 and row.get("thread") else None
+    )
     monkeypatch.setattr(fleet, "command", command)
     fleet.supervise(folder)
     result = fleet.load(folder)

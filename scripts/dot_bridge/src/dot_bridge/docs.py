@@ -1466,7 +1466,7 @@ def release_install(known, *, skill=False, profile=False):
         "When install.ps1 reports `publication_deferred`, a launcher is in use. "
         "An update waiting for launcher replacement exits with 13. "
         "`dot_bridge update --json` reports `finished: true` after a successful update. Previews report `false`.\n\n"
-        "The updater of 0.2.4 and earlier versions has no such field. "
+        "The updaters before 0.2.5 have no such field. "
         "Check that `path_version` names the new version. "
         "`profile_errors` must be 0. "
         "`status` must not say `publication_deferred`.\n\n"

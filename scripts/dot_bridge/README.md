@@ -220,7 +220,7 @@ Routine cleanup waits at least 24 hours. Explicit uninstall removes idle version
 
 When install.ps1 reports `publication_deferred`, a launcher is in use. An update waiting for launcher replacement exits with 13. `dot_bridge update --json` reports `finished: true` after a successful update. Previews report `false`.
 
-The updater of 0.2.4 and earlier versions has no such field. Check that `path_version` names the new version. `profile_errors` must be 0. `status` must not say `publication_deferred`.
+The updaters before 0.2.5 have no such field. Check that `path_version` names the new version. `profile_errors` must be 0. `status` must not say `publication_deferred`.
 
 Preview waiting launchers and their holders with `dot_bridge update --dry-run`. Use `dot_bridge update` while clients and gateways stay running. To roll back, use `dot_bridge update --to TAG`. Launchers forward immediately and finish replacement automatically when free. `dot_bridge version --json` reports any mixed launchers during rollback.
 
