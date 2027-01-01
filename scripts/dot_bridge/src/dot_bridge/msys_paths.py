@@ -61,6 +61,7 @@ LOCAL_PATH_DESTS = frozenset(
         "output",
         "result_root",
         "setup_file",
+        "spec",
         "mcp_result_root",
         "tailscale_oauth_file",
         "tailscale_credential_file",
@@ -73,7 +74,12 @@ LOCAL_PATH_DESTS = frozenset(
 # Options that name a path on a registered Linux machine.
 REMOTE_PATH_OPTIONS = {"--client": "machine_client", "--dir": "machine_folder", "--workdir": "workdir"}
 # Positional local paths, by command.
-LOCAL_PATH_POSITIONALS = {"dot upload": ("path",), "dot download": ("dest",), "compute copy": ("source", "destination")}
+LOCAL_PATH_POSITIONALS = {
+    "dot upload": ("path",),
+    "dot download": ("dest",),
+    "compute copy": ("source", "destination"),
+    "compute spec": ("source",),
+}
 
 _DRIVE_RE = re.compile(r"^/([A-Za-z])(?:/(.*))?$")
 
