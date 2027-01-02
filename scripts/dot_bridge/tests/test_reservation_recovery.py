@@ -280,6 +280,8 @@ def test_dead_session_draft_admission(tmp_path, monkeypatch):
     )
     manager._hold_owner(handle)
     manager.release_owner()
+    # A process that dies leaves its lock file. An orderly release takes it away on Windows.
+    (manager.path.parent / (handle + ".owner")).touch()
     monkeypatch.setattr(worker_plane.EnvService, "status", lambda *a, **kw: {"phase": "deleted"})
     successor = "env-" + "d" * 32
     manager._claim(None, successor, dict(mode="draft", account=root.name, state="starting"), root, ["cfg"])

@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: 0BSD
 import hashlib
 import json
+import sys
+
+import pytest
 
 from dot_bridge import compute_clone_guest as guest
 
@@ -265,6 +268,7 @@ def test_empty_login_store_under_sudo(tmp_path, monkeypatch):
             assert "backup" in reason(lambda tool, *a: value if verb in a else run(tool, *a))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="This program runs on the machine, which is Linux.")
 def test_recheck_selected_writers(tmp_path, monkeypatch):
     from test_compute_clone_service import proc_link
 
@@ -391,6 +395,7 @@ def test_sudo_surveys_root_and_login_container_stores_independently(tmp_path, mo
     assert any("container data" in text for text in compared["settings_to_verify"])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="This program runs on the machine, which is Linux.")
 def test_writer_reached_through_unselected_hardlink(tmp_path, monkeypatch):
     import os
     from test_compute_clone_service import proc_link

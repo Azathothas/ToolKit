@@ -5,7 +5,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 import json
 from time import sleep as wait
-from datetime import datetime
+from datetime import UTC, datetime
 import os
 import time
 
@@ -263,7 +263,7 @@ def away(context, args, until=None, *, manager=None, visible=None, http=False, t
     if rows:
         summary = "No deadlines confirmed."
     if ends:
-        earliest = datetime.fromtimestamp(min(ends)).astimezone().isoformat(timespec="seconds")
+        earliest = datetime.fromtimestamp(min(ends), UTC).astimezone().isoformat(timespec="seconds")
         summary = f"Earliest verified grant ends at {earliest} ({len(ends)} verified)."
     summary += "".join(f" {name} ends before." for name in short)
     summary += "".join(f" {name} unconfirmed." for name in unknown)

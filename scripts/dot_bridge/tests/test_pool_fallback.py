@@ -241,11 +241,13 @@ def test_a_lost_dot_submission_never_reaches_codex(enabled, tmp_path, monkeypatc
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 2.0)
     monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 0.5)
     r, asb, store = enabled, enabled.h.asb, tmp_path / "pool" / "affinity.sqlite3"
-    send, at_death = asb.add_user_message, []
+    send, at_death, over = asb.add_user_message, [], []
 
     def lose(*args, **kwargs):
-        if at_death:
+        if over:
             return send(*args, **kwargs)
+        # The whole first request loses what it sends. On a slow machine it sends again what never arrived, and an
+        # answer would end the message: the same words are a new one then, and Codex may take it.
         at_death.append(store.read_bytes())
         if taken:
             send(*args, **kwargs)
@@ -254,7 +256,8 @@ def test_a_lost_dot_submission_never_reaches_codex(enabled, tmp_path, monkeypatc
     asb.add_user_message = lose
     body = dict(model=DOT_MODEL, input="hello")
     replies = [r.h.post(PATH, body, {}).status_code]
-    assert at_death
+    over.append(True)
+    assert at_death and replies != [200]
     if dies:
         r.h.stop()
         store.write_bytes(at_death[0])  # What a gateway leaves that ends in the middle of the submission.

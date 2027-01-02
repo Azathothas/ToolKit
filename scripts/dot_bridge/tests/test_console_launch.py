@@ -38,10 +38,12 @@ def test_ssh_creation_keeps_job_flags_and_terminal(monkeypatch):
     monkeypatch.setattr(windows_console, "terminal_options", lambda: {"creationflags": 0x08000000})
     options = {}
     ssh_family._command(["ssh"], options)
-    assert options == {"creationflags": 0x08000004}
+    # A hidden program gets our input and output by name (shared_streams). Only Windows has hidden programs.
+    named = windows_console.shared_streams() if windows_console.NO_WINDOW else {}
+    assert options == {"creationflags": 0x08000004, **named}
     options = {"creationflags": 0x200}
     ssh_family._command(["ssh"], options)
-    assert options == {"creationflags": 0x08000204}
+    assert options == {"creationflags": 0x08000204, **named}
 
 
 def test_windows_entry_uses_the_public_launcher(tmp_path, monkeypatch):
