@@ -19,8 +19,9 @@ def test_release_note_commands_parse():
 
 
 def test_release_sections_and_replacement():
-    assert NOTES.startswith("# dot-bridge 0.2.6\n")
+    assert NOTES.startswith("# dot-bridge 0.2.7\n")
     assert re.findall(r"^## (.+)$", NOTES, re.M) == [
+        "New",
         "Repaired",
         "What changes on update",
         "Known limits",
@@ -47,5 +48,5 @@ def test_the_notes_name_what_the_guides_name():
 
 def test_upgrade_from_git_based_updater():
     notes = NOTES.split("# dot-bridge 0.2.2")[0]
-    assert "0.2.6" in notes and "0.2.2" in notes and "Git" in notes
-    assert "ZIP" in notes and "install.ps1 -Ref dot-bridge-v0.2.6 -Yes" in notes
+    assert "0.2.7" in notes and "0.2.2" in notes and "Git" in notes
+    assert "ZIP" in notes and "install.ps1 -Ref dot-bridge-v0.2.7 -Yes" in notes
