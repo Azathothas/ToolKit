@@ -4,17 +4,73 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"os"
 	"os/exec"
 	"sync"
 	"testing"
 	"time"
 )
 
+// sealPython names a Python that can run keeper_seal.py. The Go job has none, and TestFixedSeal needs none.
+func sealPython(t *testing.T) string {
+	t.Helper()
+	for _, python := range []string{"../../.venv/bin/python", os.Getenv("KEEPER_TEST_PYTHON")} {
+		if python != "" && exec.Command(python, "-c", "import dot_bridge.keeper_seal").Run() == nil {
+			return python
+		}
+	}
+	t.Skip("no Python with dot_bridge and cryptography: neither ../../.venv nor KEEPER_TEST_PYTHON")
+	return ""
+}
+
+// TestFixedSeal opens a message that the Python side sealed. tests/test_keeper_wire.py makes the same one from the
+// same file and accepts the same receipt, so neither side can change alone.
+func TestFixedSeal(t *testing.T) {
+	raw, e := os.ReadFile("testdata/seal.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var fixed struct {
+		Signing, Machine []byte
+		Message          request
+		Reply            struct{ Receipt, Mac []byte }
+	}
+	if e = json.Unmarshal(raw, &fixed); e != nil {
+		t.Fatal(e)
+	}
+	m, e := newMachine(ed25519.NewKeyFromSeed(fixed.Signing).Public().(ed25519.PublicKey))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if m.private, e = ecdh.X25519().NewPrivateKey(fixed.Machine); e != nil {
+		t.Fatal(e)
+	}
+	m.now = func() time.Time { return epoch }
+	changed := fixed.Message
+	changed.Box = bytes.Clone(changed.Box)
+	changed.Box[0] ^= 1
+	if _, e = m.take(changed); e == nil {
+		t.Fatal("changed box accepted")
+	}
+	reply, e := m.take(fixed.Message)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if got := reply["receipt"].([]byte); !bytes.Equal(got, fixed.Reply.Receipt) {
+		t.Fatalf("receipt %s", got)
+	}
+	if got := reply["mac"].([]byte); !bytes.Equal(got, fixed.Reply.Mac) {
+		t.Fatalf("mac %s", base64.StdEncoding.EncodeToString(got))
+	}
+}
+
 func TestPythonSeal(t *testing.T) {
+	python := sealPython(t)
 	pc, priv, e := ed25519.GenerateKey(nil)
 	if e != nil {
 		t.Fatal(e)
@@ -26,7 +82,7 @@ func TestPythonSeal(t *testing.T) {
 	payload, _ := json.Marshal(map[string]any{"seed": priv.Seed(), "start": start, "data": d})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "../../.venv/bin/python", "-c", `import json,sys,base64
+	cmd := exec.CommandContext(ctx, python, "-c", `import json,sys,base64
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from dot_bridge.keeper_seal import seal
 v=json.loads(sys.stdin.readline()); v["start"].update(boot="test",pid=1,birth="42")

@@ -1,5 +1,9 @@
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,6 +78,60 @@ def test_keeper_receipt_requires_message_key():
     assert set(message) == {"cmd", "eph", "box", "sig"}
     with pytest.raises(ValueError, match="unconfirmed"):
         confirm({"ok": True, "wiped": True})
+
+
+KEEPER = Path(__file__).resolve().parents[1] / "cloud_worker/keeper"
+
+
+def test_the_fixed_message_is_the_one_that_the_go_side_opens(monkeypatch):
+    """TestFixedSeal in sealing_test.go opens this message and answers with this receipt. Neither side changes alone."""
+    import base64
+
+    from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+
+    from dot_bridge import keeper_seal
+
+    fixed = json.loads((KEEPER / "testdata/seal.json").read_text(encoding="utf8"))
+    private = x25519.X25519PrivateKey.from_private_bytes(base64.b64decode(fixed["ephemeral"]))
+    made = Mock(X25519PublicKey=x25519.X25519PublicKey)
+    made.X25519PrivateKey.generate.return_value = private
+    monkeypatch.setattr(keeper_seal, "x25519", made)
+    start = fixed["start"]
+    public = x25519.X25519PrivateKey.from_private_bytes(base64.b64decode(fixed["machine"])).public_key()
+    assert base64.b64decode(start["public"]) == public.public_bytes_raw()
+    key = ed25519.Ed25519PrivateKey.from_private_bytes(base64.b64decode(fixed["signing"]))
+    inspection = {**start, "event": "keeper_empty", "live": True}
+    message, confirm = keeper_seal.seal(key, start, fixed["update"], inspection=inspection)
+    assert message == fixed["message"]
+    assert confirm(fixed["reply"])["listed"] == ["environment-id"]
+    with pytest.raises(ValueError, match="unconfirmed"):
+        confirm({**fixed["reply"], "receipt": base64.b64encode(b"{}").decode()})
+
+
+def go_for_the_keeper():
+    """The Go language in the version of go.mod or a later one. Another program can have the same name."""
+    need = re.search(r"^go (\d+)\.(\d+)\.(\d+)$", (KEEPER / "go.mod").read_text(), re.M)
+    go = shutil.which("go")
+    if go is None:
+        return None
+    env = {**os.environ, "GOTOOLCHAIN": "local"}
+    said = subprocess.run([go, "version"], cwd=KEEPER.parent, env=env, capture_output=True, text=True, check=False)
+    have = re.match(r"go version go(\d+)\.(\d+)(?:\.(\d+))?", said.stdout)
+    return go if have and [int(n or 0) for n in have.groups()] >= [int(n) for n in need.groups()] else None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="The keeper runs on Linux only.")
+def test_both_sides_exchange_a_new_message(tmp_path):
+    """The same with keys of this moment. The Go job has no Python for it and skips its part."""
+    go = go_for_the_keeper()
+    if go is None:
+        pytest.skip("No Go in the version of keeper/go.mod. The fixed message covers both sides.")
+    env = {**os.environ, "GOTOOLCHAIN": "local", "GOFLAGS": "-mod=readonly", "KEEPER_TEST_PYTHON": sys.executable}
+    env |= {"GOCACHE": str(tmp_path / "cache"), "PYTHONPATH": str(KEEPER.parents[1] / "src")}
+    argv = [go, "test", "-count=1", "-v", "-run", "^(TestPythonSeal|TestFixedSeal)$", "."]
+    done = subprocess.run(argv, cwd=KEEPER, env=env, capture_output=True, text=True, timeout=600, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "--- PASS: TestPythonSeal" in done.stdout and "--- PASS: TestFixedSeal" in done.stdout, done.stdout
 
 
 def test_status_alone_cannot_select_sealing_recipient():

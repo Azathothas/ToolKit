@@ -1,0 +1,63 @@
+{
+  "signing": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+  "machine": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+  "ephemeral": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+  "start": {
+    "public": "zo060cy2M+x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk=",
+    "start": "cfa570c653bd212b10a9cb551fd7a1b4789855ee17e99ef2b3a2037feb337a08",
+    "boot": "test",
+    "pid": 1,
+    "birth": "42"
+  },
+  "update": {
+    "op": "list",
+    "at": 1,
+    "keep_lead": 0,
+    "tables": [
+      {
+        "base_url": "https://test.openai.com",
+        "prefix": "",
+        "read": "Read",
+        "resume": "Renew",
+        "headers": {},
+        "account_header": "X-Account",
+        "fedramp_header": "X-Fed",
+        "end_path": [
+          "spec",
+          "end"
+        ],
+        "running_phase": "PHASE_RUNNING",
+        "state_path": [
+          "spec",
+          "phase"
+        ]
+      }
+    ],
+    "keys": {
+      "a": {
+        "token": "c3ludGhldGlj",
+        "account_id": "account",
+        "expires": 1900007200,
+        "fedramp": false
+      }
+    },
+    "leases": [
+      {
+        "id": "environment-id",
+        "name": "test",
+        "account": "a",
+        "until": 1900003600
+      }
+    ]
+  },
+  "message": {
+    "cmd": "take",
+    "eph": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI=",
+    "box": "rth9Rs/VCj6Dh7Y9X13qxfKjsTG0EEfA+KVu1qm1YEDOLQX+6vtbZSae0VTvRtqafPjUEqFbM477gefQsuREk/GhQbE0hBEYGLCqjqAj0T+ELILQFbBMMQ2GeCVgmio565iKzHzxyDZrD/8NwlC2PbNQVXsAJiMnxZ+91LyyOiLm0XrDDgVMRN8rFpRDT2IeWx+CIzOXYddDgp6GoqNjxaRIpOXIhwWMJHOaJsbrEqUVagHl7tj+XBmQXm7LpQIOpgF4ciSfpyuDoJnBSouARIM2omF+zaQwbbMLJyCL0iOlquU09Ti/p+eYyKezO0MTjZwJ+enE8MNXfkcTibjlZoJQldsKf3GxoJbEcWtLUxyMdETuVw2p1Viyhv6nidLuDHzUoNOoOp1irjQU22dLHpFjPvgg2BtwxIDXEW5TieKkOVBB3jpWzmtiq1CY37BznHvvL9bX3qCdQIdPsLhE18BUklC/D5i3yZyZ2UcCW122KEzyLv8m9bleHs5ABDAfKN5ru733jQAckuJP4Dcmn5SwMYK7Ti/moqDW1zrr3VKzNzYnl6ZGuALt1dA1R1UAmXfa0WdlsoWpG78V5/yx8FtY5ZE3UBAIWA9ekeK6GKuPXA15XM4/WPvuDCoiOQ==",
+    "sig": "Jnty0csWSDTBTlKgTybYxGDp8mYT4+fnEKA6sj2toLu4PP5a20cU/tmfDogAnKEZ5tXz1j9jrQyvZuTtkuUDBg=="
+  },
+  "reply": {
+    "receipt": "eyJhdCI6MSwiZGlzcGF0Y2hlcyI6W10sImxpc3RlZCI6WyJlbnZpcm9ubWVudC1pZCJdLCJvayI6dHJ1ZSwid2lwZWQiOmZhbHNlfQ==",
+    "mac": "efIUvHIzyaoOnKRZ4Pe3ddLM4IT/hf/ZaTmXHO4Co4U="
+  }
+}
