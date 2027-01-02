@@ -8,9 +8,9 @@ import pytest
 from test_codex_reserve import reserve, CODEX_MODEL, DOT_MODEL, h, clock, quota_end  # noqa: F401
 from dot_bridge.gateway_share import CODEX
 from test_limit_wait import clients, held, PATH, SIMPLE, START, completed, until
-from test_worker_plane import notif
+from test_worker_plane import FakeAsb, notif
 
-from dot_bridge import gateway
+from dot_bridge import asb, gateway
 from dot_bridge.errors import ValidationError
 
 
@@ -40,6 +40,38 @@ def ordered(r, **options):
     r.h.config.update(codex_models=(), **options)
     r.shares.set(*CODEX, 20, None)
     r.h.restart()
+
+
+@pytest.fixture(autouse=True)
+def the_list_shows_each_end(monkeypatch):
+    """Like the service: a turn that ended at the limit is listed as failed, with nothing but its message."""
+    from test_pool_fallback import SEEN
+
+    items, list_items, guard = {}, FakeAsb.list_items, threading.Lock()
+
+    def send(self, tid, text, **kw):
+        if self.add_error is not None:
+            raise self.add_error
+        with guard:
+            self.turn_seq += 1
+            turn = f"turn-{self.turn_seq}"
+        before = [dict(id=row["turn"]) for row in reversed(self.added) if row["thread"] == tid]
+        self.added.append({"thread": tid, "text": text, "turn": turn, **kw})
+        events = list(self.script(tid, turn, text))
+        ends = [e["result"].get("notification", {}).get("turnCompleted") for e in events if isinstance(e, dict)]
+        if (end := next((e["params"]["turn"] for e in ends if e), None)) and tid not in self.listed_turns:
+            if end["status"] == "TURN_STATUS_FAILED" or end.get("server_notice"):
+                self.listed_turns[tid] = [dict(id=turn, status=end["status"]), *before]
+                items[turn] = [SEEN] if len(events) == 1 else [SEEN, {"agentMessage": {"text": "half"}}]
+        for event in events:
+            self.feed(tid).put(event)
+        return {"turn": {"id": turn}, "admissionOutcome": asb.ADMISSION_STARTED}
+
+    def listed(self, tid, *, turn_id=None, **kw):
+        return {"items": items[turn_id]} if turn_id in items else list_items(self, tid, turn_id=turn_id, **kw)
+
+    monkeypatch.setattr(FakeAsb, "add_user_message", send)
+    monkeypatch.setattr(FakeAsb, "list_items", listed)
 
 
 @pytest.mark.parametrize("first", ["dot", "codex"])

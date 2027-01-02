@@ -266,6 +266,11 @@ class _PartialQuota(Exception):
     """The client received output before the worker exhausted its quota."""
 
 
+def _turn_proof(req):
+    """What a receipt says of this turn, for a request that has none."""
+    return SimpleNamespace(data=req.turn_proof, events=()) if req.turn_proof else None
+
+
 class _NextCredit(limit_wait.Held):
     """Unwind the previous attempt and its receipt before changing payer."""
 
@@ -1790,6 +1795,17 @@ def create_http_server(
     places = config.places(len(pool_config.members) if pool_config else 0)
     # A pool can grow: by members, and by places for Codex credits.
     semaphore = threading.Semaphore if pool_config else threading.BoundedSemaphore
+    stores, opening = {}, threading.Lock()
+
+    def order_store(home):
+        """Who may have worked for a message, for all gateways of a profile without a pool."""
+        from .affinity import Affinity
+
+        with opening:
+            if home not in stores:
+                stores[home] = Affinity(home / ".dot_bridge" / "pools" / "credit-order")
+            return stores[home]
+
     state.concurrency_sem = semaphore(places)
     # Bound parsing and followers independently of the producer limit. Allow eight extra readers.
     generation_slots = semaphore(places + 8)
@@ -1854,6 +1870,9 @@ def create_http_server(
         )
         _queued_at = _queue_mark = 0.0
         _order = ()
+        _marks = None  # Which credits may have worked for this message, with a credit order.
+        _mark = ""  # The submission of this try, without a pool.
+        _payer_kept = ""  # The credits that may have worked for it already. No others take it.
         _pool_portable = False
         _router: pool.DotPool | None = None  # The one that chooses the account: for Dot credits or for Codex credits.
         _limit_request: tuple | None = None
@@ -2136,8 +2155,15 @@ def create_http_server(
                     f"{log.get('model')} unavailable on {log.get('billing')}. Set --credits-for with an available model.",
                     paid=False,
                 )
+            if self._mark and pool_credits.nothing_began(exc):
+                self._marks.refused(self._mark)
             if self._order and pool._refused(exc) and not getattr(exc, "unconfirmed_limit", False):
                 self._advance_credit(exc)
+                if self._payer_kept:
+                    name = "Dot" if self._payer_kept == "dot" else "Codex credits"
+                    exc.second_payer_note = (
+                        f" {name} may have worked on this message already, so no other credits take it."
+                    )
             self._hold_limit(exc)
             shown = _room_limit(exc, log.get("plane"))
             status = self._wire_status(_status_for(shown), shown)
@@ -4162,6 +4188,33 @@ def create_http_server(
                     return
             raise pool.PoolError("pool_replay_required")
 
+        def _keep_payer(self, principal, ctx, req):
+            """Other credits may take a message only if nobody can have worked for it. Else it stays with its payer."""
+            router = state.dot_pool or state.codex_pool
+            owner = router.config.id.removesuffix(":codex") if router else ctx.name
+            scope = pool.digest(principal.principal_id, owner, req.agent_name, req.lane)
+            explicit = pool.digest(req.conv_id) if req.conv_id and req.conv_source != "cache_key" else ""
+            previous = pool.digest(req.previous_response_id) if req.previous_response_id else ""
+            results = itertools.takewhile(lambda item: item.get("type") in pool.OUTPUT_TYPES, reversed(req.items))
+            self._marks = pool_credits.Ordered(
+                state.dot_pool._store if state.dot_pool else order_store(ctx.codex_home),
+                pool.message_key(scope, explicit, previous, req),
+                # As long as the conversation is known, or as a turn can go on without its gateway.
+                pool_credits.MARK_S if explicit else replay.TTL + config.worker_turn_timeout_s,
+                [pool.digest("call", scope, item.get("call_id")) for item in results],
+            )
+            self._marks.call = lambda call: pool.digest("call", scope, call)
+            self._payer_kept = ""
+            if payer := self._marks.payer():
+                self._stay_with(payer)
+
+        def _stay_with(self, payer):
+            kept = [entry for entry in self._order if entry[0] == payer]
+            if not kept:
+                raise pool_credits.PayerKept(payer)
+            if len(self._order) > 1:
+                self._order, self._credit_index, self._payer_kept = (kept[0],), 0, payer
+
         def _ordered_retry(self, req, principal, ctx, body, log, started, order, selected):
             """Own one keyed request across payers. A prior receipt takes precedence over fresh admission."""
             identity = replay.request_identity(req, self.headers)
@@ -4264,7 +4317,8 @@ def create_http_server(
             # The meter can report generated tokens before the first item or delta reaches the reader.
             return handle.first_output_ms is not None or bool(gateway_token_counts(handle.usage).get("output_tokens"))
 
-        def _advance_credit(self, exc, *, handle=None):
+        def _advance_credit(self, exc, *, ended=None):
+            handle = ended and ended.handle
             if (
                 self._recover_credit
                 or handle is not None
@@ -4304,6 +4358,9 @@ def create_http_server(
                     self._codex_refusal(exc.code, exc)
                 else:
                     codex_limits.remember(self._codex_member)
+            # Each submission takes its own line away, and only with a proof that it did nothing.
+            if ended is not None:
+                self._other_payer_may_follow(req, exc, ended)
             if handle is not None and self._router and self._pool_attempts_left:
                 limits = codex_limits if codex else dot_limits
                 readings = [limits.member_evidence(ctx.codex_home) for ctx in contexts]
@@ -4312,6 +4369,11 @@ def create_http_server(
                 ):
                     self._retrying_pool = True
                     raise _RetryPoolMember
+            if self._marks and (payer := self._marks.payer()):
+                try:
+                    self._stay_with(payer)
+                except pool_credits.PayerKept:
+                    return
             if self._credit_index + 1 < len(self._order):
                 self._holding = True
                 self._retrying_pool = True
@@ -4361,6 +4423,7 @@ def create_http_server(
             if (
                 not self._turn_did_nothing
                 or exc.code != dot_limits.WORKER
+                and not self._order
                 or self._artifact_account is not None
                 or state.bridge.environment_for(req).mode != "none"
                 or not pool._portable(req)
@@ -4368,8 +4431,8 @@ def create_http_server(
                 or self._disconnected()
             ):
                 return False
-            if missing := pool_credits.missing_proof(ex, ex.req.receipt):
-                log.info("A message that met the Dot limit stays on Dot: %s", missing)
+            if missing := pool_credits.missing_proof(ex, ex.req.receipt or _turn_proof(ex.req)):
+                log.info("A message that met the limit stays with its payer: %s", missing)
                 return False
             try:
                 self._turn_did_nothing()
@@ -4778,6 +4841,7 @@ def create_http_server(
             self._codex_quota = self._codex_member = self._codex_ticket = None
             self._turn_exclusions, self._incompatible_homes, self._pinned_home = None, {}, None
             self._turn_did_nothing, self._second_payer = None, {}
+            self._marks, self._mark = None, ""
             # A message that waits for a place on the other credits keeps the proof that its turn on Dot did nothing.
             self._may_change_payer = bool(self._limit and self._limit.for_codex and self._may_change_payer)
             self._unproven = False
@@ -4978,7 +5042,13 @@ def create_http_server(
                 except BridgeError as exc:
                     self._generation_error(exc, log, started)
                     return
+                try:
+                    self._keep_payer(principal, pctx, req)
+                except BridgeError as exc:
+                    self._generation_error(exc, log, started)
+                    return
                 credit, alternate = self._order[self._credit_index]
+                self._marks.side = credit
                 if run_policy.closed and credit == "dot":
                     self._order = (("dot", alternate),)
                     self._credit_index = 0
@@ -5191,6 +5261,8 @@ def create_http_server(
                             receipt.render_settled(req, self._messages)
                         if receipt and (receipt.data.get("state") == "complete" or "terminal_limit" in receipt.data):
                             self._replay(receipt, log, started)
+                            if self._marks and receipt.data.get("state") == "complete":
+                                self._marks.answered(key)  # Its answer is there, so nobody does this work again.
                             return
                         self._check_credit_submission(plane == "subagent", receipt and receipt.data, req)
                         if not self._admit_producer(wire):
@@ -5207,6 +5279,13 @@ def create_http_server(
                                 )
                             else:
                                 dot_limits.admit(pctx.codex_home)
+                        if self._order:
+                            # Before the submission, as in a pool. A lost answer or a dead gateway leaves the line.
+                            self._mark = self._marks.attempt(key)
+                            self._marks.submit(self._mark, self._marks.side)
+                            self._turn_did_nothing = partial(self._marks.forget, self._mark)
+                            if receipt is None:
+                                req.turn_proof = {}
                         self._serve_worker(
                             principal,
                             body,
@@ -5968,6 +6047,7 @@ def create_http_server(
                     share_identity=self._share_identity if self._order else None,
                     on_portability=note_portability if self._order else None,
                     fallback=fallback,
+                    marks=self._marks if self._order else None,
                     admit_member=admit_member,
                     admit_continuation=admit_continuation,
                     admit_incoming=partial(admit_member, require_open_account=True),
@@ -5994,7 +6074,7 @@ def create_http_server(
                 ) as turn:
                     ex = turn.exchange
                     self._turn_exclusions = turn.wait_exclusions
-                    self._turn_did_nothing = None if self._codex_route() else turn.forget
+                    self._turn_did_nothing = None if self._codex_route() and not self._order else turn.forget
                     if fallback and fallback.reason:
                         reason = fallback.why()
                         log.update(fallback_from="worker", fallback_reason=reason)
@@ -6484,7 +6564,7 @@ def create_http_server(
                     if failure.code == dot_limits.WORKER:
                         limit_wait.recorded(ex.handle)
                     if self._order and not ex._output_seen:
-                        self._advance_credit(failure, handle=ex.handle)
+                        self._advance_credit(failure, ended=ex)
                     self._hold_limit(failure, response_id=response_id, admitted=True, ended=ex if turn else None)
                     self._send_classified_error(
                         failure,
@@ -6615,7 +6695,14 @@ def create_http_server(
                             and (self._continuable(req) or partial_quota and self._portable_worker(req))
                         ),
                     )
-                if turn and turn.forget:
+                forget = turn.forget if turn else self._turn_did_nothing if self._mark else None
+                if forget and ex.binding.calls and self._marks:
+                    # Whoever brings the results of these calls goes on with this turn.
+                    with suppress(BridgeError):
+                        self._marks.paused(
+                            turn.attempt_mark if turn else self._mark, [self._marks.call(c) for c in ex.binding.calls]
+                        )
+                if forget:
                     # A write to a client that left fails silently for a request with a receipt.
                     gone = client_gone or self._nobody_there or getattr(ex.req.receipt, "disconnected", False)
                     gone = gone or bool(self._live and self._live.owner_gone)
@@ -6624,7 +6711,7 @@ def create_http_server(
                     if answered or refused and not pool_credits.missing_proof(ex, ex.req.receipt):
                         # The client has its answer, or there is none. The same words again are a new message.
                         with suppress(BridgeError):
-                            turn.forget()
+                            forget()
 
         def _finish_worker_log(
             self,
@@ -6766,7 +6853,7 @@ def create_http_server(
                         cause
                         if isinstance(cause, BridgeError) and cause.code == out.code
                         else BridgeError(out.message or "Usage refused", code=out.code),
-                        handle=ex.handle,
+                        ended=ex,
                     )
                 if (
                     out.kind == "end"

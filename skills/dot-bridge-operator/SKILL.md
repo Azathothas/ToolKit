@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=37ac86b00699f7789ae077c12cfbdd45b99a24f477eac94bcfc87acc76277847 -->
+<!-- bridge-sha256: PinnedSha256=dee7a79129e71a358569b5a6ac5b77e8bcbc09182485f6f2949ee7001fa7ef16 -->
 
 # dot-bridge-operator
 
@@ -283,6 +283,10 @@ An order containing `codex` requires fresh permission at startup. Pools also nee
 The gateway tries eligible accounts on the first credit before the next credit. It can change after
 a typed usage refusal before output when the client supplied the complete portable history.
 Send the transcript with each turn. A previous response ID alone cannot move between accounts.
+No message is paid twice. If its answer was lost, or its turn may have done anything, it stays with the credits that
+took it, also after a restart and for other gateways of the profile. The refusal then says so. Send the same request again
+for the original answer, or check what was done and send the task in other words. A message with a conversation ID keeps
+its credits for seven days, another one for an hour and the time that a turn may take.
 When both credits are limited, a streaming request can wait for either one. The next turn checks the preferred credit again.
 
 Use `--codex-cap TOKENS` for a run. Completed turns report the tokens. Already admitted work can exceed the cap.

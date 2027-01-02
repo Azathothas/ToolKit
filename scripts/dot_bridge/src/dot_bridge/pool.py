@@ -21,7 +21,7 @@ from filelock import Timeout
 
 from .profile_locks import FileLock
 from . import dot_limits, model_health, placement, replay
-from .pool_credits import MARK_S, MemberCredits, StartsUsed, nothing_began, service_limit, switched_off
+from .pool_credits import MARK_S, MemberCredits, PayerKept, StartsUsed, nothing_began, service_limit, switched_off
 from .gateway_share import RETURN, AccountPaused, ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
@@ -174,6 +174,12 @@ def _prefixes(seed: str, items: Sequence[dict]) -> list[str]:
     return tips
 
 
+def message_key(scope, explicit, previous, req):
+    """The same input is the same message, also with another request id, stream or cache key."""
+    tip = _prefixes(digest(scope), req.items)[-1:]
+    return digest("message", scope, explicit, previous, req.model, req.instructions, tip)
+
+
 def _portable(req: ProviderRequest) -> bool:
     """An exact replay must carry the call of each tool result and resolved content."""
     # Also bound non-HTTP adapters. Never clip items, tools or context to make a move fit.
@@ -269,6 +275,7 @@ class Turn:
     placement_reason: str = ""
     _track_work: bool = False
     wait_exclusions: Callable | None = None
+    attempt_mark: str = ""  # The name of this submission among those that may have worked for the message.
     forget: Callable | None = None  # This submission ran nothing, or its answer went out. No payer is bound by it.
 
     @property
@@ -898,7 +905,10 @@ class DotPool:
         signed_out: Callable[[Member], bool] | None = None,
         windows: Windows | None = None,
         fallback=None,
+        marks=None,
     ) -> Iterator[Turn]:
+        """`marks`: who may have worked for a message, for a gateway with a credit order. The fallback has its own."""
+        marks = fallback or marks
         config = self.config  # One dispatch and its receipts use a single pool revision.
         keeper = self  # It owns the conversation, also after `self` became the Codex router.
         self._validate(req, principal_id, pinned_profile, environment)
@@ -921,9 +931,7 @@ class DotPool:
         )
         # The same input is the same message here, also with another request id, stream or cache key, or after a change
         # of the pool.
-        message = digest(
-            "message", scope, explicit, previous, req.model, req.instructions, _prefixes(digest(scope), req.items)[-1:]
-        )
+        message = message_key(scope, explicit, previous, req)
         outputs = [digest(i.get("call_id")) for i in req.items if i.get("type") in OUTPUT_TYPES]
         whole = full_history is True and _whole_history(req)
         with (
@@ -976,10 +984,11 @@ class DotPool:
                 return
             route = conv.route
             had_intent = bool(route.intent)
-            if fallback:
-                fallback.bind(
-                    conv.store, message, MARK_S if explicit else replay.TTL, slow=0 if explicit else fallback.turn_s
-                )
+            if marks:
+                if fallback:
+                    fallback.bind(
+                        conv.store, message, MARK_S if explicit else replay.TTL, slow=0 if explicit else fallback.turn_s
+                    )
                 if (
                     had_intent
                     and not route.intent.codex
@@ -987,7 +996,7 @@ class DotPool:
                     and not route.intent.attempt
                 ):
                     # A submission from before the fallback was on.
-                    fallback.submit(route.intent.receipt_key, "dot")
+                    marks.submit(route.intent.receipt_key, "dot" if fallback else marks.side)
             anew = whole and not previous and environment == "none"
             if dropped and anew and not route.intent and conv.prefix in tips:
                 # Only the history is left of this request, so any member can take it.
@@ -1593,7 +1602,7 @@ class DotPool:
                         anew=advancing or dropped or bool(plan and plan.owner and fresh),
                         substitute=choices[member.account].model if member.account in choices else "",
                         effort=choices[member.account].effort if member.account in choices else "",
-                        attempt=(continuing and route.attempt or secrets.token_hex(16)) if fallback else "",
+                        attempt=(continuing and route.attempt or secrets.token_hex(16)) if marks else "",
                     )
                     attempt = _attempt(member, req, seed, intent, retry_terminal=anew)
                     attempt.request.first_window = first or None
@@ -1615,20 +1624,22 @@ class DotPool:
                         if self._closed or (deadline is not None and time.monotonic() >= deadline):
                             conv.save(route)
                             raise PoolError()
-                        if fallback:
+                        if marks:
                             # Before the submission: after a lost connection or a dead gateway the message keeps its payer.
                             try:
-                                fallback.submit(intent.attempt, "codex" if intent.codex else "dot")
-                            except PoolError:
+                                side = ("codex" if intent.codex else "dot") if fallback else marks.side
+                                marks.submit(intent.attempt, side)
+                            except (PoolError, PayerKept):
                                 conv.save(route)
                                 raise
                         try:
                             try:
                                 exchange = self._submit(submit, reattach, attempt)
                             except BridgeError as exc:
-                                if fallback and nothing_began(exc):
-                                    fallback.refused(intent.attempt)
-                                    fallback.give_back()
+                                if marks and nothing_began(exc):
+                                    marks.refused(intent.attempt)
+                                    if fallback:
+                                        fallback.give_back()
                                 raise
                         except HistoryTooLarge:
                             conv.save(route)
@@ -1786,9 +1797,8 @@ class DotPool:
                         placement_reason=plan.reason if plan else "",
                         _track_work=len(config.members) > 1,
                         wait_exclusions=wait_exclusions if incompatible else None,
-                        forget=functools.partial(fallback.forget, intent.attempt or intent.receipt_key)
-                        if fallback
-                        else None,
+                        attempt_mark=intent.attempt or intent.receipt_key,
+                        forget=functools.partial(marks.forget, intent.attempt or intent.receipt_key) if marks else None,
                     )
                     return
 

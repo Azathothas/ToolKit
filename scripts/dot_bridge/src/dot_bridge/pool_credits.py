@@ -2,8 +2,10 @@
 """Per-member billing for a model explicitly assigned both types of credits."""
 
 import logging
+import secrets
 import sqlite3
 import time
+from contextlib import suppress
 from datetime import datetime, timezone
 
 from . import codex_limits, dot_limits
@@ -131,7 +133,8 @@ def missing_proof(exchange, receipt):
     cause = getattr(handle, "upstream_error", None)
     if not turn or not session or getattr(handle, "status", None) != "failed":
         return "the turn did not end"
-    if (
+    daily = getattr(handle, "error_code", None) == dot_limits.DAILY
+    if not daily and (
         not isinstance(cause, UsageLimitExceededError)
         or "USAGE_LIMIT_EXCEEDED" not in str(cause.codex_error_info).upper()
     ):
@@ -158,7 +161,9 @@ def missing_proof(exchange, receipt):
     try:
         with request_deadline(time.monotonic() + PROOF_S):
             turns = replay.recent_turns(session) or []
-            if not turns or turns[0]["id"] != turn or turn_status_class(turns[0].get("status")) != "failed":
+            # The notice of the daily limit ends a turn as completed, without an answer.
+            ends = ("failed", "completed") if daily else ("failed",)
+            if not turns or turns[0]["id"] != turn or turn_status_class(turns[0].get("status")) not in ends:
                 return "the list does not show the end of this turn"
             # The one before it was there already, so this submission made no other turn.
             if (turns[1]["id"] if len(turns) > 1 else None) != saved.get("baseline"):
@@ -181,7 +186,130 @@ MESSAGE_KEYS = {"userMessage", "id", "turnId", "threadId", "startedAtMs", "compl
 OPENING = ("response.created", "response.in_progress")
 
 
-class Fallback:
+class PayerKept(BridgeError):
+    """The other credits may have worked for this message, and nobody can tell. So these ones do not pay as well."""
+
+    before_dispatch = True
+    code = "conversation_conflict"
+
+    def __init__(self, payer=""):
+        name = {"dot": "Dot", "codex": "Codex credits"}.get(payer, "The other credits")
+        super().__init__(
+            f"{name} may have worked on this message already, and the answer was lost. So no other credits take it, or "
+            "it could be paid twice. Send the same request again for the original answer. To start over, check what was "
+            "done and send the task in other words."
+        )
+
+
+class Submissions:
+    """Which credits may have worked for a message. Every way to pay asks here before other credits take it.
+
+    The line of a submission is written before it leaves, so it survives a lost answer and the end of the gateway."""
+
+    def bind(self, store, key, hold, slow=0):
+        """The message that this request sends: the same input is the same message, whatever else a repeat changes."""
+        self.store, self.key = store, key
+        self.written = set()  # The submissions of this try. An older one of the same name can have begun.
+        self.calls = ()  # The calls whose results it brings. Their turn has a payer already.
+        # A lost turn of Dot can still run as long as a turn may, and Codex must not do its work again. A lost turn of
+        # Codex binds the words only for the usual time: Dot may take them, and holding them longer spends credits.
+        self.hold = {"dot": hold + slow, "codex": hold}
+
+    def payer(self):
+        """Who may have run this message: `dot`, `codex` or None. Each submission that may have done something counts."""
+        try:
+            with self.store.transaction() as db:
+                self._submissions(db)
+                found = self._found(db)
+        except BridgeError:
+            return "dot"  # Nobody can read it, so nobody else may run it.
+        return "dot" if "dot" in found else "codex" if found else None
+
+    def _found(self, db):
+        keys = (self.key, *self.calls)
+        rows = db.execute(f"SELECT payer FROM pool_submissions WHERE id IN ({','.join('?' * len(keys))})", keys)
+        return {row[0] for row in rows}
+
+    def submit(self, attempt, payer):
+        """Written before the submission. Only `forget` of the same submission takes it away."""
+        with self.store.transaction() as db:
+            self._submissions(db)
+            if self._found(db) - {payer}:
+                raise PayerKept()  # Another request or gateway was faster.
+            if not db.execute(
+                "SELECT 1 FROM pool_submissions WHERE id=? AND attempt=?", (self.key, attempt)
+            ).fetchone():
+                self.written.add(attempt)
+            db.execute(
+                "INSERT OR REPLACE INTO pool_submissions VALUES (?,?,?,?)",
+                (self.key, attempt, time.time() + self.hold[payer], payer),
+            )
+
+    def forget(self, attempt):
+        """This submission provably ran nothing, or its finished answer went to the client."""
+        with self.store.transaction() as db:
+            self._submissions(db)
+            db.execute("DELETE FROM pool_submissions WHERE attempt=?", (attempt,))
+
+    def refused(self, attempt):
+        """This try sent nothing. Lines from before it stay, also the ones of an open turn that waits for this result."""
+        if attempt not in self.written:
+            return
+        try:
+            with self.store.transaction() as db:
+                self._submissions(db)
+                db.execute("DELETE FROM pool_submissions WHERE id=? AND attempt=?", (self.key, attempt))
+        except BridgeError:
+            pass  # A line that stays keeps the message with its payer.
+
+    def answered(self, attempt):
+        with suppress(BridgeError):
+            self.forget(attempt)
+
+    @staticmethod
+    def _submissions(db):
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS pool_submissions"
+            # The result of a call is another message of the same attempt. Both lines stay until its end.
+            "(id TEXT, attempt TEXT, expires REAL, payer TEXT, PRIMARY KEY(id, attempt))"
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS pool_submissions_attempt ON pool_submissions(attempt)")
+        db.execute("DELETE FROM pool_submissions WHERE expires<=?", (time.time(),))
+
+
+class Ordered(Submissions):
+    """The same for a gateway with a credit order. `side`: the credits of this try."""
+
+    def __init__(self, store, key, hold, calls=()):
+        self.bind(store, key, hold)
+        self.hold["codex"] = self.hold["dot"]  # Dot comes after Codex here, and a lost turn can still run.
+        self.calls = tuple(calls)
+        self.side = "dot"
+
+    def attempt(self, name=""):
+        """The one that made the call whose result this message brings, or this one. A repeat has the same name."""
+        if self.calls:
+            with self.store.transaction() as db:
+                self._submissions(db)
+                marks = ",".join("?" * len(self.calls))
+                found = db.execute(f"SELECT attempt FROM pool_submissions WHERE id IN ({marks})", self.calls).fetchone()
+            if found:
+                return found[0]
+        return name or secrets.token_hex(16)
+
+    def paused(self, attempt, calls):
+        """This turn waits for the results of its calls. Whoever brings them stays with its payer."""
+        with self.store.transaction() as db:
+            self._submissions(db)
+            row = db.execute("SELECT payer FROM pool_submissions WHERE attempt=? LIMIT 1", (attempt,)).fetchone()
+            if row:
+                db.executemany(
+                    "INSERT OR REPLACE INTO pool_submissions VALUES (?,?,?,?)",
+                    [(call, attempt, time.time() + self.hold[row[0]], row[0]) for call in calls],
+                )
+
+
+class Fallback(Submissions):
     """Codex credits for one request of a Dot pool, under the lock of its Dot conversation.
 
     `route`: gives the Codex router (True) or the Dot router (False) to the rest of the request."""
@@ -321,54 +449,6 @@ class Fallback:
             )
             refusal.second_payer_note = f" The {self.limit} {messages} used."
         return refusal
-
-    def bind(self, store, key, hold, slow=0):
-        """The message that this request sends: the same input is the same message, whatever else a repeat changes."""
-        self.store, self.key = store, key
-        # A lost turn of Dot can still run as long as a turn may, and Codex must not do its work again. A lost turn of
-        # Codex binds the words only for the usual time: Dot may take them, and holding them longer spends credits.
-        self.hold = {"dot": hold + slow, "codex": hold}
-
-    def payer(self):
-        """Who may have run this message: `dot`, `codex` or None. Each submission that may have done something counts."""
-        try:
-            with self.store.transaction() as db:
-                self._submissions(db)
-                found = {row[0] for row in db.execute("SELECT payer FROM pool_submissions WHERE id=?", (self.key,))}
-        except BridgeError:
-            return "dot"  # Nobody can read it, so nobody else may run it.
-        return "dot" if "dot" in found else "codex" if found else None
-
-    def submit(self, attempt, payer):
-        """Written before the submission. Only `forget` of the same submission takes it away."""
-        with self.store.transaction() as db:
-            self._submissions(db)
-            db.execute(
-                "INSERT OR REPLACE INTO pool_submissions VALUES (?,?,?,?)",
-                (self.key, attempt, time.time() + self.hold[payer], payer),
-            )
-
-    def forget(self, attempt):
-        """This submission provably ran nothing, or its finished answer went to the client."""
-        with self.store.transaction() as db:
-            self._submissions(db)
-            db.execute("DELETE FROM pool_submissions WHERE attempt=?", (attempt,))
-
-    def refused(self, attempt):
-        try:
-            self.forget(attempt)
-        except BridgeError:
-            pass  # A line that stays keeps the message with its payer.
-
-    @staticmethod
-    def _submissions(db):
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS pool_submissions"
-            # The result of a call is another message of the same attempt. Both lines stay until its end.
-            "(id TEXT, attempt TEXT, expires REAL, payer TEXT, PRIMARY KEY(id, attempt))"
-        )
-        db.execute("CREATE INDEX IF NOT EXISTS pool_submissions_attempt ON pool_submissions(attempt)")
-        db.execute("DELETE FROM pool_submissions WHERE expires<=?", (time.time(),))
 
 
 UNREADABLE = (BridgeError, sqlite3.Error, TypeError, ValueError, KeyError)

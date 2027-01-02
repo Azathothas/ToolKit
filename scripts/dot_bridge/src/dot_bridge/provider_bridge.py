@@ -848,6 +848,9 @@ class ProviderRequest:
     continue_only: bool = False
     account_use: Callable | None = field(default=None, repr=False, compare=False)
 
+    # Without a receipt: the turn of this request and the last one before it. None: nobody asks.
+    turn_proof: dict | None = field(default=None, repr=False, compare=False)
+
     # A pool member must confirm an automatically selected model in its service catalog.
     builtin_family: bool = False
 
@@ -4964,6 +4967,11 @@ class WorkerBridge:
                 baseline=previous[0]["id"] if previous else None,
                 response_id=checkpoint.response_id,
             )
+        elif req.turn_proof is not None:
+            req.turn_proof.clear()
+            with suppress(BridgeError):  # Without it nobody can prove later that this turn did nothing.
+                last = replay.recent_turns(session) or []
+                req.turn_proof["baseline"] = last[0]["id"] if last else None
         try:
             with replay.submitting(checkpoint), req.turn_use() as attach:
                 handle = session.start_turn(
@@ -4974,6 +4982,8 @@ class WorkerBridge:
                     **_file_options(req),
                 )
                 attach(handle)
+            if req.turn_proof:
+                req.turn_proof["turn_id"] = handle.turn_id
         except PolicyRefusal:
             raise
         except (OSError, httpx.TransportError):
