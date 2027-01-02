@@ -740,10 +740,22 @@ class WorkerElsewhere(BridgeError):
         )
 
 
+# A turn saves its worker several times. Each copy is a second forced write, which a loaded disk makes the client wait for.
+COPY_S = 60
+
+
+def _owned(row):
+    """The row without what every turn changes: what remains says which worker exists and whose it is."""
+    lasting = {k: v for k, v in row.items() if k not in ("last_used_at", "turns", "requested", "confirmed")}
+    lasting["status"] = "live" if row.get("status") in ("active", "idle") else row.get("status")
+    return lasting | {"made": (row.get("confirmed") or {}).get("environment")}
+
+
 class WorkerRegistry:
     """`registry.json` with a schema version, written atomically under a file lock.
 
-    Every save also writes `registry.json.bak` (the last good copy). A damaged registry is moved
+    `registry.json.bak` is the last good copy. A save renews it if a worker begins, ends or gets another
+    owner, and otherwise once in `COPY_S`, so only the activity in it can be older. A damaged registry is moved
     aside to `registry.corrupt-<stamp>.json` and the backup is loaded, loudly (warning log and
     `recovered`); with no usable backup the load fails with `invalid_registry`.
     """
@@ -763,7 +775,7 @@ class WorkerRegistry:
                 text = read_shared(self.path)
             except FileNotFoundError:
                 try:
-                    return _parse_registry(read_shared(self.backup))
+                    return self._copy()
                 except FileNotFoundError:
                     return {}
                 except _CorruptRegistry as exc:
@@ -776,9 +788,17 @@ class WorkerRegistry:
         except _CorruptRegistry as exc:
             return self._recover(str(exc), repair=repair)
 
+    def _copy(self):
+        """The rows of the copy. It can be from before a turn that runs now, and only the owner knows that none does."""
+        rows = _parse_registry(read_shared(self.backup))
+        for row in rows.values():
+            if row.get("status") == "idle" and row.get("owner"):
+                row["status"] = "active"
+        return rows
+
     def _recover(self, reason: str, *, repair=True) -> dict[str, dict[str, Any]]:
         try:
-            rows = _parse_registry(read_shared(self.backup))
+            rows = self._copy()
         except (OSError, _CorruptRegistry, BridgeError) as exc:
             raise BridgeError(
                 f"Worker registry is damaged ({reason}) and has no usable backup. Preserve it for recovery.",
@@ -832,9 +852,21 @@ class WorkerRegistry:
                     rows[key_hash("retired:" + old["archive_claim"])] = old
             self._save(rows)
 
+    def _copy_due(self, rows):
+        # Compared with the copy itself, so a write that failed is made up by the next save.
+        try:
+            copy = _parse_registry(read_shared(self.backup))
+            age = time.time() - self.backup.stat().st_mtime
+        except (OSError, UnicodeError, _CorruptRegistry, BridgeError):
+            return True
+        owners = [{key: _owned(row) for key, row in found.items()} for found in (rows, copy)]
+        return owners[0] != owners[1] or not 0 <= age < COPY_S
+
     def _save(self, rows):
         payload = {"schema_version": REGISTRY_SCHEMA_VERSION, "workers": rows}
         _atomic_write_json(self.path, payload)
+        if not self._copy_due(rows):
+            return
         # The primary is the commit point. Never compensate a committed fork or spare transfer.
         try:
             _atomic_write_json(self.backup, payload)
@@ -979,6 +1011,10 @@ class TurnHandle:
     @property
     def turn_id(self) -> str | None:
         return self._driver.turn_id
+
+    @property
+    def stop_confirmed(self) -> bool:
+        return self._driver.stop_confirmed
 
     @property
     def closed_by_service(self) -> bool:

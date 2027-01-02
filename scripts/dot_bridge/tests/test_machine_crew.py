@@ -435,7 +435,16 @@ def test_a_machine_cannot_fill_the_records_of_the_pc(crew, monkeypatch):
     assert len(crew.pc("status", "m2")) == 1 and len(crew.pc("status", "m2")) == 1
 
 
-def test_run_without_a_machine_takes_the_idle_one(farm):
+@pytest.fixture
+def four_cpus():
+    """A machine takes one heavy worker for each 4 CPUs. With 8 of them, one more was not too much."""
+    own = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, sorted(own)[:4])
+    yield
+    os.sched_setaffinity(0, own)
+
+
+def test_run_without_a_machine_takes_the_idle_one(four_cpus, farm):
     """Heavy work spreads over the machines first, and light work shares one."""
     crew = Crew(farm, "m1", "m2", "m3")
     who, hold = model_of(crew), f"UNTIL {farm.folder / 'go'}"
@@ -444,6 +453,7 @@ def test_run_without_a_machine_takes_the_idle_one(farm):
     third = crew("m1", "run", "c", crew.order("m1", hold), "--light", *who)
     assert len({row["machine"] for row in (first, second, third)}) == 3
     assert first["placement"]["used"] == 0 and "load" in first["placement"]["why"]
+    assert f"on {len(os.sched_getaffinity(0))} CPUs" in first["placement"]["why"]
     fourth = crew("m1", "run", "d", crew.order("m1", hold), "--light", *who)
     assert fourth["machine"] == third["machine"] and fourth["placement"]["used"] == 1
     # One heavy worker for each four processors. All three names are this computer, which can have more than seven.

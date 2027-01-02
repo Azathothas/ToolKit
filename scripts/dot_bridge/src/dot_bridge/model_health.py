@@ -26,6 +26,8 @@ NOTICE_S = 7 * 86400
 # Hours since the first refusal, and the hours to wait before the next check from then on.
 CHECK_PAUSES_H = ((10, 12), (4, 6), (1, 3), (0, 1))
 CHECK_LIMIT_S = 120
+# A model that works is noted once in this time, not with a disk write for each answer.
+SAME_S = 60
 
 
 def valid_model(model):
@@ -152,6 +154,8 @@ def observe(home, key, model, *, accepted):
         models = _kept(row, max(now, time.time()))
         prior = models.get(model, {})
         if prior.get("at", 0) > now:
+            return row
+        if accepted and now - prior.get("at", 0) < SAME_S and not {"since", "check"} & prior.keys():
             return row
         if accepted:
             returned = now if "since" in prior else prior.get("returned")

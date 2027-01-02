@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=1119323fcb2d2c1dd2591dc3b409018fe8b4ed06235ef1a9077e157501ee7f93 -->
+<!-- bridge-sha256: PinnedSha256=dc883d184736e23cd6aec75a0224f92cedf9eba0fcd3a3ba11219c1929c88be6 -->
 
 # dot-bridge-operator
 
@@ -288,7 +288,8 @@ Missing measurements close capped admission. Check `credit_order` in `gateway st
 `usage --by payer`. A switch writes a `credit_change` access event and a `gateway.credit_change` journal event.
 
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
-Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request.
+Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request, or a number of seconds from 2 for a
+shorter wait.
 Zero gives the refusal at once.
 
 A named reset after the end of the wait also gives the refusal at once.
@@ -320,8 +321,11 @@ Check `signed_out_members` in `/healthz` on loopback for the member positions. `
 
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
 The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
-Used tokens include cached input. The usual limit is the median total at this profile's retained refusals,
-or a 500 million token fallback. The empty-time estimate uses measured usage in the trailing hour.
+Used tokens include cached input. The service names no size. The estimate takes the median of the windows that it served this
+profile up to a retained refusal, or a 500 million token fallback. Real windows differ by about a fifth. The time at
+which the window is full counts the measured use of the last hour as a whole hour, so it comes too late for work that
+began a few minutes ago. If a window grows beyond the usual one, there is no such time. After a refusal
+`limit_met` is true and the level is 100 %.
 
 Missing turns and counters affect all estimates. Three operator observations support this rule.
 Quota, the gateway log and `dot_bridge events` warn once at each estimated level of 80% and 95%.
@@ -1729,14 +1733,19 @@ dot_bridge gateway status --owner-only
 | `--expected-owner EXPECTED_OWNER` | `optional` | `Configure a port move only for the owner_revision returned by gateway status.` |
 | `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Turn route before client overrides: saved mode or worker. worker and room spend Dot credits. subagent spends Codex credits and needs --allow-codex-credits.` |
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
-| `--dot-pool DOT_POOL` | `at most one in group 3` | `Profile pool this profile gateway uses from its next start.` |
-| `--no-dot-pool` | `at most one in group 3` | `Configure single-profile routing.` |
-| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). Use --credit-order for usage refusals.` |
-| `--allow-codex-credits` | `optional` | `Allow Codex credits for --mode subagent or an explicit credit order at startup.` |
+| `--codex-fallback-model MODEL` | `at most one in group 3` | `When every pool member is limited, paused or switched off at the service, continue new requests on Codex credits. Uses the same model if Codex has it, otherwise MODEL. Requires --allow-codex-credits.` |
+| `--no-codex-fallback` | `at most one in group 3` | `Turn off pool fallback to Codex credits.` |
+| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home. Without it there is no such number, and none takes one away. 0 switches the step off. Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
+| `--codex-model MODEL` | `at most one in group 5, repeatable` | `Configure a pool model billed to Codex. Repeat for more models. Requires --allow-codex-credits.` |
+| `--no-codex-models` | `at most one in group 5` | `Clear the pool's Codex models.` |
+| `--dot-pool DOT_POOL` | `at most one in group 4` | `Profile pool this profile gateway uses from its next start.` |
+| `--no-dot-pool` | `at most one in group 4` | `Configure single-profile routing.` |
+| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). Use --credit-order for usage refusals, or --codex-fallback-model for a pool.` |
+| `--allow-codex-credits` | `optional` | `Allow Codex credits for --mode subagent, an explicit credit order or configured pool routes.` |
 | `--max-body-mib N` | `optional` | `Bridge limit for request bodies in MiB (default 64, range 1-256).` |
 | `--rate-limit-per-minute N` | `optional` | `Bridge limit on requests per minute per principal (default 600).` |
-| `--idle-refresh-days N` | `at most one in group 4` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `at most one in group 4` | `Disable idle refresh.` |
+| `--idle-refresh-days N` | `at most one in group 6` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 6` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--codex-cap TOKENS\|PERCENT` | `optional` | `Stop admitting new ordered Codex turns after this many reported tokens, or when a usage window reaches this percentage. Resets on gateway start.` |
 | `--credit-order ORDER` | `optional` | `Try dot, codex, dot,codex or codex,dot in order on usage refusals. Codex requires --allow-codex-credits.` |

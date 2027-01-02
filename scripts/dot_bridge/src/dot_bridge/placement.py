@@ -168,7 +168,7 @@ class Observations:
             _timestamp(usage["estimated_end_at"]) or math.inf,
             usage["tokens"] / capacity,
             capacity,
-            bool(usage.get("tokens_at_refusals")) and not (usage.get("unmeasured") or history.incomplete),
+            usage["limit_basis"] != dot_limits.FALLBACK_BASIS and not (usage.get("unmeasured") or history.incomplete),
         )
         return [window], min(border, history.counter.next_marker)
 

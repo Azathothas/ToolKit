@@ -117,6 +117,41 @@ def test_preview_reports_live_holders_and_selection(pending, monkeypatch):
     assert before == {p: p.read_bytes() for p in before}
 
 
+@pytest.mark.parametrize("held", [["dot_bridge.exe"], []])
+@pytest.mark.parametrize("refusal", [ValueError("The release API is at its hourly limit."), TimeoutError("no answer")])
+def test_preview_names_the_holders_without_an_answer_of_the_release_site(tmp_path, monkeypatch, capsys, held, refusal):
+    from types import SimpleNamespace
+    from dot_bridge import updater
+
+    bins = tmp_path / "bin"
+    receipt = {"tool": {"requirements": [{"name": "dot-bridge"}]}}
+    entry = json.dumps({"install-path": str(bins / "dot_bridge.exe"), "name": "dot_bridge"}).replace('": ', '" = ')
+    (tmp_path / "uv-receipt.toml").write_text(
+        f'[tool]\nrequirements = [{{ name = "{receipt["tool"]["requirements"][0]["name"]}" }}]\nentrypoints = [{entry}]\n'
+    )
+    asked = []
+
+    def release(pin):
+        asked.append(pin)
+        raise refusal
+
+    monkeypatch.setattr(updater, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+    monkeypatch.setattr("dot_bridge.release_layout.os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+    monkeypatch.setattr(updater, "settled_root", lambda retry: tmp_path)
+    monkeypatch.setattr(updater, "pending_launchers", lambda root: asked.append("look") or held)
+    monkeypatch.setattr(updater, "release", release)
+    monkeypatch.setattr("dot_bridge.upgrade_install.holders", lambda target: asked.append("search") or [21, 22])
+    monkeypatch.setattr("dot_bridge.upgrade_install.owner_counts", lambda pids: {"editor.exe": len(pids)})
+    report = updater.update_release(SimpleNamespace(to=None, dry_run=True, keep_gateways=False, unattended=False))
+    # Only a refusal needs this look. With an answer the preview looks later, and a second search takes seconds.
+    assert asked == [None, "look", *["search" for _ in held]] and str(refusal) in report["error"]
+    if held:
+        assert report["publication"]["launchers"] == {"dot_bridge.exe": {"editor.exe": 2}}
+        assert "editor.exe (2)" in report["publication"]["message"]
+    else:
+        assert "publication" not in report
+
+
 @pytest.mark.parametrize("intent", [True, False])
 def test_version_that_started_before_the_publication_names_it(pending, monkeypatch, intent):
     """The old launcher adds the state. A call that passed it just before the publication reaches the selected release."""

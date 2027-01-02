@@ -10,7 +10,8 @@ subagent`, project sessions with `plane=subagent`, MCP `worker_spawn backend=cod
 process with the explicit opt-in `--allow-codex-credits` (gateway key `allowCodexCredits: true`).
 
 Besides ordered routing, a pool supports named assignments: `serve --codex-model MODEL` names the models that may spend them, and `gateway share set
---codex --max N` the number of conversations. The operator can assign a member Dot credits for the same model with --dot-model-member.
+--codex --max N` the number of conversations. The operator can assign a member Dot credits for the same model with --dot-model-member. Another way, by name only, is
+`--codex-fallback-model`: it lets new pool requests go on when no member has Dot credits. One gateway uses one of the two ways.
 """
 
 from __future__ import annotations

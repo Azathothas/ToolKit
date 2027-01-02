@@ -6,6 +6,8 @@ import sys
 import time
 from unittest.mock import Mock
 
+from pathlib import Path
+
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
@@ -381,7 +383,9 @@ def test_the_look_on_linux_has_every_value():
     for name in (*compute_machine.NUMBERS, *compute_machine.COUNTS):
         assert isinstance(seen[0][name], int) and seen[0][name] >= 0, name
     assert 0 < seen[0]["memory_used_bytes"] <= seen[0]["memory_bytes"] and len(seen[0]["load"]) == 2
-    assert seen[1]["busy_us"] >= seen[0]["busy_us"] and seen[0]["boot"] == seen[1]["boot"] and seen[0]["grows"] is False
+    # The suite also runs in guests whose disk can grow.
+    guest = os.access("/usr/lib/podos/vm-seed", os.X_OK) and any(Path("/sys/class/block").glob("ubd*/rescan"))
+    assert seen[1]["busy_us"] >= seen[0]["busy_us"] and seen[0]["boot"] == seen[1]["boot"] and seen[0]["grows"] is guest
 
 
 @pytest.mark.parametrize(

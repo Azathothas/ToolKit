@@ -168,7 +168,7 @@ backend-api serves Dots, rooms and threads. The ASB API creates forks, drafts an
 ### Fallback rules
 
 - A refusal never switches routes silently. The gateway default for `--fallback-plane` is `none`. The only other value is `room`.
-- A fallback never spends Codex credits. `--fallback-plane subagent` and the gateway key `fallback: subagent` are refused.
+- A fallback never spends Codex credits, except in a pool whose operator names `--codex-fallback-model`. `--fallback-plane subagent` and the gateway key `fallback: subagent` are refused.
 - With a fallback enabled, every re-routed response carries `x-dot-bridge-route`, `x-dot-bridge-fallback-from` and `x-dot-bridge-fallback-reason`.
 - MCP has a separate fallback. If a fork is unavailable, an eligible `backend=dots` request can reach the persistent room. Check `route: dot_coordinator` and `fallback: true`. The room cannot guarantee model or effort. Managed workers require a fork.
 - `worker_spawn backend=codex` never falls back. With exhausted Codex credits it refuses with `out_of_credits` and the reset time.
@@ -4728,14 +4728,19 @@ dot_bridge gateway status --owner-only
 | `--expected-owner EXPECTED_OWNER` | `optional` | `Configure a port move only for the owner_revision returned by gateway status.` |
 | `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Turn route before client overrides: saved mode or worker. worker and room spend Dot credits. subagent spends Codex credits and needs --allow-codex-credits.` |
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
-| `--dot-pool DOT_POOL` | `at most one in group 3` | `Profile pool this profile gateway uses from its next start.` |
-| `--no-dot-pool` | `at most one in group 3` | `Configure single-profile routing.` |
-| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). Use --credit-order for usage refusals.` |
-| `--allow-codex-credits` | `optional` | `Allow Codex credits for --mode subagent or an explicit credit order at startup.` |
+| `--codex-fallback-model MODEL` | `at most one in group 3` | `When every pool member is limited, paused or switched off at the service, continue new requests on Codex credits. Uses the same model if Codex has it, otherwise MODEL. Requires --allow-codex-credits.` |
+| `--no-codex-fallback` | `at most one in group 3` | `Turn off pool fallback to Codex credits.` |
+| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home. Without it there is no such number, and none takes one away. 0 switches the step off. Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
+| `--codex-model MODEL` | `at most one in group 5, repeatable` | `Configure a pool model billed to Codex. Repeat for more models. Requires --allow-codex-credits.` |
+| `--no-codex-models` | `at most one in group 5` | `Clear the pool's Codex models.` |
+| `--dot-pool DOT_POOL` | `at most one in group 4` | `Profile pool this profile gateway uses from its next start.` |
+| `--no-dot-pool` | `at most one in group 4` | `Configure single-profile routing.` |
+| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). Use --credit-order for usage refusals, or --codex-fallback-model for a pool.` |
+| `--allow-codex-credits` | `optional` | `Allow Codex credits for --mode subagent, an explicit credit order or configured pool routes.` |
 | `--max-body-mib N` | `optional` | `Bridge limit for request bodies in MiB (default 64, range 1-256).` |
 | `--rate-limit-per-minute N` | `optional` | `Bridge limit on requests per minute per principal (default 600).` |
-| `--idle-refresh-days N` | `at most one in group 4` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `at most one in group 4` | `Disable idle refresh.` |
+| `--idle-refresh-days N` | `at most one in group 6` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 6` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--codex-cap TOKENS\|PERCENT` | `optional` | `Stop admitting new ordered Codex turns after this many reported tokens, or when a usage window reaches this percentage. Resets on gateway start.` |
 | `--credit-order ORDER` | `optional` | `Try dot, codex, dot,codex or codex,dot in order on usage refusals. Codex requires --allow-codex-credits.` |
@@ -4897,8 +4902,10 @@ dot_bridge serve --token-file FILE
 | --- | --- | --- |
 | `--claude-aliases {recommended}` | `optional` | `Use the family preset for Messages, Responses and Chat Completions. Messages has built-in family aliases by default.` |
 | `--log-model-name LOG_MODEL_NAME` | `optional, repeatable` | `Allow this exact diagnostic label in access logs. Other unknown models retain only a SHA-256 prefix.` |
-| `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
+| `--codex-fallback-model MODEL` | `at most one in group 1` | `When every pool member is limited, paused or switched off at the service, continue new requests on Codex credits. Uses the same model if Codex has it, otherwise MODEL. Requires --allow-codex-credits.` |
+| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home. Without it there is no such number, and none takes one away. 0 switches the step off. Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
+| `--idle-refresh-days N` | `at most one in group 2` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 2` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--codex-cap TOKENS\|PERCENT` | `optional` | `Stop admitting new ordered Codex turns after this many reported tokens, or when a usage window reaches this percentage. Resets on gateway start.` |
 | `--credits ORDER` | `optional` | `Try dot, codex, dot,codex or codex,dot in order on usage refusals. Codex requires --allow-codex-credits.` |
@@ -4906,10 +4913,11 @@ dot_bridge serve --token-file FILE
 | `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--allow-older-release` | `optional` | `Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.` |
 | `--pool-slots N` | `optional, default 8` | `Concurrent requests per Dot pool member.` |
-| `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this gateway may use to create Dot workers.` |
-| `--pool-profiles A,B` | `at most one in group 2` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
+| `--dot-pool DOT_POOL` | `at most one in group 3` | `Profile pool this gateway may use to create Dot workers.` |
+| `--pool-profiles A,B` | `at most one in group 3` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
 | `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Use --dot-model-member to assign Dot credits on specific members.` |
+| `--codex-accounts DIGESTS` | `optional` | `Pool accounts whose Codex credits were allowed, or none. The managed gateway passes this. Without it, --allow-codex-credits holds for every member, also for one that joins later.` |
 | `--dot-model-member MODEL=PROFILE` | `optional, repeatable` | `For a --codex-model, allow this member to serve the same model on Dot credits. Other members use Codex credits.` |
 | `--hedge-first-output N` | `optional` | `Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
@@ -4925,7 +4933,7 @@ dot_bridge serve --token-file FILE
 | `--rate-limit-per-minute, --rate-limit N` | `optional, default 600` | `Max requests per minute per principal (--rate-limit is the old spelling).` |
 | `--default-plane {worker,room,subagent}` | `optional, default worker` | `Plane for requests without a dot: slug or x-dot-bridge-plane header (default worker, Dot credits; subagent spends Codex credits and needs --allow-codex-credits).` |
 | `--force-plane {worker,room,subagent,echo}` | `optional` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
-| `--allow-codex-credits` | `optional` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header, in explicit credit orders and in /mcp tools. Off by default.` |
+| `--allow-codex-credits` | `optional` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header, in explicit credit orders, with --codex-fallback-model and in /mcp tools. Off by default.` |
 | `--dots-only` | `optional` | `Same as --force-plane room. A cloud alias or request header takes priority.` |
 | `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). Use --credits to order payers. Plane fallback is reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model for requests that name none.` |
@@ -4958,9 +4966,9 @@ dot_bridge serve --token-file FILE
 
 Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `--codex-model MODEL`. Those models use Codex credits by default. Use `--dot-model-member MODEL=PROFILE` to assign Dot credits on a member.
 
-Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new Codex admissions. Running turns keep their places through tool calls. A place also stays one minute after completion.
+Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new Codex admissions. Running turns keep their places through tool calls. An idle place stays reserved for 60 seconds, but another conversation takes it at once.
 
-At a full cap, machine worker streams can queue. They wait in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). 
+If every place is at work, requests wait in arrival order up to `--limit-wait`. `X-Dot-Bridge-Limit-Wait: N` sets a shorter wait in seconds, and 0 declines it. After it the answer is HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). 
 
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. Local refusals before dispatch report `x-dot-bridge-billing: none`.
 
@@ -7298,6 +7306,11 @@ Consent shares instructions, history, tools, results and portable media.
 Pools reject caller routing overrides, projects, rooms and fallback.
 
 By default a pool spends only its members' Dot credits.
+For a managed pool run `dot_bridge gateway configure --dot-pool business --allow-codex-credits --codex-model MODEL`.
+Use `dot_bridge gateway configure --no-codex-models` to clear the list.
+Run `dot_bridge gateway restart --graceful` to apply saved settings while older requests finish.
+The scheduled start uses the same settings. Programs keep using `dot_bridge gateway token`.
+Check the active and saved models with `dot_bridge doctor`.
 For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
 Repeat `--codex-model` for more models. The gateway matches the resolved model name.
 
@@ -7306,15 +7319,72 @@ Add `--dot-model-member MODEL=PROFILE` for each member that should serve that mo
 Other members serve the named model on Codex credits. Other models use Dot credits.
 The gateway selects an available member within these assignments. A refusal cannot authorize a new payer.
 
+To let a pool go on with Codex credits when its Dot credits end, name a model for that case.
+Run `dot_bridge gateway configure --dot-pool business --allow-codex-credits --codex-fallback-model MODEL`.
+This is off by default. Turn it off again with `dot_bridge gateway configure --no-codex-fallback`.
+For a standalone pool, add `--allow-codex-credits --codex-fallback-model MODEL` to `dot_bridge serve`.
+
+The pool starts a new request on Codex credits only if every member is limited, paused or switched off at the service.
+A busy place, a missing sign-in, a lost connection or a model that Dot does not offer never changes the payer.
+Codex uses the requested model if it has it. Otherwise it uses MODEL, and the answer names that model.
+Another open Dot account of the pool always comes first.
+Dot often accepts a message and then ends it with the usage limit. If that turn provably did nothing, the same message
+goes on with Codex. A message that Dot did some work for, or may have, never runs on Codex credits as well. This holds
+until its finished answer went to the client, and else for a week in a conversation, or for an equal message
+without a conversation as long as a turn can run and one hour more. After its answer the same words are a new message.
+An equal message whose turn on Codex got lost stays there for one hour only, for Dot may be open again.
+A message whose answer from Codex got lost stays with Codex in the same way. Only when the conversation returns to Dot,
+as described below, Dot can run it again.
+A message that waits for the end of the Dot limit goes on with Codex as soon as a place opens, unless Dot returns
+within a minute.
+
+The conversation then stays on Codex credits. After 15 minutes without use it returns to Dot, if Dot is open and the
+client sends its complete history. It returns at once if Codex cannot serve it. Each change starts a new worker from
+that history. An open tool call stays where it began.
+
+There is no limit on these messages unless you set one. `--codex-daily-limit N` allows N per UTC day, over all gateways
+of the home. 0 switches the step off, and `none` takes the number away again. Each message that Codex answers counts
+as one, also each separate request of a program, like a title. One message can cost any amount. The result of a tool
+call does not count, nor does a message that Codex refuses.
+After the last one the pool gives the usual Dot refusal with the time of its reset, and says that the messages for
+today are used. If every place on Codex credits is at work, the message waits for one. If Codex credits are at their
+limit too, the refusal names that time as well, or the next try if the service named none. A stream waits for whichever
+credits open first within its time.
+A conversation on Codex credits then returns to Dot at once if it can.
+With a limit, a gateway that cannot read or write the count sends nothing on Codex credits.
+`--allow-codex-credits` also lets programs start Codex workers over `/mcp`. They are not part of this number.
+
+In the managed gateway the consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
+in with another account, serves Dot only. `gateway status` names it. Another pool needs the consent again.
+To allow all present members, repeat `gateway configure` with `--allow-codex-credits`.
+A gateway that runs writes its record again if something damages it. If a crash took that memory too, nobody pays with
+something that nobody chose. Codex credits need the record and the saved settings, and Dot credits the saved settings.
+If that leaves nobody, as in the mode `subagent`, the gateway runs and refuses each message. The answer, its log and
+`after_crash` in `gateway status` name the cause and the one command that repairs it.
+In a standalone `serve` the option holds for every member, also for one that joins later.
+Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
+The pool then uses Dot only.
+
+While Dot is still open, `gateway status` shows `expected_at` under `codex_fallback`. This is an estimate of when the
+last Dot account is full at the pace of the last hour. It takes the usual full window of each account, for
+the service names no size. Without such a time the field is missing. Nothing decides by it.
+
+`dot_bridge gateway status` shows under `codex_fallback` if it is on, when it started, how many messages Codex answered
+today for each reason, and with a limit how many are left. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in
+`x-dot-bridge-fallback-reason`: `limit`, `paused`, `switched_off`, or `continuation` for the next messages of a
+conversation. The access log has both as `billing` and `fallback_reason`.
+
 Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
 All members share that cap for Codex conversations. Dot conversations use the member's account cap.
 Changes take effect without restarting.
 
 Zero, removal or expiry closes new Codex admissions. Existing conversations can continue while holding a place.
-A turn keeps its place while running or waiting for tools and for one minute after completion.
-After failure or detection of gateway loss, the return period is fifteen minutes.
+A turn keeps its place while running or waiting for tools. Then the place stays reserved for its conversation for one
+minute, or for fifteen after a failure. But if another conversation needs a place, it takes the longest idle one at
+once. The conversation that lost it goes on with the same worker when it gets a place again.
+After detection of gateway loss nobody knows if the turn ended, so its place stays taken for fifteen minutes.
 
-At a full cap, machine worker streams wait in arrival order up to `--limit-wait`. A waiting stream can move to a
+If every place is at work, requests wait in arrival order up to `--limit-wait`. A waiting stream can move to a
 member with room. If all credit windows are full, it can wait for one to open.
 
 The pool reports its earliest eligible retry. A refusing member can have a later reset.
@@ -7328,8 +7398,9 @@ Changing the principals, removing members or changing a routing rule requires re
 A listener started with `--pool-profiles` uses the list supplied at startup.
 Machine status shows the credits and updates the recheck time while the stream waits.
 
-Other requests receive HTTP 429
-`gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).
+`gateway status` shows under `limit_wait` how many wait, since when and for what (`codex_full`). A request without a
+stream waits as well. Send `X-Dot-Bridge-Limit-Wait: N` to wait at most N seconds, from 2, or 0 to decline.
+When the wait is over, the answer is HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions.
 
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
@@ -7643,6 +7714,7 @@ End one with `dot_bridge gateway share remove --client NAME` or `--account PROFI
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
 A client or Dot account visit counts for three minutes. The time starts at its last admission.
+If nothing of the conversation runs, another one takes its place at once, the longest idle place first.
 The same conversation can renew its visit within fifteen minutes. That holds even after the maximum falls to zero.
 A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
@@ -7665,15 +7737,15 @@ Earlier versions can close new Dot conversations through their ordinary zero lim
 A temporary pause preserves any older cap that must outlast it. Use updated gateways for full pause enforcement.
 The pause leaves direct MCP connections and apps with separate sign-ins unchanged.
 
-A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
-Other requests receive the same 429.
+A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share or Dot account, requests wait.
 
 Check `max`, `until` and `retry_at`. Follow `Retry-After` when present. An indefinite closure has no Retry-After.
 Ask the gateway operator to reopen admissions.
 
-For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
-Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
-Some requests get an immediate share refusal. These are nonstreaming requests and indefinite closures without alternatives.
+Set the longest wait with `--limit-wait` from 0 to 86400 seconds (default 4500).
+Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait. A number of seconds from 2 makes it shorter.
+A request without a stream waits too, without a sign of life. It leaves the queue when its client hangs up.
+An indefinite closure without alternatives refuses at once.
 
 The oldest waiting conversation gets that account's next place. This holds across gateways in the same profile.
 Later requests cannot jump the queue. Disconnecting normally removes the request.

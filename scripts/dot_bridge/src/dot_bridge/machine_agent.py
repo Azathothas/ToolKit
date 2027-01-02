@@ -1596,7 +1596,8 @@ def pressure():
     memory = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", tail("/proc/meminfo", 65536), re.M))
     known = memory.get("MemTotal") and "MemAvailable" in memory and int(memory["MemTotal"])
     used = 100 * (1 - int(memory["MemAvailable"]) / int(memory["MemTotal"])) if known else None
-    return dict(load_1m=os.getloadavg()[0], memory_used_percent=used, cpus=os.cpu_count())
+    # The ones that its workers may use, not all of the host.
+    return dict(load_1m=os.getloadavg()[0], memory_used_percent=used, cpus=len(os.sched_getaffinity(0)))
 
 
 def space(root):

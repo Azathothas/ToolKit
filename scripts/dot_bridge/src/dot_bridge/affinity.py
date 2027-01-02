@@ -68,6 +68,8 @@ class Intent:
     anew: bool = False
     substitute: str = ""
     effort: str = ""
+    codex: bool = False  # A Dot pool went on with Codex credits.
+    attempt: str = ""  # The line of this submission among those that may have run the message.
 
 
 @dataclass(frozen=True)
@@ -85,11 +87,24 @@ class Route:
     open_since: float = 0
     open_clock: dict | None = None
     substituted_for: str = ""
+    attempt: str = ""  # The submission whose turn waits for the results of its calls.
+    codex_at: float = 0  # Last use of Codex credits by a conversation of a Dot pool. 0: it is on Dot.
     placed_at: float = 0  # Last successful finish of a conversation placed from an all-account wait.
 
 
 # 0.1.17 cannot read a row with a field that it does not know. Such a field is stored only when it says something.
-_LATER_FIELDS = {"anew", "open_since", "open_clock", "substitute", "effort", "substituted_for", "placed_at"}
+_LATER_FIELDS = {
+    "codex",
+    "codex_at",
+    "attempt",
+    "anew",
+    "open_since",
+    "open_clock",
+    "substitute",
+    "effort",
+    "substituted_for",
+    "placed_at",
+}
 
 
 def _dump(record: Intent | Route | Health) -> str:

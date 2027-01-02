@@ -2350,8 +2350,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         add_idle_refresh_argument,
         add_limit_wait_argument,
         add_older_release_argument,
+        add_pool_fallback,
     )
 
+    add_pool_fallback(p_serve)
     add_idle_refresh_argument(p_serve)
     add_confirm_wait_argument(p_serve, managed=False)
     credit_order.add_arguments(p_serve)
@@ -2377,6 +2379,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         metavar="MODEL",
         help="In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed "
         "until gateway share set --codex --max N. Use --dot-model-member to assign Dot credits on specific members.",
+    )
+    p_serve.add_argument(
+        "--codex-accounts",
+        metavar="DIGESTS",
+        help="Pool accounts whose Codex credits were allowed, or none. The managed gateway passes this. Without it, "
+        "--allow-codex-credits holds for every member, also for one that joins later.",
     )
     p_serve.add_argument(
         "--dot-model-member",
@@ -2446,7 +2454,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "--allow-codex-credits",
         action="store_true",
         help="Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the "
-        "x-dot-bridge-plane header, in explicit credit orders and in /mcp tools. Off by default.",
+        "x-dot-bridge-plane header, in explicit credit orders, with --codex-fallback-model and in /mcp tools. "
+        "Off by default.",
     )
     p_serve.add_argument(
         "--dots-only",
@@ -2822,9 +2831,6 @@ def _profile_quotas(pctx, args):
 def _worker_estimate_text(usage):
     level = usage["estimated_percent"]
     percent = "unknown" if level is None else f"{level:g}%"
-    empty = usage["estimated_empty_at"] or (
-        "beyond this window" if usage["last_hour_tokens"] else "unknown (no measured use in the last hour)"
-    )
     estimated = usage.get("estimated_tokens", 0)
     tokens = f"{usage['tokens'] - estimated:,} observed"
     if estimated:
@@ -2834,7 +2840,7 @@ def _worker_estimate_text(usage):
         f"  Dot worker window estimate {usage['since'] or 'unknown'} to {usage['estimated_end_at'] or 'unknown'}. "
         f"{tokens} tokens of about {usage['estimated_limit_tokens']:,} ({usage['limit_basis']}), "
         f"{usage['requests']} requests, {usage['unmeasured']} unmeasured. Estimated level {percent}{warnings}. "
-        f"Estimated empty at last-hour pace: {empty}."
+        f"{dot_limits.pace_text(usage)}"
     )
 
 
@@ -3204,6 +3210,11 @@ def _doctor_report(args, pctx, cli_info, binary):
         advisories.extend(row["summary"] for row in checks.get("gateway_pauses", ()))
     except BridgeError as exc:
         issues.append(str(exc))
+    from .gateway import pool_models
+
+    with suppress(BridgeError, OSError):
+        if any((models := pool_models(pctx.codex_home)).values()):
+            checks["gateway_codex_models"] = models
     checks["gateway_credit_policy"] = gateway_policies(pctx.codex_home)
     checks["codex_credits"] = _codex_credit_status(pctx.codex_home, checks["hosts"], checks["gateway_credit_policy"])
     if "unknown" in checks["gateway_credit_policy"].values():
@@ -4569,6 +4580,9 @@ def main(argv: list[str] | None = None) -> int:
                 credits=args.credits,
                 credits_for=tuple(args.credits_for or ()),
                 codex_models=tuple(args.codex_model),
+                codex_fallback_model=args.codex_fallback_model,
+                codex_daily_limit=None if args.codex_daily_limit == "none" else args.codex_daily_limit,
+                codex_accounts=tuple(args.codex_accounts.split(",")) if args.codex_accounts else None,
                 dot_model_members=tuple(args.dot_model_member),
                 pool_profiles=tuple(s.strip() for s in args.pool_profiles.split(",")) if args.pool_profiles else (),
                 hedge_first_output=args.hedge_first_output or 0,

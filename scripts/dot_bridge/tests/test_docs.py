@@ -772,7 +772,7 @@ def test_quiet_window_guide_has_a_clean_paragraph_break():
 @pytest.mark.parametrize(
     ("command", "terms"),
     [
-        ("serve", ("machine worker", "--limit-wait")),
+        ("serve", ("wait in arrival order", "--limit-wait")),
         ("compute save", ("unnamed blobs", "--include-credentials", "setting values")),
         ("compute down", ("counts ignored files", "rebuildable", "With `--skip-copy`")),
         ("update", ("settings link", "regular file", "owned")),

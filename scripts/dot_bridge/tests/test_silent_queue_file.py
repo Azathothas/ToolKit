@@ -27,7 +27,7 @@ def stall(gateways, seconds):
 
 @pytest.mark.parametrize(("seconds", "when"), [(6, "join"), (12, "later")])
 def test_a_silent_queue_file_costs_no_place(two, seconds, when):  # noqa: F811
-    gateways = two(wait="1")
+    gateways = two(wait="1", idle_yields=False)
     gateways.shares.set("account", "a", 0, None)
     gateways.shares.set("account", "b", 1, None)
     gateways.service.steps = 0

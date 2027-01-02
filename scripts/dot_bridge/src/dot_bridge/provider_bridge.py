@@ -44,7 +44,7 @@ from typing import Any
 import httpx
 from filelock import Timeout
 
-from .fileio import _ensure_private_dir, read_shared
+from .fileio import _ensure_private_dir, read_shared, settled
 from .profile_locks import FileLock
 from . import dot_limits, replay, rpc_log
 from .analytics import estimate_tokens
@@ -851,7 +851,18 @@ class ProviderRequest:
     # A pool member must confirm an automatically selected model in its service catalog.
     builtin_family: bool = False
 
+    # Called before each new turn of this request, and not for the result of a call. It can refuse the turn.
+    before_turn: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+
+    @contextmanager
+    def _counted_use(self, kind):
+        with self.account_use(kind) if self.account_use else nullcontext(lambda handle: None) as attach:
+            self.before_turn()
+            yield attach
+
     def turn_use(self, kind=None):
+        if self.before_turn:
+            return self._counted_use(kind or self.request_kind)
         if self.account_use:
             return self.account_use(kind or self.request_kind)
         return nullcontext(lambda handle: None)
@@ -5045,7 +5056,8 @@ class WorkerBridge:
         binding.record_worker(tag, session.generation, fresh=fresh)
         binding.prefix = full_hashes
         binding.environment = environment.mode
-        st.store.save(binding)
+        if not checkpoint:  # With a receipt, open() saves this very record next, and must not go on without it.
+            st.store.save(binding)
         exchange = Exchange(
             self,
             st,
@@ -5236,7 +5248,9 @@ class WorkerBridge:
             if receipt:
                 attempted = set(receipt.data.get("attempted", receipt.data.get("submitted", ())))
                 if calls[call_id] not in attempted:
-                    receipt.save(**(receipt.data | {"attempted": sorted(attempted | {calls[call_id]})}))
+                    # As before a submission: after a power cut the record before would say that it was never sent.
+                    with settled():
+                        receipt.save(**(receipt.data | {"attempted": sorted(attempted | {calls[call_id]})}))
             wait = TOOL_REPLY_S + _reply_bytes(output) / TOOL_REPLY_BYTES_S
             try:
                 with request_deadline(time.monotonic() + wait):

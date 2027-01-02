@@ -765,7 +765,40 @@ def _turn_failure(method: str, error: dict[str, Any]) -> BridgeError:
     )
 
 
+def _names_a_turn(raw_body) -> bool:
+    """An error beside a turn or its admission does not prove that a submission was refused."""
+    if isinstance(raw_body, str):
+        try:
+            raw_body = json.loads(raw_body)
+        except ValueError:
+            return False
+    parts, found = [raw_body], False
+    for _ in range(4):  # The body, its error or response, and what these hold.
+        parts = [part for part in parts if isinstance(part, dict)]
+        found = found or any(part.get(key) for part in parts for key in ("turnId", "turn_id", "turn"))
+        found = found or any(
+            part.get(key) and ADMISSION_OUTCOMES.get(str(part[key])) != "refused"
+            for part in parts
+            for key in ("admissionOutcome", "admission_outcome")
+        )
+        parts = [value for part in parts for value in part.values()]
+    return found
+
+
 def _unwrap_asb_error(
+    method: str,
+    status_code: int | None,
+    raw_body: str | dict[str, Any],
+    *,
+    retry_after: float | None = None,
+) -> AsbRpcError:
+    error = _typed_asb_error(method, status_code, raw_body, retry_after=retry_after)
+    if method == RPC_METHODS["ADD_USER_MESSAGE"] and _names_a_turn(raw_body):
+        error.names_a_turn = True
+    return error
+
+
+def _typed_asb_error(
     method: str,
     status_code: int | None,
     raw_body: str | dict[str, Any],
@@ -3853,6 +3886,7 @@ class AsbTurnDriver:
         self._quick_checks = 0
         # The service reported the end of this turn. An error alone can come before the end.
         self.closed_by_service = False
+        self.stop_confirmed = False  # The service named this turn and said that it is interrupted.
         self._running_seen = False
         self._pinned_running = False
         self._reader_lost = False
@@ -5205,6 +5239,8 @@ class AsbTurnDriver:
             _finish_attached_turn(self.asb, self.thread_id, self.turn_id, self.generated)
             self._finish(TURN_COMPLETED)
         elif status_class == "interrupted":
+            # An end without an ID can be one of an earlier turn that the stream shows again.
+            self.stop_confirmed = bool(self.turn_id) and _scope_id("turn", body) == self.turn_id
             self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")
         elif status_class == "in_progress" and self.turn_id:
             self._running_seen = True

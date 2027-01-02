@@ -176,7 +176,8 @@ def test_index_matches_worker_accounting_across_late_rows_and_rotation(base, mon
                 placement._timestamp(usage["estimated_end_at"]) or math.inf,
                 usage["tokens"] / usage["estimated_limit_tokens"],
                 usage["estimated_limit_tokens"],
-                bool(usage["tokens_at_refusals"]) and not (usage["unmeasured"] or coverage["conflicting_terminals"]),
+                usage["limit_basis"] != dot_limits.FALLBACK_BASIS
+                and not (usage["unmeasured"] or coverage["conflicting_terminals"]),
             )
         ]
 
@@ -201,6 +202,19 @@ def test_index_matches_worker_accounting_across_late_rows_and_rotation(base, mon
     check()
     clock[0] = now - 4000
     check()
+
+
+@pytest.mark.parametrize(("size", "measured"), [(10_000, False), (480_000_000, True)])
+def test_a_refusal_after_a_few_tokens_measures_nothing(base, size, measured):  # noqa: F811
+    """Its account had the size of the fallback, and the order trusted it like a measured one."""
+    member = configure(base).members[0]
+    ledger = analytics.AnalyticsLedger(member.profile.codex_home)
+    ledger.state_dir.mkdir(exist_ok=True)
+    now = time.time()
+    rows = [row(now - 90000, size), row(now - 89990, 0, status="refused", error_code=dot_limits.WORKER)]
+    ledger.ledger_path.write_bytes(b"".join([*rows, row(now - 60, 1_000_000)]))
+    ((window,), _) = placement.Observations().read(member, dot_limits, "model", None)
+    assert window.measured is measured and window.capacity == (size if measured else dot_limits.FALLBACK_TOKENS)
 
 
 def test_capped_late_completion_updates_calibration(base):  # noqa: F811

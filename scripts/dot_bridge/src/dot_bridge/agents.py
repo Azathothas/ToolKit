@@ -78,7 +78,7 @@ from .errors import (
     redact_text,
     require_sign_in,
 )
-from .fileio import read_shared
+from .fileio import read_shared, settled
 from .input_files import member_files
 from .registry import process as bridge_env
 from .sessions import _atomic_write_json, _utc_now_iso, validate_project_id
@@ -4879,7 +4879,9 @@ class AgentTeam:
                         plan.update(last_remote_observation=_utc_now_iso(), remote_status=state)
                     if guard_args:
                         current["_dispatch_guard"] = model_health.dispatch_guard(*guard_args)
-                    self._save(current)
+                    # After a power cut the state before a submission would allow the same one again.
+                    with settled() if message_id else nullcontext():
+                        self._save(current)
 
             self._persist(job, publish)
             return message_id
@@ -5017,7 +5019,9 @@ class AgentTeam:
                     current["thread_id"] = tid
                 if helper is not None:
                     current["threads"] = {**(current.get("threads") or {}), helper: tid}
-                self._save(current)
+                # The submission follows at once. After a power cut the state before would allow it again.
+                with settled():
+                    self._save(current)
 
         def progress(
             phase,

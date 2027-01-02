@@ -100,6 +100,13 @@ def make(tmp_path, monkeypatch, clock, **config):
     return h
 
 
+def never_idle(monkeypatch):
+    """No turn provably ends, so each place counts as at work for its whole time. For tests about who waits."""
+    from dot_bridge.gateway_share import Shares
+
+    monkeypatch.setattr(Shares, "_rest", staticmethod(lambda *args: None), raising=False)
+
+
 @pytest.fixture
 def h(tmp_path, monkeypatch, clock):
     server = make(tmp_path, monkeypatch, clock)
@@ -1204,7 +1211,7 @@ def test_share_status_advances_to_the_next_poll_after_the_first_check(tmp_path, 
         snapshots.append((seconds, manager.snapshot()))
         manager.close()
 
-    timer.sleep.side_effect = sleeping
+    monkeypatch.setattr(manager._wake, "wait", sleeping)  # A freed place ends this pause early.
     manager._run()
     [(seconds, status)] = snapshots
     assert datetime.fromisoformat(status["next_try"]).timestamp() == START + 5 + clock_adjustment + seconds
@@ -1407,6 +1414,7 @@ def test_scheduler_sleeps_only_until_the_first_due_window(tmp_path, clock, monke
         sleeps.append(seconds)
         manager.close()
 
-    monkeypatch.setattr(limit_wait, "time", SimpleNamespace(monotonic=lambda: 100, sleep=sleep))
+    monkeypatch.setattr(limit_wait, "time", SimpleNamespace(monotonic=lambda: 100))
+    monkeypatch.setattr(manager._wake, "wait", sleep)  # A freed place ends this pause early.
     manager._run()
     assert sleeps == [0.25]

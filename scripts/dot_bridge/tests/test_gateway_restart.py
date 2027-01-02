@@ -565,6 +565,36 @@ def test_a_connection_of_the_shared_listener_waits_for_late_bytes():
                 assert read.result(5) == b"late"
 
 
+@pytest.fixture
+def broken_start(tmp_path, monkeypatch):
+    """The process of a new gateway ends at once as soon as this file is there."""
+    flag = tmp_path / "broken"
+    worker_startup(tmp_path, monkeypatch, f"    import os\n    if os.path.exists({str(flag)!r}): sys.exit(3)\n")
+    return flag
+
+
+def test_a_restart_that_was_refused_says_why_and_the_old_gateway_goes_on(broken_start, served):
+    _, restart = served
+    broken_start.write_text("")
+    with pytest.raises(gateway.BridgeError, match="goes on as before.*ended during its start"):
+        restart()
+    broken_start.unlink()
+    assert restart()["restarted"]
+
+
+def test_a_restart_of_a_gateway_that_is_being_stopped_says_so(tmp_path, monkeypatch):
+    """Two callers at once: the supervisor takes its marker away when it ends."""
+    from dot_bridge import gateway_restart
+
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    marker = root / "restart-12345.json"
+    marker.write_text(json.dumps(dict(pid=os.getpid(), started=psutil.Process().create_time(), generation="old")))
+    monkeypatch.setattr(gateway_restart, "atomic_write_text", lambda *args, **kwargs: marker.unlink())
+    with pytest.raises(gateway.BridgeError, match="was stopped during the restart"):
+        gateway_restart.request_restart(tmp_path, 12345)
+
+
 def test_restart_reports_a_serving_successor_with_an_unconfirmed_drain(tmp_path, monkeypatch):
     from dot_bridge import gateway_restart
 

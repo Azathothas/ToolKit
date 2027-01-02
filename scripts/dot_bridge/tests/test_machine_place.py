@@ -14,7 +14,7 @@ if sys.platform != "linux":
 from machine_harness import farm as farm, until
 from provider_harness import TOKEN
 from test_codex_reserve import CODEX, CODEX_MODEL, Clock, ended, reserve as reserve
-from test_limit_wait import clock as clock, h as h
+from test_limit_wait import clock as clock, h as h, never_idle
 
 from dot_bridge import machine_workers
 
@@ -22,6 +22,7 @@ from dot_bridge import machine_workers
 @pytest.mark.parametrize("opens", [True, False])
 def test_capped_machine_request(farm, reserve, monkeypatch, opens):
     monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.2)
+    never_idle(monkeypatch)
     wall = Clock(monkeypatch)
     if not opens:
         reserve.h.config["limit_wait_seconds"] = 0.6
