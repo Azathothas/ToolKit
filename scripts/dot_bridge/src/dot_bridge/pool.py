@@ -442,7 +442,7 @@ class DotPool:
     ):
         if config.probe and probe is None:
             raise ValidationError("A Dot pool with canaries requires a worker probe adapter.")
-        if capacity < 1 or queue_s < 0:
+        if not callable(capacity) and capacity < 1 or queue_s < 0:
             raise ValidationError("Invalid Dot pool capacity or queue duration.")
         self.config = config
         # Who pays decides which refusals of an account count: dot_limits, or codex_limits for named models.
@@ -453,7 +453,8 @@ class DotPool:
         self._store.remember_members(config.members)
         self._probe = probe if config.probe else None
         self.prefer_expiring_windows = prefer_expiring_windows
-        self._capacity = capacity
+        # How many requests a member serves at once. A function can follow a number that changes.
+        self._slots = capacity if callable(capacity) else lambda member: capacity
         self._queue_s = queue_s
         self._condition = threading.Condition()
         self._load = {m.account: _Load() for m in config.members}
@@ -635,6 +636,19 @@ class DotPool:
             owner = dot if self.limits_for(member.profile.codex_home) is dot_limits else codex
             self._load[member.account] = owner._load[member.account]
 
+    def free_slots(self):
+        """The slots that can take a message now. One of a paused or limited account helps nobody who waits."""
+        slots = {
+            m.account: self._slots(m)
+            for m in self.config.members
+            if not self._closed_member(m)
+            and not self.limits_for(m.profile.codex_home).blocked(
+                self.limits_for(m.profile.codex_home).health(m.profile.codex_home)
+            )
+        }
+        with self._condition:
+            return sum(max(0, most - self._load[account].running) for account, most in slots.items())
+
     def limits_for(self, home):
         return self.member_credits.limits(home) if self.member_credits else self._limits
 
@@ -668,12 +682,13 @@ class DotPool:
             if self._closed or (deadline is not None and time.monotonic() >= deadline):
                 raise PoolError()
             share_refusals = []
+            slots = {m.account: self._slots(m) for m in candidates}
             remaining = candidates.copy()
             while remaining:
                 # Choose and reserve in one critical section. Health checks can block,
                 # so concurrent arrivals must already see this tentative reservation.
                 with self._condition:
-                    available = [m for m in remaining if self._load[m.account].running < self._capacity]
+                    available = [m for m in remaining if self._load[m.account].running < slots[m.account]]
                     if not available:
                         break
 
@@ -747,6 +762,7 @@ class DotPool:
                 error = PoolError()
                 if not resume and remaining and not available:
                     error.reason = "pool_capacity"
+                    error.slots = sum(slots[m.account] for m in remaining)
                     error.before_dispatch = True
                 raise error
             with self._condition:

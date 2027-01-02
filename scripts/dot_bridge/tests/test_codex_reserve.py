@@ -893,7 +893,7 @@ def test_woken_stream_keeps_waiting_when_pool_slots_are_taken(reserve, tmp_path,
         held(reserve.h, stream)
         with router._condition:
             for load in router._load.values():
-                load.running = router._capacity
+                load.running = router._slots(None)
         for row in codex_limits.refusals():
             codex_limits.clear(row["ref"], True)
         until(lambda: stream.done() or any(w.attempts for w in reserve.h.server.state.limit_waits._waiting))

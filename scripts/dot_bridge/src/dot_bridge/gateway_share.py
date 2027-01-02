@@ -97,6 +97,18 @@ class ShareLimit(BridgeError):
         return self.retry_after or math.inf
 
 
+def slots_full(exc):
+    """Each account serves only so many at once here. Such a slot opens like a place, so a message waits for it.
+
+    It names no conversation: the queue for places is the one of all gateways, and another one can have free slots."""
+    now = time.time()
+    full = ShareLimit(*CODEX, exc.slots, None, now + 60, now)
+    full.policies = {}
+    option = getattr(exc, "option", "--pool-slots")
+    full.args = (f"Every slot for Codex credits is at work ({exc.slots}, set by {option}).",)
+    return full
+
+
 class AccountPaused(ShareLimit):
     before_dispatch = True
 
@@ -941,6 +953,18 @@ class Shares:
                 reset=timestamp((day + 1) * 86400),
                 **({"reserved": reserved} if reason else {}),
             )
+
+    def places(self):
+        """The same numbers without their times, for who only counts. It reads and never waits for a writer."""
+        if not self.exists():
+            return {}
+        try:
+            with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", timeout=0.2, uri=True)) as db:
+                rows = db.execute("SELECT kind,name,maximum,until FROM limits").fetchall()
+        except sqlite3.Error as exc:
+            raise BridgeError("Cannot read gateway conversation shares.") from exc
+        now = time.time()
+        return {(kind, name): maximum for kind, name, maximum, until in rows if until is None or until > now}
 
     def policies(self):
         """The active configured maxima. Visits and queue heartbeats do not change these."""

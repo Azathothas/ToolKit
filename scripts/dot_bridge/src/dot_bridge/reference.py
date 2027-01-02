@@ -2207,6 +2207,15 @@ The pool lists models from its members even when the gateway home has no sign-in
 For new Dot conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with profile names. Replace TOKEN_FILE with a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 `--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member separately for each credit type.
+Without it a member serves 8 at once for each credit type. If you open places with `gateway share set --account` or
+`--codex`, their number decides instead, and a message beyond the last place waits for one
+if it is a stream.
+With `--credits`, a number that you set with `--pool-slots` counts for both credit types together.
+
+Without places and without `--pool-slots`, the ninth message at once on the Dot credits of an account gets HTTP 503
+after about two seconds: `No compatible Dot worker is available. Retry shortly.` It does not wait. Beyond about 40
+messages at once a gateway answers 503 `Server busy: too many concurrent requests` at once. This room has no option of
+its own. It grows with the places that you open and with `--pool-slots`. `--pool-slots` is an option of `serve`.
 
 It identifies seats of one workspace by user. Codex credits need a model name and a number of their own, see below.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
@@ -2274,12 +2283,18 @@ The conversation then stays on Codex credits. After 15 minutes without use it re
 client sends its complete history. It returns at once if Codex cannot serve it. Each change starts a new worker from
 that history. An open tool call stays where it began.
 
+A new conversation with Codex starts cold. It took about 12,000 tokens before the first answer, most of them for the
+instructions and tools of Codex: 23 very short messages, each a new conversation, took 280,000 tokens and 16 % of a
+five-hour window on 2 January 2027.
+
 There is no limit on these messages unless you set one. `--codex-daily-limit N` allows N per UTC day, over all gateways
 of the home. 0 switches the step off, and `none` takes the number away again. Each message that Codex answers counts
 as one, also each separate request of a program, like a title. One message can cost any amount. The result of a tool
 call does not count, nor does a message that Codex refuses.
 After the last one the pool gives the usual Dot refusal with the time of its reset, and says that the messages for
-today are used. If every place on Codex credits is at work, the message waits for one. If Codex credits are at their
+today are used. If every place on Codex credits is at work, the message waits for one. The same holds for the slots of
+the accounts if you set their number with `--pool-slots` or `--worker-max`. Without these options the places alone
+decide, and `gateway status` shows both numbers. If Codex credits are at their
 limit too, the refusal names that time as well, or the next try if the service named none. A stream waits for whichever
 credits open first within its time.
 A conversation on Codex credits then returns to Dot at once if it can.
@@ -2359,7 +2374,7 @@ Models with member-specific credit assignments keep their routing records under 
 
 For Dot credits, a named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
-estimated limit. The default is eight slots per member and one second of queuing.
+estimated limit. The default is eight slots per member, or the places that you open for it, and one second of queuing.
 
 MCP ownership stays separate. Environments, unanswered calls and scoped files stay pinned.
 A continuation can move when its member is blocked and another has room.

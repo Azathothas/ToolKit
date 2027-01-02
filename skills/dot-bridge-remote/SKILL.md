@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=10e9c5679445af7471696a5592b8843e20801566668f422b825a815795975a53 -->
+<!-- bridge-sha256: PinnedSha256=f4d17e966e61a70eea9101c7891bd15b79afea46bb32206d96dd41d1edbd65de -->
 
 # dot-bridge-remote
 
@@ -434,7 +434,7 @@ dot_bridge serve --token-file FILE
 | `--credits-for MODEL=ORDER` | `optional, repeatable` | `Override the credit order for one model. Repeat for more models. Append :OTHERMODEL to name a replacement on the second credit.` |
 | `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--allow-older-release` | `optional` | `Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.` |
-| `--pool-slots N` | `optional, default 8` | `Concurrent requests per Dot pool member.` |
+| `--pool-slots N` | `optional` | `Concurrent requests per pool member and credit type (default 8, or the places you open with gateway share).` |
 | `--dot-pool DOT_POOL` | `at most one in group 3` | `Profile pool this gateway may use to create Dot workers.` |
 | `--pool-profiles A,B` | `at most one in group 3` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
@@ -465,7 +465,7 @@ dot_bridge serve --token-file FILE
 | `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `Default and advertised window. Use a token count of at least 32000 or default for the standard window.` |
 | `--standard-context-window` | `optional` | `Advertise each model's standard catalog window instead of its max (room plane only).` |
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
-| `--worker-max N` | `optional, default 16` | `Worker turns running at once per profile; turns paused on client tools and warm spares are not counted, and live workers stay under twice this (default 16).` |
+| `--worker-max N` | `optional` | `Worker turns running at once per profile; turns paused on client tools and warm spares are not counted, and live workers stay under twice this (default 16, and more for more places).` |
 | `--worker-turn-timeout N` | `optional, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
 | `--tool-deadline N` | `optional, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
 | `--transcript-window-share N` | `optional, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |

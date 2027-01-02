@@ -436,6 +436,49 @@ def test_order_shares_member_slots_across_payers(reserve):
         assert refusal.value.reason == "pool_capacity"
 
 
+def at_work(pool, member, most=30):
+    """How many messages of this account the pool lets run at once, and what ends them."""
+    from contextlib import ExitStack
+
+    from dot_bridge.pool import PoolError
+
+    stack = ExitStack()
+    for n in range(most):
+        try:
+            stack.enter_context(pool._reserve([member], None, resume=False))
+        except PoolError as exc:
+            assert exc.reason == "pool_capacity"
+            return n, stack
+    return most, stack
+
+
+@pytest.mark.parametrize("places", [3, 12])
+def test_places_of_one_payer_leave_the_slots_of_the_other_alone(reserve, places):
+    """With one account and an order. Nobody set a number of slots."""
+    ordered(reserve, credits="dot,codex")
+    reserve.shares.set(*CODEX, places, None)
+    reserve.h.restart()
+    state = reserve.h.server.state
+    member = state.dot_pool.config.members[0]
+    codex, running = at_work(state.codex_pool, member, 12)
+    with running:
+        assert codex == 12  # The places stop them later, where they can wait.
+        dot, others = at_work(state.dot_pool, member)
+        with others:
+            assert dot == 8
+
+
+def test_a_number_of_slots_counts_for_both_payers_together(reserve):
+    ordered(reserve, credits="dot,codex", pool_slots=4)
+    state = reserve.h.server.state
+    member = state.dot_pool.config.members[0]
+    codex, running = at_work(state.codex_pool, member, 3)
+    with running:
+        dot, others = at_work(state.dot_pool, member)
+        with others:
+            assert (codex, dot) == (3, 1)
+
+
 def test_keyed_retry_after_cap_replays_first_answer(reserve):
     ordered(reserve, credits="codex,dot", codex_cap="1")
     body = {"model": CODEX_MODEL, "input": "charge once"}

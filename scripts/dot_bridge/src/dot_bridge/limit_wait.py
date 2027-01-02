@@ -28,6 +28,9 @@ AGAIN_S = 60.0
 # A reset further away than this is longer than a user waits. Then a second payer may take the request.
 FAR_S = 60.0
 LOOK_S = 10.0
+ASKING_S = 5.0  # Longer than a request takes from its wait to its place.
+# Without an end of the doubling, a fault of 45 minutes would also cost the 30 minutes after it.
+LONGEST_LOOK_S = 300.0
 MAX_WAITING = 256
 PROBE_TIMEOUT_S = 90.0
 
@@ -41,11 +44,13 @@ class Held(Exception):
 class Wait:
     """One client request. It keeps its place, its time and its open stream over several refusals."""
 
-    def __init__(self, contexts, seconds):
+    def __init__(self, contexts, seconds, came=None):
         self.homes = {ctx.codex_home: ctx for ctx in contexts}
         self.since = dot_limits.time.time()
         self.started = self.rank = time.monotonic()  # Who waits since the earliest `rank` goes first.
         self.end = self.started + seconds
+        if came is not None:
+            self.rank = came  # Its first try can take a second, and who came later must not count as earlier.
         self.waited = 0.0
         self.order = None
         self.go = threading.Event()
@@ -63,6 +68,7 @@ class Wait:
         self.retry_at = None
         self.ready_since = None
         self.reason = "limit"
+        self.for_slot = False  # It waits for a slot of this gateway, not for a place in the queue of the home.
         self.for_codex = False  # It waits for a place on Codex credits, whatever the Dot accounts do.
         self.second_payer = False  # Other credits may take it: no turn of it began, or the turn provably did nothing.
         self.looked = self.started
@@ -75,7 +81,7 @@ class Wait:
 
     def may_look(self, now):
         """Time to ask the other credits again. After each passing fault the gap doubles, so a long one costs little."""
-        return now - self.looked >= LOOK_S * 2 ** max(0, self.faults - 1)
+        return now - self.looked >= min(LONGEST_LOOK_S, LOOK_S * 2 ** min(20, max(0, self.faults - 1)))
 
 
 def _seconds(stamp):
@@ -119,6 +125,7 @@ class LimitWaits:
         self.report = None
         self._changed = threading.Lock()
         self._waiting = []
+        self._asking = {}  # Went on a moment ago and asks now. By the clock, so that none stays here.
         self._order = itertools.count()
         self._thread = None
         self._closed = False
@@ -181,6 +188,7 @@ class LimitWaits:
                 wait.order = next(self._order)
             wait.ready_since = None
             wait.go.clear()
+            self._asking.pop(wait, None)
             self._waiting.append(wait)
             # The database reserves places by arrival time. Rotate unsuccessful share checks so
             # one full client cannot spend every scheduler tick while another has a free place.
@@ -193,6 +201,18 @@ class LimitWaits:
         with self._changed:
             if wait in self._waiting:
                 self._waiting.remove(wait)
+
+    def ahead(self, wait, came):
+        """How many messages of this gateway came before this one and wait for a Codex slot. `wait`: None if it is new."""
+        now = time.monotonic()
+        with self._changed:
+            self._asking = {w: at for w, at in self._asking.items() if now - at < ASKING_S}
+            rank = wait.rank if wait else came
+            return sum(w.for_slot and w.rank < rank for w in {*self._waiting, *self._asking} - {wait})
+
+    def admitted(self, wait):
+        with self._changed:
+            self._asking.pop(wait, None)
 
     def place_freed(self):
         """A turn ended here. Ask at once for the one that has waited longest for a place of each kind."""
@@ -434,6 +454,7 @@ class LimitWaits:
                 wait.tried, wait.released = able, now
                 wait.tests = {home: self._tested.get(home) for home in able}
                 self._waiting.remove(wait)
+                self._asking[wait] = now
                 self._poll_at = now + SPACING_S
                 wait.go.set()
                 return True

@@ -3,6 +3,7 @@
 """A conversation keeps its place between two messages only as long as nobody else needs it."""
 
 import json
+import math
 import re
 import threading
 import time
@@ -89,6 +90,234 @@ def test_twenty_messages_one_after_the_other(reserve, request, places, credits):
         assert reply.status_code == 200, (n, reply.text)
         until(lambda: not open_places(r.shares))
     assert len(r.turns) == 20 and {c for _, c in r.turns} == {"dot" if credits == "dot" else "codex"}
+
+
+@pytest.mark.parametrize("stream", [True, False], ids=["stream", "plain"])
+def test_more_places_than_slots_refuse_nobody(enabled, monkeypatch, tmp_path, stream):
+    """Live, 16 at once with 16 places at one account: 8 were answered, and 8 refused after three seconds."""
+    r = enabled
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.05)
+    monkeypatch.setattr("dot_bridge.http_server.PLACE_LOOK_S", 0.3)
+    restart(r, codex_daily_limit=None, pool_slots=2)
+    record_limits(tmp_path)
+    r.shares.set(*CODEX, 20, None)
+    service = Service(r, 1.5)
+    with ThreadPoolExecutor(20) as pool:
+        replies = list(pool.map(lambda n: send(r, n, DOT_MODEL, stream), range(20)))
+    assert [reply.status_code for reply in replies] == [200] * 20
+    assert [text_of(reply, stream) for reply in replies] == ["OK"] * 20
+    assert len(r.turns) == 20 and {c for _, c in r.turns} == {"codex"} and service.most <= 4
+
+
+@pytest.mark.parametrize("way", ["second message", "named model"])
+@pytest.mark.parametrize("stream", [True, False], ids=["stream", "plain"])
+def test_every_message_waits_for_a_slot(enabled, monkeypatch, tmp_path, way, stream):
+    """Only the first message of a conversation did. The later ones were refused after a second."""
+    r = enabled
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.05)
+    monkeypatch.setattr("dot_bridge.http_server.PLACE_LOOK_S", 0.3)
+    if way == "named model":
+        restart(r, codex_fallback_model=None, codex_daily_limit=None, codex_models=(CODEX_MODEL,), pool_slots=1)
+    else:
+        restart(r, codex_daily_limit=None, pool_slots=1)
+        record_limits(tmp_path)
+    r.shares.set(*CODEX, 20, None)
+    model, history = CODEX_MODEL if way == "named model" else DOT_MODEL, {}
+    if way == "second message":
+        for n in range(4):
+            first = r.ask(f"talk {n}", model)
+            history[n] = [first.json()["output"][-1]]
+    asked, service = len(r.turns), Service(r, 2)
+
+    def ask(n):
+        said = [dict(type="message", role="user", content=[dict(type="input_text", text=t)]) for t in ("hello", "on")]
+        items = [said[0], *history[n], said[1]] if history else said[:1]
+        return r.h.post(PATH, dict(model=model, stream=stream, input=items), {"thread-id": f"talk {n}"})
+
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(pool.map(ask, range(4)))
+    assert [reply.status_code for reply in replies] == [200] * 4, [reply.text[-200:] for reply in replies]
+    assert [text_of(reply, stream) for reply in replies] == ["OK"] * 4
+    assert len(r.turns) == asked + 4 and {c for _, c in r.turns} == {"codex"} and service.most <= 2
+
+
+def test_who_waits_longer_gets_the_slot_first(enabled, monkeypatch, tmp_path):
+    """A newcomer took each slot that opened, so one message was overtaken by ten later ones."""
+    r = enabled
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.3)
+    monkeypatch.setattr("dot_bridge.http_server.PLACE_LOOK_S", 0.6)
+    restart(r, codex_daily_limit=None, pool_slots=1)
+    record_limits(tmp_path)
+    r.shares.pause("b", None, "codex")
+    r.shares.set(*CODEX, 50, None)
+    # All times of this test are a third of the real ones, so this one as well.
+    monkeypatch.setattr(r.h.server.state.codex_pool, "_queue_s", 0.33)
+    Service(r, 0.5)
+    order = []
+
+    def ask(n):
+        assert send(r, n, DOT_MODEL).status_code == 200
+        order.append(n)
+
+    with ThreadPoolExecutor(16) as pool:
+        asked = []
+        for n in range(16):
+            asked.append(pool.submit(ask, n))
+            time.sleep(0.33)
+        for a in asked:
+            a.result(60)
+    overtaken = {n: sum(later > n for later in order[: order.index(n)]) for n in order}
+    assert len(order) == 16 and max(overtaken.values()) <= 2, overtaken
+
+
+def test_a_wait_for_a_slot_holds_up_no_other_gateway(enabled, monkeypatch, tmp_path):
+    """Its message stood in the queue for the places of the home, although the other gateway had free slots."""
+    r = enabled
+    restart(r, codex_daily_limit=None, pool_slots=1)
+    record_limits(tmp_path)
+    r.shares.set(*CODEX, 3, None)
+    service, other = Service(r, 4), Shares(r.h.home)
+    with ThreadPoolExecutor(3) as pool:
+        asked = [pool.submit(send, r, n, DOT_MODEL) for n in range(3)]
+        until(lambda: service.now == 2 and r.h.server.state.limit_waits.snapshot())
+        other.admit([CODEX], "new at the other gateway", run="other")
+        other.end_place("other", True, True)
+        assert [a.result(40).status_code for a in asked] == [200] * 3
+
+
+@pytest.mark.parametrize("credits", ["codex", "dot"])
+def test_the_slots_follow_the_places(enabled, monkeypatch, tmp_path, credits):
+    """Somebody gave one account 40 places and was held at 8, and then at 32 for the whole gateway. Nobody named those."""
+    r = enabled
+    restart(r, codex_daily_limit=None)
+    if credits == "codex":
+        record_limits(tmp_path)
+    r.shares.pause("b", None, "both" if credits == "dot" else "codex")
+    state = r.h.server.state
+    pools = {"dot": state.dot_pool, "codex": state.codex_pool}
+    member = next(m for m in state.dot_pool.config.members if m.profile.name == "a")
+    r.shares.remove(*CODEX)
+    until(lambda: all(one._slots(member) == 8 for one in pools.values()))
+    r.shares.set(*(CODEX if credits == "codex" else ("account", "a")), 40, None)  # While the gateway runs.
+    until(lambda: pools[credits]._slots(member) == math.inf)
+    assert pools["dot" if credits == "codex" else "codex"]._slots(member) == 8  # Each credit counts by itself.
+    assert state.more_workers("a") == 32 and state.more_workers("b") == (32 if credits == "codex" else 0)
+    service = Service(r, 4)
+    now = {"x-dot-bridge-limit-wait": "0"}  # Nobody may wait.
+    with ThreadPoolExecutor(40) as pool:
+        replies = list(pool.map(lambda n: send(r, n, DOT_MODEL, **now), range(40)))
+    assert [reply.status_code for reply in replies] == [200] * 40, [
+        x.text[-200:] for x in replies if x.status_code != 200
+    ][:2]
+    assert 32 < service.most <= 40 and {c for _, c in r.turns} == {credits}
+
+
+@pytest.mark.parametrize("credits", ["codex", "dot"])
+def test_a_message_beyond_the_last_place_waits_for_it(enabled, monkeypatch, tmp_path, credits):
+    """With as many slots as places it was refused after 1.5 s on Dot, and it never stood in the queue of the home."""
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.05)
+    r = enabled
+    restart(r, codex_daily_limit=None)
+    if credits == "codex":
+        record_limits(tmp_path)
+    r.shares.pause("b", None, "both" if credits == "dot" else "codex")
+    r.shares.set(*(CODEX if credits == "codex" else ("account", "a")), 12, None)
+    state = r.h.server.state
+    member = next(m for m in state.dot_pool.config.members if m.profile.name == "a")
+    until(lambda: {"dot": state.dot_pool, "codex": state.codex_pool}[credits]._slots(member) >= 12)
+    service, ahead = Service(r, 3), []
+    with ThreadPoolExecutor(30) as pool:
+        asked = [pool.submit(send, r, n, DOT_MODEL, True, **{"x-dot-bridge-limit-wait": "90"}) for n in range(30)]
+        until(lambda: len(state.limit_waits._waiting) >= 6)
+        ahead.append(state.limit_waits.ahead(None, time.monotonic() + 60))
+        replies = [one.result() for one in asked]
+    assert [reply.status_code for reply in replies] == [200] * 30, [
+        x.text[:300] for x in replies if x.status_code != 200
+    ]
+    assert service.most <= 12 and {c for _, c in r.turns} == {credits} and len(r.turns) == 30
+    assert ahead == [0]  # They stand in the queue of the home, and they hold up no slot of this gateway.
+
+
+def test_the_highest_number_of_places_is_no_burden(enabled):
+    r, state = enabled, enabled.h.server.state
+    member = next(m for m in state.dot_pool.config.members if m.profile.name == "a")
+    r.shares.set("account", "a", 2**63 - 1, None)
+    until(lambda: state.dot_pool._slots(member) == math.inf)
+    assert send(r, 1, DOT_MODEL).status_code == 200
+
+
+def test_an_ordinary_turn_reads_the_numbers_without_a_writer(enabled, monkeypatch):
+    """They are read at most once a second, never written, and a busy file keeps the last ones."""
+    import sqlite3
+
+    state = enabled.h.server.state
+    member = state.dot_pool.config.members[0]
+    reads, places = [], state.shares.places
+    monkeypatch.setattr(state.shares, "places", lambda: reads.append(1) or places())
+    with monkeypatch.context() as patch:
+        patch.setattr(state.shares, "transaction", lambda **k: pytest.fail("a writer"))
+        until(lambda: [state.dot_pool._slots(member) for _ in range(50)] and reads)
+    assert len(reads) == 1
+
+    def busy():
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("dot_bridge.gateway_share.sqlite3.connect", lambda *a, **k: busy())
+        time.sleep(1.1)
+        assert state.dot_pool._slots(member) == 8 and len(reads) == 2
+
+
+@pytest.mark.parametrize(
+    ("slots", "places", "serves"), [(None, 0, 8), (None, 3, math.inf), (None, 16, math.inf), (4, 16, 4), (12, 3, 12)]
+)
+def test_a_number_that_the_user_set_counts(slots, places, serves):
+    from dot_bridge.http_server import HttpGatewayConfig
+
+    config = HttpGatewayConfig(pool_slots=slots)
+    assert config.slots_for(places) == serves
+    assert HttpGatewayConfig(pool_slots=slots, max_concurrent=5).places(4) == 5
+
+
+def test_a_gateway_without_a_pool_has_no_more_workers(h):
+    """Its server had the function bound as a method, and each message got a 500."""
+    assert h.server.state.more_workers("default") == 0
+    reply = h.post(PATH, dict(model="gpt-6.3-astra", input="hello"), {"thread-id": "one"})
+    assert reply.status_code == 200, reply.text
+
+
+def test_the_status_shows_places_and_slots(tmp_path):
+    from types import SimpleNamespace
+
+    from dot_bridge import gateway
+
+    settings = SimpleNamespace(dot_pool=None, codex_fallback_model=CODEX_MODEL, codex_daily_limit=None)
+    shares = Shares(tmp_path)
+    for places, slots in ((3, 3), (16, 16)):
+        shares.set(*CODEX, places, None)
+        status = gateway.fallback_status(tmp_path, settings)
+        assert (status["places"], status["slots_per_account"]) == (places, slots)
+
+
+@pytest.mark.parametrize("option", ["--pool-slots", "--worker-max"])
+def test_the_refusal_names_full_slots(enabled, monkeypatch, tmp_path, option):
+    r = enabled
+    restart(r, codex_daily_limit=None, **({"pool_slots": 1} if option == "--pool-slots" else {}))
+    record_limits(tmp_path)
+    service = Service(r, 4)
+    if option == "--worker-max":
+        # The pool of an account exists from its first message on.
+        with ThreadPoolExecutor(2) as pool:
+            assert [x.status_code for x in pool.map(lambda n: send(r, f"first {n}", DOT_MODEL), range(2))] == [200] * 2
+        assert len(r.h.pools) == 2
+        for workers in r.h.pools:
+            workers.max_workers = 1
+    with ThreadPoolExecutor(2) as pool:
+        running = [pool.submit(send, r, n, DOT_MODEL) for n in range(2)]
+        until(lambda: service.now == 2)
+        message = send(r, 9, DOT_MODEL, **{"x-dot-bridge-limit-wait": "0"}).json()["error"]["message"]
+        assert [a.result(30).status_code for a in running] == [200, 200]
+    assert message.endswith(f"set by {option}).") and "Every slot for Codex credits is at work" in message
 
 
 def open_places(shares):
@@ -522,6 +751,47 @@ def test_a_passing_fault_of_the_other_credits_is_tried_again(enabled, tmp_path, 
         assert 2 <= len(rounds) <= 7 and rounds[-1] > 2 * rounds[0]  # Every 0.3 s it were 40.
     else:
         assert completed(reply)["output_text"] == "OK" and [c for _, c in r.turns] == ["codex"]
+
+
+def test_the_gap_between_two_looks_has_an_end():
+    """A fault of 45 minutes, and a stream that may wait 75. Its next look would have come after its end."""
+    wait = limit_wait.Wait((), 4500)
+    looks, now, wait.looked = [], 0.0, 0.0
+    while now < 4500:
+        now += 1
+        if wait.may_look(now):
+            looks.append(now)
+            wait.looked, wait.faults = now, wait.faults + 1
+    assert looks[:5] == [10, 20, 40, 80, 160] and len(looks) < 22
+    assert max(b - a for a, b in zip(looks, looks[1:])) == limit_wait.LONGEST_LOOK_S
+
+
+def test_a_full_slot_is_no_fault(enabled, tmp_path, monkeypatch):
+    """The stream that waited longest asked least, so each later one was answered before it."""
+    from dot_bridge.affinity import PoolError
+
+    r, member, tries, prewarm = enabled, dot_limits.member_evidence, [], enabled.h.asb.prewarm
+    monkeypatch.setattr("dot_bridge.http_server.PLACE_LOOK_S", 0.3)
+    monkeypatch.setattr(limit_wait, "LOOK_S", 0.3)
+    restart(r, codex_daily_limit=None)
+    record_limits(tmp_path)
+    later = dot_limits._stamp(dot_limits.time.time() + 3 * 3600)
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda *a, **k: dict(member(*a, **k), reset_at=later))
+    began = time.monotonic()
+
+    def full(**kw):
+        tries.append(time.monotonic() - began)
+        if tries[-1] > 5:
+            return prewarm(**kw)
+        error = PoolError()
+        error.reason, error.before_dispatch, error.slots = "pool_capacity", True, 2
+        raise error
+
+    r.h.asb.prewarm = full
+    reply = send(r, 1, DOT_MODEL, True, **{"x-dot-bridge-limit-wait": "20"})
+    assert completed(reply)["output_text"] == "OK"
+    rounds = [b - a for a, b in zip(tries, tries[1:]) if b - a > 0.25]
+    assert len(rounds) >= 5 and max(rounds) < 2  # It doubled to more than two seconds.
 
 
 def test_a_payer_that_is_switched_off_gets_the_message_once(enabled, tmp_path, monkeypatch):

@@ -49,6 +49,8 @@
 
 ### Gateway and pools
 
+- With more than eight places at an account, that many messages run at once. Before, eight was the end.
+- A message that waits for the other credits asks again at least every five minutes.
 - An idle place goes at once to the message that needs it. Before, it stayed taken for up to three minutes.
 - After a crash nobody pays with credits that nobody chose.
 - A gateway that stops ends each open answer with an error event, also on a full machine. Before, a stream could break off without one.
@@ -79,6 +81,10 @@
 
 ## Known limits
 
+- Without a setting, an account serves eight messages at once on Dot credits. The next one is refused with HTTP 503 after about two seconds.
+- `dot_bridge gateway share set --account NAME --max 12` raises that number. A stream beyond it then waits for a place.
+- Beyond about 40 messages at once, a gateway refuses with 503 `Server busy`. This room grows with the places that you open.
+- When a gateway stops, a running stream of an MCP tool and a Codex answer that is only passed through can still break off.
 - On Windows, `compute ssh` with an open input that stays silent can wait for ever. Give it an empty input.
 - This version has no `compute clone` command. Copy files to a second machine yourself.
 - `compute replace` moves no programs, memory, sessions, containers, packages or home folder.
