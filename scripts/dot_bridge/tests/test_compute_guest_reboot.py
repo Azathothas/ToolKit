@@ -79,6 +79,7 @@ class Guest:
         lease.m.asb.unary.side_effect = AssertionError("an unexpected call of the service")
 
         clock = SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+        self.now = time.time()  # Both clocks at one moment: the setup before this can take seconds.
         ahead = self.now - time.monotonic()
         clock.time, clock.monotonic = lambda: self.now, lambda: self.now - ahead
         clock.sleep = lambda s: setattr(self, "now", self.now + s)

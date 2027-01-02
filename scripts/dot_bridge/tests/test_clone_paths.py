@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import os
+import sys
 
 import pytest
 
@@ -91,7 +92,6 @@ def test_same_disk_never_opens_a_transfer_login(monkeypatch):
 def test_interrupted_clone_control_login_reaps_its_proxy(tmp_path):
     from contextlib import suppress
     import subprocess
-    import sys
     import time
     import psutil
     import pytest
@@ -191,12 +191,12 @@ def test_control_cut(verb, monkeypatch):
 
 
 def test_stage_control_requires_lock_before_ack(monkeypatch):
-    import sys
     from dot_bridge import compute_clone_wire as wire
 
     script = """import sys
 s=sys.stdin.buffer
 s.read(int(s.readline()))
+sys.stdout.reconfigure(newline="\\n")  # The other side is a Linux machine.
 print("last-pass",flush=True)
 assert s.readline()==b'locked\\n'
 print('{"value":true}')
@@ -209,7 +209,6 @@ print('{"value":true}')
 def test_helper_fits_windows_ssh_argv_and_exchanges_both_requests(tmp_path, monkeypatch):
     import shlex
     import subprocess
-    import sys
     from dot_bridge import compute_clone_transport as transport
 
     fixture = tmp_path / "compute_clone_link.py"
@@ -232,9 +231,9 @@ def test_helper_fits_windows_ssh_argv_and_exchanges_both_requests(tmp_path, monk
         assert exchange({"target": "disk"}) == {"target": "disk"}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="This program runs on the machine, which is Linux.")
 def test_pause_control_restores_after_controller_exception(tmp_path, monkeypatch):
     import os
-    import sys
     from dot_bridge import compute_clone_transport as transport
 
     monkeypatch.setattr(transport.work, "recorded_disk", lambda *a: ({"compute": {}}, None))

@@ -52,19 +52,23 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
         assert marker.exists()
         slow = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
         try:
-            body = b'{"jsonrpc":"2.0","id":17,"method":"ping"}'
+            said = b'{"jsonrpc":"2.0","id":17,"method":"ping"}'
+            body = said + b" " * 4000  # A byte now and then: the gateway closes a body that is silent for 15 s.
             slow.putrequest("POST", "/mcp")
             slow.putheader("Authorization", "Bearer test-bearer")
             slow.putheader("Content-Type", "application/json")
             slow.putheader("X-Request-Id", "across-restart")
             slow.putheader("Content-Length", str(len(body)))
-            slow.endheaders(body[:-1])
+            slow.endheaders(said)
+            sent = len(said)
             time.sleep(0.12)
             tokens.write_text("test-bearer\nnew-test-bearer\n")
             with ThreadPoolExecutor(max_workers=1) as threads:
                 future = threads.submit(request_restart, tmp_path, port)
                 while not future.done():
                     assert httpx.get(url + "/healthz", trust_env=False, timeout=30).status_code == 200
+                    slow.send(b" ")
+                    sent += 1
                     time.sleep(0.05)  # Else a long restart meets the limit of requests.
                 assert future.result()["restarted"]
             reply = httpx.post(
@@ -77,7 +81,7 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
             # The slow request is still open here, so the handoff did not wait for it.
             assert reply.status_code == 200
             assert httpx.get(url + "/healthz", trust_env=False, timeout=30).status_code == 200
-            slow.send(body[-1:])
+            slow.send(body[sent:])
             response = slow.getresponse()
             assert response.status == 200 and json.loads(response.read())["id"] == 17
             slow.close()
