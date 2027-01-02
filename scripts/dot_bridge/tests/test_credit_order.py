@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: 0BSD
 # ruff: noqa: F811 - pytest fixtures imported from the two-service harness
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from test_codex_reserve import reserve, CODEX_MODEL, DOT_MODEL, h, clock, quota_end  # noqa: F401
 from dot_bridge.gateway_share import CODEX
-from test_limit_wait import clients, held, PATH, SIMPLE, START, completed
+from test_limit_wait import clients, held, PATH, SIMPLE, START, completed, until
 from test_worker_plane import notif
 
 from dot_bridge import gateway
@@ -242,9 +245,25 @@ def test_one_client_place_survives_switch(reserve):
     ordered(reserve, credits="dot,codex", principals=(principal,), limit_wait_seconds=0)
     reserve.shares.set("client", "limited", 1, None)
     reserve.limited.update(a=True, b=True)
-    result = reserve.ask("one")
+    answer, go_on = reserve.h.asb.script, threading.Event()
+
+    def script(thread, turn, text):
+        events = answer(thread, turn, text)
+        if len(reserve.turns) >= 3:  # The turn on the second credits.
+            assert go_on.wait(60)
+        return events
+
+    reserve.h.asb.script = script
+    with ThreadPoolExecutor(1) as threads:
+        first = threads.submit(reserve.ask, "one")
+        try:
+            until(lambda: len(reserve.turns) == 3)
+            # It went on in its own place, and that place is at work.
+            assert reserve.ask("two").status_code == 429
+        finally:
+            go_on.set()
+        result = first.result()
     assert result.status_code == 200, result.text
-    assert reserve.ask("two").status_code == 429
     assert [credit for _, credit in reserve.turns] == ["dot", "dot", "codex"]
 
 
