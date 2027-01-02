@@ -7,7 +7,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from .errors import BridgeError
+from .errors import BridgeError, ProfileIsolationError, ValidationError
 from .fileio import READ_ATTEMPTS, read_shared, retry_sharing_violation
 from .new_names import TOOL_SETS
 from .registry import process as bridge_env
@@ -313,17 +313,33 @@ def quick_status(argv):
 
 
 def first_setup(home):
-    """Give the setup command for an absent profile home."""
+    """Say that the profile home is absent, which is not the same as empty, and give the setup command."""
     if home.is_dir():
         return {}
     from .post_install import sign_in_step
 
-    return {"next_command": sign_in_step(home, None).command}
+    return {"profile_home": "missing", "next_command": sign_in_step(home, None).command}
+
+
+def wants_json(argv):
+    """`--json` of this program. Behind the dashes it is a word of the command that the user runs."""
+    words = list(argv)
+    return "--json" in (words[: words.index("--")] if "--" in words else words)
 
 
 def cli_failure(exc, **fields):
     """Keep the machine-readable reason alongside the human diagnostic."""
     return {**fields, "error": str(exc), "code": getattr(exc, "code", "unexpected_error")}
+
+
+def step_after(exc, prog):
+    """What a program does after a refused argument, in the form of `next` in an MCP answer. None without advice."""
+    if command := getattr(exc, "next_command", None):
+        return {"command": command}
+    if isinstance(exc, ProfileIsolationError) and str(exc).startswith("Unknown profile "):
+        return {"command": "dot_bridge profiles"}
+    # A kind of its own, such as a file that is too large, is no wrong argument of this command line.
+    return {"command": f"{prog} --help"} if type(exc) is ValidationError else None
 
 
 def run_status(args):
@@ -340,6 +356,8 @@ def run_status(args):
         error = str(exc) if isinstance(exc, BridgeError) else "Cannot select the profile. Run dot_bridge profiles."
         payload = cli_failure(exc, status="unknown")
         payload["error"] = error
+        if step := step_after(exc, "dot_bridge status"):
+            payload["next"] = step
         print(json.dumps(payload) if args.as_json else error, file=sys.stdout if args.as_json else sys.stderr)
         return 1
     screen = status_screen(home, live=args.live)
@@ -414,6 +432,8 @@ def status_screen(home, *, live=False):
         "log_file": str(reported_log_path(home)),
         "gateway_log_file": str(gateway_log_path(home)),
         "mcp_log_file": str(log_path(home)),
+        # Requests are here, one in each line. The three above hold diagnostics.
+        "gateway_access_log_file": str(root / "gateway-access.jsonl"),
         **last_sample(home),
         **sign_in,
         **first_setup(home),

@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=83b47c4b26a371bf9a00d82b9aa01dfedc47f3afa2098c8f1c4de40e06a4d69d -->
+<!-- bridge-sha256: PinnedSha256=0c0d8d9c10e7ae87eae7309c494a0c0845b70b696cd66c4ec680362bca14f07a -->
 
 # dot-bridge
 
@@ -447,6 +447,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `closed` | This MCP session is shutting down. |
 | `busy` | A worker slot, follow-up queue or file transfer is busy. Follow next_call or check worker_list before retrying. |
 | `destructive_tool_disabled` | This server blocks mutations. Ask the operator to enable the required tools. |
+| `file_tools_disabled` | This server moves no files. Start it without --disable-file-tools. A gateway needs --allowed-file-root DIR. |
 | `input_file_refused` | Check the root, paths, media format and input limits. |
 | `unsupported_media` | Use managed storage or a client tool for unsupported media. |
 | `invalid_media` | The media is invalid. Check the indicated field, base64 encoding and MIME type. |
@@ -518,7 +519,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `24f5bf370942`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory.
+Tool spec `84f1cc821219`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory.
 
 After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
@@ -545,7 +546,9 @@ Poll `dot_delegate_wait_any`. Use `dot_delegate_list` to recover IDs. `dot_deleg
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` adds `dot_supervise` when the variable `DOT_BRIDGE_WORKSPACE_ROOT` names an existing folder by its absolute path. It supervises work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+
+`--allowed-file-root DIR` is the folder of the tools that move files: `dot_upload_file`, `dot_download_file`, `compute_push`, `compute_pull`, `env_push` and `env_pull`. Over stdio it is the working directory by default, and `--disable-file-tools` disables them. A gateway has them only with the option. A server without them lists them with the description `Disabled` and refuses a call with `file_tools_disabled`. `bridge_capabilities` shows the folder in `file_tools`, and `compute_list` in `file_root` with the tool set `compute`.
 
 In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 
@@ -559,7 +562,7 @@ For worker calls, `isError=true` means the call failed without a usable result. 
 
 ### bridge_capabilities
 
-`List models, limits and file roots. Set refresh=true for live data`
+`List models, limits and file roots. refresh=true for live data`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -639,7 +642,7 @@ Check availability for `ids, include_personal, profile, timeout`.
 
 ### worker_adopt
 
-`Take over a worker whose session ended, or a finished worker on your HTTP bearer`
+`Take over a worker whose session ended, or a finished one on your HTTP bearer`
 
 Over HTTP, reconnect to the same gateway with the same bearer. Wait until the worker is finished and idle. Then `worker_adopt` continues with it, and `worker_close` closes it directly. Use the parent name for a batch.
 
@@ -978,7 +981,7 @@ dot_bridge mcp
 | `--default-model DEFAULT_MODEL` | `optional, environment, then built-in default` | `Dot worker model when omitted (DOT_BRIDGE_DEFAULT_MODEL, then built-in).` |
 | `--fork-seed {auto,room,prewarm,off}` | `optional` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
 | `--max-wait-seconds N` | `optional, default 30` | `Bridge limit for worker_wait: accept 1 to 120 seconds, cap each wait at 30.` |
-| `--max-result-chars N` | `optional, default 6000` | `max result chars` |
+| `--max-result-chars N` | `optional, default 6000` | `Characters of one worker_result page, 1 to 100000 (default: 6000).` |
 | `--allow-workspace-write` | `optional` | `Allow Codex workers to write in the absolute workspace_root from the request or DOT_BRIDGE_WORKSPACE_ROOT.` |
 | `--allow-codex-credits` | `optional` | `Allow tools to spend Codex credits (worker_spawn backend=codex, dot_delegate mode=subagent, project plane=subagent). Without it every tool uses Dot credits only.` |
 | `--allowed-file-root ALLOWED_FILE_ROOT` | `optional` | `Root directory permitted for dot_upload_file/dot_download_file (default: CWD).` |

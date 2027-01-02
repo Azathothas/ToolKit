@@ -132,9 +132,9 @@ class Stream:
                         yield message
         except FileNotFoundError:
             if once:
-                raise ValidationError("Codex log file not found.") from None
+                raise ValidationError(f"Codex log file not found: {self.path}. Check the names of the files.") from None
         except OSError:
-            raise ValidationError("Cannot read Codex log file.") from None
+            raise ValidationError(f"Cannot read Codex log file: {self.path}.") from None
 
 
 def watch(files: list[Path], *, once: bool, as_json: bool) -> None:

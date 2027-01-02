@@ -23,7 +23,7 @@ from .windows_console import BACKGROUND
 from . import compute_replace_gate
 from .profile_locks import FileLock
 from .profile_paths import make_directory
-from .errors import BridgeError, ValidationError, redact_text
+from .errors import BridgeError, ProfileIsolationError, ValidationError, redact_text
 from .fileio import atomic_replace, retry_sharing_violation
 from .registry import process as bridge_env
 
@@ -515,7 +515,9 @@ def _start(since, homes):
                 return positions | saved, None
         except (ValueError, RecursionError):
             pass
-    raise ValidationError("Use a cursor from the same profiles, or a duration such as 30m or 1d.")
+    raise ValidationError(
+        "Use a cursor from the same profiles, or a duration such as 30m or 1d.", details={"argument": "--since"}
+    )
 
 
 def add_arguments(event_feed):
@@ -552,7 +554,14 @@ def run(args):
         return _run(args)
     except BridgeError as exc:
         if args.as_json:
-            print(json.dumps(dict(error=str(exc), code=exc.code)), file=sys.stderr)
+            failure = dict(error=str(exc), code=exc.code)
+            print(json.dumps(failure), file=sys.stderr)
+            # An unreadable journal and an expired cursor end the feed on stderr, so that stdout has events only. A
+            # refused argument comes before the first event, and its caller reads stdout.
+            if "argument" in exc.details or isinstance(exc, ProfileIsolationError):
+                from .status import step_after
+
+                print(json.dumps(failure | {"next": step_after(exc, "dot_bridge events")} | exc.details), flush=True)
         else:
             print(str(exc), file=sys.stderr)
         return 1
@@ -565,7 +574,7 @@ def _run(args):
         codex_home=args.codex_home, profile=args.profile, config_path=args.cg_config, require_existing_codex_home=False
     )
     if args.all_profiles and (args.profile or args.codex_home):
-        raise ValidationError("Choose --all-profiles or an individual home.")
+        raise ValidationError("Choose --all-profiles or an individual home.", details={"argument": "--all-profiles"})
     profiles = (ctx, *ctx.discovered) if args.all_profiles else (ctx,)
     homes = {}
     for profile in profiles:
@@ -579,7 +588,7 @@ def _run(args):
     following = args.follow or args.until is not None
     match_kind, qualified, match_subject = (args.until or "").partition("=")
     if args.until is not None and match_kind not in MESSAGES:
-        raise ValidationError("Use an event kind or kind=subject with --until.")
+        raise ValidationError("Use an event kind or kind=subject with --until.", details={"argument": "--until"})
     first = True
     stamps = {}
     offsets = {key: {} for key in homes}

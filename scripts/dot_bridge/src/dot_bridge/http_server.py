@@ -128,6 +128,7 @@ from .errors import (
 )
 from .gateway import DEFAULT_CONFIRM_WAIT, DEFAULT_LIMIT_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait, limit_wait_seconds
 from .listener import checked_bind
+from .mcp_message import refusal
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import DEFAULT_HISTORY_BYTES, MediaError
 from .model_aliases import (
@@ -773,6 +774,8 @@ def parse_token_specs(specs: list[str], *, already_hashed: bool = False) -> tupl
 def load_token_file(path: str | Path) -> tuple[TokenPrincipal, ...]:
     """Read newline-delimited token specs (raw, PROFILE=TOKEN, or sha256:HEX) from a file."""
     file_path = Path(path).expanduser().resolve()
+    if file_path.is_dir():
+        raise ValidationError(f"The token file is a folder: {file_path}. Name the file with the token in it.")
     if not file_path.is_file():
         raise ValidationError(f"Token file not found: {file_path}. See 'Your first gateway' in the README.")
     lines = file_path.read_text(encoding="utf-8-sig").splitlines()
@@ -3167,11 +3170,13 @@ def create_http_server(
             params = message.get("params")
             params = params if isinstance(params, dict) else {}
             meta = params.get("_meta")
+            refused = "id" in message and bool(refusal(message))  # handle_message says why. No session begins with it.
             initialize = (
                 message.get("method") == "initialize"
                 and "id" in message
                 and message.get("jsonrpc") in (None, "2.0")
                 and isinstance(message.get("params", {}), dict)
+                and not refused
             )
             supplied = self.headers.get("Mcp-Session-Id")
             session = supplied or ""
@@ -3250,7 +3255,11 @@ def create_http_server(
                 admitted = None
                 if stream:
                     # A client can cancel as soon as it sees the response headers.
-                    if message.get("method") == "tools/call" and message.get("jsonrpc") in (None, "2.0"):
+                    if (
+                        message.get("method") == "tools/call"
+                        and message.get("jsonrpc") in (None, "2.0")
+                        and not refused
+                    ):
                         try:
                             admitted = state.dispatcher.admit_tool(message["id"], params, scope)
                         except ValidationError as exc:
@@ -3299,7 +3308,12 @@ def create_http_server(
                     dot_limited=False,
                     codex_credits=state.config.allow_codex_credits,
                 )
-                self._send_json(200 if snapshot["ready"] else 503, snapshot)
+                if snapshot["ready"]:
+                    self._send_json(200, snapshot)
+                else:
+                    # `dot_bridge doctor` runs on the computer of the gateway, and only there it can be repaired.
+                    step = {"code": snapshot["reasons"][0], "next": {"command": "dot_bridge doctor"}}
+                    self._send_json(503, {**snapshot, **step})
             except BridgeError as exc:
                 self._send_bridge_error(exc)
 

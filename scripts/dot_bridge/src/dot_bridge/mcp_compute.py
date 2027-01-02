@@ -24,6 +24,7 @@ import re
 import shlex
 
 from . import compute_calls, compute_clone, compute_job, compute_lifecycle, compute_replace_gate
+from .compute_errors import with_codes
 from .errors import GATEWAY_SIGN_IN_TEXT, BridgeError, ValidationError
 from .redaction import without_profile
 
@@ -688,7 +689,7 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
 def _local(dispatcher, ctx, tool, path, *, create=False):
     from .workspace_path import checked_path
 
-    root = dispatcher._require_file_root(tool)
+    root = dispatcher._require_file_root(tool, ctx)
     try:
         return checked_path(root, path, create=create)
     except (OSError, ValueError, TypeError) as exc:
@@ -759,7 +760,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 http=ctx.http_client is not None,
                 operation=name in OPERATIONS,
             )
-        return report
+        return with_codes(report, code, name.removeprefix("compute_"))
 
     def h_up(args, ctx):
         m, resume = target(args, ctx, "resume")
@@ -860,7 +861,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         owner = http_owner(dispatcher, ctx)
         report, code = compute_calls.inventory(environments(dispatcher, ctx), offline=bool(args.get("offline")))
         owned = visible_leases(dispatcher, ctx)
-        return _listing(
+        out = _listing(
             report,
             code,
             verbose=bool(args.get("verbose")),
@@ -868,6 +869,10 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             owned=owned,
             scope_stdio=owner is None,
         )
+        if dispatcher.tool_set == "compute" and owner is None:
+            # This set has no bridge_capabilities, and compute_push needs a path below this folder.
+            out["file_root"] = str(dispatcher.allowed_file_root) if dispatcher.allowed_file_root else None
+        return out
 
     def visible_target(m, lease, owned):
         from .compute_session import resolve_handle

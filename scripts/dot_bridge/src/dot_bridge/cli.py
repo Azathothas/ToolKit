@@ -16,6 +16,7 @@ import math
 import os
 import re
 import sys
+import threading
 import tomllib
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
 from contextvars import ContextVar
@@ -73,7 +74,7 @@ from .install_mcp import (
     validate_worker_effort,
     validate_worker_model,
 )
-from .mcp_stdio import McpDispatcher, run_stdio_server
+from .mcp_stdio import MAX_RESULT_CHARS, McpDispatcher, run_stdio_server
 from .profiles import ProfileContext, discover_profiles, resolve_profile, selected_profiles
 from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
 from .registry import process as bridge_env
@@ -83,7 +84,7 @@ from .runtime_env import (
     resolve_iana_timezone,
 )
 from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager, cli_window, parse_context_window_arg
-from .status import add_profile_arguments, add_status_arguments, cli_failure, first_setup
+from .status import add_profile_arguments, add_status_arguments, cli_failure, first_setup, step_after, wants_json
 from .usage_report import (
     DEFAULT_SESSION_LIMIT,
     GROUP_BY_CHOICES,
@@ -187,7 +188,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         def _issue(self, option, value, expected):
             # Only short CLI labels and numeric literals belong in parser diagnostics.
             raw = str(value)
-            shown = redact_text(raw) if re.fullmatch(r"[a-zA-Z0-9_+-]{1,40}", raw) else "[redacted]"
+            harmless = r"[a-zA-Z0-9_+-]{0,40}|[+-]?\d{1,20}\.\d{0,20}"  # An empty word says more than a hidden one.
+            shown = redact_text(raw) if re.fullmatch(harmless, raw) else "[redacted]"
+            if re.fullmatch(r"--[a-z][a-z-]{1,40}=.*", raw, re.S):
+                shown = raw.partition("=")[0] + "=[redacted]"
             if re.search("secret|token|password|credential|api.key", option, re.I) or re.search(
                 r"(?:[a-f0-9]{12,}|^(?:sk-|env-|thread-|asenv|asb_|dot-|acct))", raw.lstrip("-"), re.I
             ):
@@ -249,6 +253,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
             self.issue = None
             if self.prog == "dot_bridge compute up":
                 self._up_options = frozenset()
+            parser.named = self.prog  # The parser of a subcommand comes after the one above it.
             self._tokens = list(sys.argv[1:] if args is None else args)
             if self is parser:
                 parser.old_names = []
@@ -314,11 +319,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         def error(self, message):
             issue = self.issue
             if issue is None:
+                # argparse repeats the value here, and it can be a password.
+                message = re.sub(
+                    r"argument ([\w/-]+): ignored explicit argument .*", r"\1 takes no value", message, flags=re.S
+                )
                 required = message.partition("the following arguments are required: ")[2]
                 matched = re.search(r"argument ([\w/-]+): (expected .+|not allowed with argument [\w/-]+)", message)
                 option = required or (matched[1] if matched else "arguments")
                 if required:
-                    actions = {s: a for a in self._actions for s in [a.dest, *a.option_strings]}
+                    actions = {s: a for a in self._actions for s in [a.dest, a.metavar, *a.option_strings] if s}
                     missing = actions.get(option)
                     expected = {"required": True, "type": getattr(getattr(missing, "type", None), "__name__", "string")}
                     if missing and missing.choices:
@@ -327,19 +336,31 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                     expected = matched[2] if matched else message
                 issue = dict(argument=option, rejected_value=None, expected=expected)
             expected = issue["expected"]
+            # The first parser refuses what no parser knew. The help of the command that got the word says more.
+            leftover = self is parser and issue["argument"] in ("unknown option", "extra positional argument")
+            help_line = f"{parser.named if leftover else self.prog} --help"
+            argument, rejected = issue["argument"], issue["rejected_value"]
+            branch = self._subparsers._group_actions[0] if self._subparsers else None
+            # As the usage line has it.
+            label = argument if argument.startswith(("-", "arguments")) else argument.upper()
+            absent = f"{label} {'are' if ', ' in label else 'is'} missing"
+            missing = isinstance(expected, dict) and expected.get("required")
             if isinstance(expected, dict) and "choices" in expected:
-                help_text = "choose one of " + ", ".join(expected["choices"])
+                names = "one of " + ", ".join(expected["choices"])
+                if branch and argument in (branch.dest, branch.metavar):
+                    text = f"Add a command, {names}" if missing else f"Unknown command {rejected!r}. Use {names}"
+                else:
+                    text = f"{absent}. Use {names}" if missing else f"{label} takes {names}"
+            elif leftover:
+                text = f"{argument.capitalize()} {rejected!r}. See {help_line}"
+            elif missing:
+                text = absent
             elif isinstance(expected, dict):
-                help_text = ("requires " if expected.get("required") else "expected ") + expected.get("type", "value")
+                text = f"{label} expected {expected.get('type', 'value')}"
                 if "minimum" in expected:
-                    help_text += f" in range {expected['minimum']} to {expected['maximum']}"
+                    text += f" in range {expected['minimum']} to {expected['maximum']}"
             else:
-                help_text = expected
-            text = (
-                message
-                if issue["argument"] == "arguments" and expected == message
-                else f"{issue['argument']} {help_text}"
-            )
+                text = message if argument == "arguments" and expected == message else f"{label} {expected}"
             if issue["argument"] in ("pool_action", "configuration_action", "compute_action"):
                 text += f". Run {self.prog} list to inspect saved entries"
             if hint := command_hint(self.prog, self._tokens, issue):
@@ -348,7 +369,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                 rejected = issue["rejected_value"]
                 what = "No command given" if rejected is None else f"Unknown command {rejected!r}"
                 text = f"{what}. Run `dot_bridge --help` to list commands"
-            elif issue["rejected_value"] is not None:
+            elif rejected is not None and repr(rejected) not in text:
                 text += f". Rejected value {issue['rejected_value']!r}"
             if not json_errors and server_line(parser, self):
                 self.exit(2, f"dot_bridge mcp cannot start: {server_cause(issue, message)}; {SERVER_REPAIR}\n")
@@ -366,7 +387,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
                     issue["argument"] = "handle, --ttl"
                     text = "Supply a lease and either --ttl DURATION or --to-most. No work was admitted."
             if json_errors:
-                raise ValidationError(text, details=dict(issue, pre_admission=True))
+                raise ValidationError(text, details=dict(issue, pre_admission=True, next={"command": help_line}))
             super().error(text)
 
     class UseHelp(argparse._HelpAction):
@@ -573,7 +594,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     p_mark = _dot("mark-read", "Mark a Dot room read.")
     p_mark.add_argument("--dot")
-    p_mark.add_argument("--last-read-at")
+    p_mark.add_argument(
+        "--last-read-at", help="Time in UTC up to which it is read, like 2030-12-31T18:00:00Z (default: now)."
+    )
 
     p_up = _dot("upload", "Upload a file to a Dot room.")
     p_up.add_argument("path")
@@ -592,7 +615,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     p_threads = _dot("threads", "List a Dot's threads, or start a new thread owned by the Dot.")
     p_threads.add_argument("--dot")
     p_threads.add_argument("--thread-id", help="Reverse-lookup Dot by thread id.")
-    p_threads.add_argument("--root-only", action="store_true")
+    p_threads.add_argument(
+        "--root-only", action="store_true", help="Show the one root thread of the Dot and not the list."
+    )
     p_threads.add_argument("--start", action="store_true")
     p_threads.add_argument("--limit", type=int, default=100)
 
@@ -600,7 +625,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "computers", "List or act on a Dot's computers: linked PCs, the Dot cloud computer and Local Work hosts."
     )
     p_comp.add_argument("--dot")
-    p_comp.add_argument("--include-cloud", action="store_true")
+    p_comp.add_argument(
+        "--include-cloud", action="store_true", help="Also list computers in the cloud, not only linked ones."
+    )
     p_comp.add_argument(
         "--action",
         choices=["connect", "connect-and-replace", "disconnect"],
@@ -662,7 +689,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     p_act = _dot("activity", "List Dot activity topics or items.")
     p_act.add_argument("--dot")
-    p_act.add_argument("--topic-id")
+    p_act.add_argument(
+        "--topic-id", help="List the items of this topic. Without it the command lists the topics with their ids."
+    )
 
     p_plug = _dot("plugins", "List installed plugins visible to this profile's sign-in.")
     p_plug.add_argument("--dot", help="Validate this Dot before listing account plugins. The list covers every Dot.")
@@ -1087,7 +1116,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         action="store_true",
         help="Write one Host block per running lease across profiles. Repeat after changing leases.",
     )
-    ssh_config_parser.add_argument("--route", choices=(*routes, "platform", "rendezvous"), default="auto")
+    ssh_config_parser.add_argument(
+        "--route",
+        choices=(*routes, "platform", "rendezvous"),
+        default="auto",
+        help="Way of the connections. A file cannot use tailnet: connect with compute ssh LEASE --route tailnet.",
+    )
     ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
     inventory_parser = compute_actions.add_parser(
         "list",
@@ -1467,7 +1501,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     keep.add_argument("--renew-below", metavar="DURATION", help="Renew this lease with 30m to 330m left (default: 3h).")
     span = keep.add_mutually_exclusive_group()
     span.add_argument("--for", dest="keep_for", metavar="DURATION", help="Keep it from now, for example 48h.")
-    span.add_argument("--until", metavar="TIME", help="Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.")
+    span.add_argument(
+        "--until",
+        metavar="TIME",
+        help="Keep it until a time such as 2030-12-31T18:00 (local) or 2030-12-31T18:00Z (UTC).",
+    )
     span.add_argument("--off", action="store_true", help="Stop renewing. The lease ends with its service grant.")
     p_models = _add(
         "models",
@@ -1600,7 +1638,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     p_prst = psub.add_parser("reset", help="Reset a project's remote thread binding.", parents=[sub_globals])
     p_prst.add_argument("project_id")
-    p_prst.add_argument("--no-archive-remote", action="store_true")
+    p_prst.add_argument(
+        "--no-archive-remote",
+        action="store_true",
+        help="Forget the session here only. Its thread stays open at the service instead of being archived.",
+    )
 
     p_parc = psub.add_parser("archive", help="Archive a project's remote thread.", parents=[sub_globals])
     p_parc.add_argument("project_id")
@@ -1608,7 +1650,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
 
     p_pgc = psub.add_parser("gc", help="Archive and prune stale project sessions.", parents=[sub_globals])
     p_pgc.add_argument("--max-age-hours", type=float, default=168.0)
-    p_pgc.add_argument("--no-archive-remote", action="store_true")
+    p_pgc.add_argument(
+        "--no-archive-remote",
+        action="store_true",
+        help="Forget the session here only. Its thread stays open at the service instead of being archived.",
+    )
 
     p_del = _add("delegate", "Delegate a task to the Dot room (Dot credits) or an aeon_child subagent (opt-in).")
     p_del.add_argument("task", help="Task text, list, or status/wait/cancel followed by a delegation ID.")
@@ -1650,7 +1696,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     p_watch.add_argument("--dot")
     p_watch.add_argument("--route-to-thread", help="Deliver Dot replies into a local Codex thread id.")
     p_watch.add_argument("--timeout", type=float, help="Stop watching after N seconds.")
-    p_watch.add_argument("--heartbeat", type=float, default=30.0)
+    p_watch.add_argument(
+        "--heartbeat",
+        type=float,
+        default=30.0,
+        help="Seconds without an event after which one line says that the watch lives (default: 30, 0: never).",
+    )
     p_watch.add_argument("--max-events", type=int)
 
     p_doc = _add(
@@ -2277,7 +2328,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         help=f"Bridge limit for worker_wait: accept 1 to {WAIT_CAP_LIMIT_S} seconds, cap each wait at "
         f"{DEFAULT_WAIT_S}.",
     )
-    p_mcp.add_argument("--max-result-chars", type=int, default=6000)
+    p_mcp.add_argument(
+        "--max-result-chars",
+        type=int,
+        default=6000,
+        help=f"Characters of one worker_result page, 1 to {MAX_RESULT_CHARS} (default: 6000).",
+    )
     p_mcp.add_argument(
         "--allow-workspace-write",
         action="store_true",
@@ -3455,7 +3511,7 @@ def _doctor_report(args, pctx, cli_info, binary):
 
 
 def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: Any) -> int:
-    from .env_access import env_command, open_target
+    from .env_access import allow, env_command, open_target
 
     if args.env_verb in ("start", "stop", "gc", "preflight"):
         with ExitStack() as until_end:
@@ -3474,6 +3530,8 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
                     _emit(refused[0], as_json=args.as_json)
                     return refused[1]
             result = env_command(args, pctx.codex_home, backend, asb)
+        if result.get("error_code"):
+            result.setdefault("code", result["error_code"])
         if result.get("pending") and result.get("command"):
             result["recovery"] = result["command"]
         if result.get("pending") and not result.get("recovery"):
@@ -3500,8 +3558,9 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
         if pending := manager.pending_status(args.worker):
             _emit(pending, as_json=args.as_json)
             return 1
-    access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
     verb = args.env_verb
+    allow(args.target, verb)
+    access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
     if verb == "status":
         res = access.status()
         if args.show_ids:
@@ -3681,6 +3740,58 @@ def supervised_serve():
         _SUPERVISED.reset(token)
 
 
+def tell_listening(host, port, **more):
+    """One line on stdout for the program that started this server, above all when --port 0 chose the port.
+
+    The server goes on whatever becomes of the line: after the first one nobody may read any more, and a graceful
+    restart says it again. So it is written past Python, which would try once more at its end, and beside the server,
+    which a full pipe would hold."""
+    url = f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+    line = json.dumps({"status": "listening", "url": url, "host": host, "port": port, **more}) + "\n"
+
+    def tell():
+        with suppress(OSError, ValueError, AttributeError):  # Closed, without a reader, or no stream at all.
+            os.write(sys.stdout.fileno(), line.encode())
+
+    threading.Thread(target=tell, daemon=True, name="tell-listening").start()
+
+
+def _no_folder(path) -> str | None:
+    place = Path(path).expanduser()
+    return None if place.is_dir() else "is no folder" if place.exists() else "does not exist"
+
+
+def _result_root(option, path):
+    """Checked here, where its option has a name. The server looks again before each use."""
+    if path and (why := _no_folder(path)):
+        raise ValidationError(f"{option}: {path} {why}. Name an existing folder.", code="result_file_refused")
+    return Path(path) if path else None
+
+
+def _file_root(path):
+    """A server with a wrong folder for files still does everything else, so it says so and starts."""
+    if why := _no_folder(path):
+        sys.stderr.write(
+            f"dot_bridge: --allowed-file-root: {path} {why}. The file tools refuse until it is a folder.\n"
+        )
+        sys.stderr.flush()
+    return Path(path)
+
+
+def refuse_line(parser, argv, exc):
+    """The one answer to a command line with --json that the parser refused, for every command and entry point."""
+    if getattr(parser, "compute_request", False):
+        from .compute_lifecycle import input_failure
+
+        failure = input_failure(argv, exc)
+        if parser.fleet_request:
+            failure.update(schema="compute-fleet/1", machines=[], given_out=[])
+    else:
+        failure = cli_failure(exc, **exc.details)
+    _emit(failure, as_json=True)
+    return 2
+
+
 @client_context("dot_bridge")
 def main(argv: list[str] | None = None) -> int:
     # Direct argv[0] dispatch when invoked via a `dot_executor` / `dot-executor` symlink or shim.
@@ -3695,7 +3806,7 @@ def main(argv: list[str] | None = None) -> int:
     from .compute_replace_gate import NotOffered
 
     raw_args = sys.argv[1:] if argv is None else argv
-    parser = _build_parser(json_errors="--json" in raw_args)
+    parser = _build_parser(json_errors=wants_json(raw_args))
     try:
         args = parser.parse_args(raw_args)
         # The process that a supervised gateway starts gets the same words again.
@@ -3704,22 +3815,13 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"dot_bridge: {'. '.join(parser.old_names)}. The old name still works.\n")
             sys.stderr.flush()
     except NotOffered as exc:
-        if "--json" in raw_args:
+        if wants_json(raw_args):
             _emit(cli_failure(exc, **exc.details), as_json=True)
         else:
             sys.stderr.write(f"dot_bridge: {exc}\n")
         return 2
     except ValidationError as exc:
-        if getattr(parser, "compute_request", False):
-            from .compute_lifecycle import input_failure
-
-            failure = input_failure(raw_args, exc)
-            if parser.fleet_request:
-                failure.update(schema="compute-fleet/1", machines=[], given_out=[])
-            _emit(failure, as_json=True)
-            return 2
-        _emit(cli_failure(exc, **exc.details), as_json=True)
-        return 2
+        return refuse_line(parser, raw_args, exc)
 
     if args.command == "dot":
         args.command = f"dot {args.dot_action}"
@@ -4474,7 +4576,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.disable_file_tools:
                 file_root = None
             elif args.allowed_file_root:
-                file_root = Path(args.allowed_file_root)
+                file_root = _file_root(args.allowed_file_root)
             else:
                 file_root = Path.cwd()
             profiles = selected_profiles(pctx, args.profiles) if args.profiles is not None else None
@@ -4493,7 +4595,7 @@ def main(argv: list[str] | None = None) -> int:
                     enable_destructive_tools=not args.disable_destructive_tools,
                     allow_danger_sandbox=args.allow_danger_sandbox,
                     allow_codex_credits=args.allow_codex_credits,
-                    result_root=Path(args.result_root) if args.result_root else Path.cwd(),
+                    result_root=_result_root("--result-root", args.result_root) or Path.cwd(),
                     default_effort=args.default_effort,
                     default_model=args.default_model,
                     fork_seed=args.fork_seed,
@@ -4555,7 +4657,7 @@ def main(argv: list[str] | None = None) -> int:
                 worker_default = None
 
             # HTTP gateway disables file tools and destructive tools by default unless explicitly opted in.
-            serve_file_root = Path(args.allowed_file_root) if args.allowed_file_root else None
+            serve_file_root = _file_root(args.allowed_file_root) if args.allowed_file_root else None
             force_plane = "room" if args.dots_only else args.force_plane
             if not 1 <= int(args.max_body_mib) <= 256:
                 raise ValidationError("--max-body-mib must be between 1 and 256.")
@@ -4639,7 +4741,7 @@ def main(argv: list[str] | None = None) -> int:
                     allow_danger_sandbox=args.allow_danger_sandbox,
                     allow_codex_credits=args.allow_codex_credits,
                     tool_set=args.mcp_tool_set,
-                    result_root=Path(args.mcp_result_root) if args.mcp_result_root else None,
+                    result_root=_result_root("--mcp-result-root", args.mcp_result_root),
                     default_effort=worker_default,
                     codex_default_effort=args.default_effort.strip().lower() if args.default_effort else None,
                     default_model=args.default_model,
@@ -4690,6 +4792,8 @@ def main(argv: list[str] | None = None) -> int:
                     stack.callback(stopped)
                 sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
                 sys.stderr.flush()
+                if args.as_json:
+                    tell_listening(cfg.host, server.server_port)
                 try:
                     gateway_restart.serve(server)
                 except KeyboardInterrupt:
@@ -4784,13 +4888,14 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "compute" and args.compute_action == "each":
             from .compute_each import each
+            from .compute_errors import with_codes
             from .compute_machine import NO_SELECTION, wants_table
 
             report, code = each(pctx, args)
             if not code and not report["machines"] and wants_table(args):
                 print(NO_SELECTION)
                 return code
-            _emit(report, as_json=True)
+            _emit(with_codes(report, code, "each"), as_json=True)
             return NEW_DISK_EXIT if any(row.get("state") == "new disk" for row in report["machines"]) else code
 
         if args.command == "compute" and args.compute_action == "ssh-config" and args.all_profiles:
@@ -4817,10 +4922,12 @@ def main(argv: list[str] | None = None) -> int:
             return report["exit_code"]
 
         if args.command == "compute" and args.compute_action == "extend" and args.all:
+            from .compute_errors import with_codes
             from .compute_extend_all import extend_kept
             from .compute_lifecycle import ends_table
 
             report, code = extend_kept(pctx, args)
+            with_codes(report, code, "extend")
             if not args.as_json:
                 report = ends_table(report) if report["machines"] else "No kept leases on this PC."
             _emit(report, as_json=args.as_json)
@@ -4870,6 +4977,7 @@ def main(argv: list[str] | None = None) -> int:
             AsbClient(auth, asb_url=args.asb_url) as asb,
         ):
             if args.command == "compute" and args.compute_action != "list":
+                from .compute_errors import with_codes
                 from .compute_lifecycle import command
                 from .env_access import Environments
 
@@ -5178,18 +5286,19 @@ def main(argv: list[str] | None = None) -> int:
                     except OSError as exc:
                         raise ValidationError(f"Could not write private SSH configuration: {exc}") from exc
                     report, code = None, 0
+                    if host:
+                        hosts = [dict(host=host + SUFFIX, handle=worker)]
+                    else:
+                        running = {k: v for k, v in rows.items() if v.get("state") == "running" and v.get("compute")}
+                        names = {**{k: k for k in running}, **guest_aliases(running)}
+                        hosts = [dict(host=n + SUFFIX, handle=k) for n, k in sorted(names.items())]
                     if args.output is None:
-                        sys.stdout.write(config)
+                        if args.as_json:
+                            report = dict(hosts=hosts, route=args.route, config=config)
+                        else:
+                            sys.stdout.write(config)
                     else:  # In two forms on Windows: Git's own ssh silently leaves out the first one.
                         line = include_line(args.output.resolve())
-                        if host:
-                            hosts = [dict(host=host + SUFFIX, handle=worker)]
-                        else:
-                            running = {
-                                k: v for k, v in rows.items() if v.get("state") == "running" and v.get("compute")
-                            }
-                            names = {**{k: k for k in running}, **guest_aliases(running)}
-                            hosts = [dict(host=n + SUFFIX, handle=k) for n, k in sorted(names.items())]
                         if args.as_json:
                             report = dict(file=str(args.output.resolve()), hosts=hosts, route=args.route, include=line)
                         else:
@@ -5238,6 +5347,7 @@ def main(argv: list[str] | None = None) -> int:
                     if wants_table(args):
                         print(missing_lease_text(args.handle))
                         return code
+                with_codes(report, code, args.compute_action)
                 if report is not None:
                     if args.compute_action == "job" or (args.compute_action == "up" and args.setup_file):
                         _emit(report, as_json=args.as_json, ascii_only=True)
@@ -5245,6 +5355,7 @@ def main(argv: list[str] | None = None) -> int:
                         _emit(report, as_json=args.as_json)
                 return code
             if args.command == "compute" or (args.command == "configuration" and args.configuration_action == "list"):
+                from .compute_errors import with_codes
                 from .compute_machine import table, wants_table
                 from .owned_compute import inventory
 
@@ -5259,6 +5370,7 @@ def main(argv: list[str] | None = None) -> int:
                     from .post_install import partial_sign_in
 
                     partial_sign_in(pctx.name, pctx.codex_home, report, as_json=args.as_json)
+                with_codes(report, bool(report["errors"]), "list")
                 _emit(
                     table(report) if args.command == "compute" and wants_table(args) else report, as_json=args.as_json
                 )
@@ -5863,6 +5975,8 @@ def main(argv: list[str] | None = None) -> int:
             from .compute_lifecycle import input_failure
 
             failure = input_failure(raw_args, exc)
+            if step := step_after(exc, parser.named):
+                failure.setdefault("next", step)
             if args.compute_action == "ssh-config" and exc.details.get("argument") == "--route":
                 failure.update(error_class="local_precondition", next_argv=exc.details["next_argv"])
             if isinstance(exc, ValidationError) and exc.details.get("argument") == "--setup":
@@ -5894,6 +6008,8 @@ def main(argv: list[str] | None = None) -> int:
             payload.update(limit_times(dot_limits.retry_fields(exc), dot_limits.time.time()))
         if fault:
             payload.update(ok=False, **fault)
+        elif step := step_after(exc, parser.named):
+            payload["next"] = step
         if exc.details.get("pre_admission"):
             payload.update(
                 {

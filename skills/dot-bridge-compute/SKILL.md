@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=6c6ec75f387b8bfd05a86ae8e09b440721a6b1e906ee93aa3284d5519809fcb8 -->
+<!-- bridge-sha256: PinnedSha256=aa997fb97e0b2a4140d52b209d114948e07a528f062fcbdbad68fa8bf3d69731 -->
 
 # dot-bridge-compute
 
@@ -199,7 +199,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Read the proposed action before running it. In PowerShell, with the parsed receipt in `$receipt`,
      use `$exe, $arguments = $receipt.next_argv` then `& $exe @arguments`. This preserves the selected
      profile and paths containing spaces.
-3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
+3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. The MCP tool for it is `compute_exec`.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
      A profile path can contain a dollar sign or an ampersand. Git's SSH can misread it. On Windows, use Windows OpenSSH then.
@@ -908,7 +908,7 @@ dot_bridge compute ssh-config
 | --- | --- | --- |
 | `[NAME]` | `optional` | `Print only this lease's SSH stanza.` |
 | `--all-profiles` | `optional` | `Write one Host block per running lease across profiles. Repeat after changing leases.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Way of the connections. A file cannot use tailnet: connect with compute ssh LEASE --route tailnet.` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
 ### compute list
@@ -1392,7 +1392,7 @@ dot_bridge compute keep LEASE --for 48h --json
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--renew-below DURATION` | `optional` | `Renew this lease with 30m to 330m left (default: 3h).` |
 | `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
-| `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
+| `--until TIME` | `at most one in group 1` | `Keep it until a time such as 2030-12-31T18:00 (local) or 2030-12-31T18:00Z (UTC).` |
 | `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
 
 ### env
@@ -1938,7 +1938,9 @@ Replace HANDLE with the worker value from env_start and LEASE with a lease from 
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` adds `dot_supervise` when the variable `DOT_BRIDGE_WORKSPACE_ROOT` names an existing folder by its absolute path. It supervises work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+
+`--allowed-file-root DIR` is the folder of the tools that move files: `dot_upload_file`, `dot_download_file`, `compute_push`, `compute_pull`, `env_push` and `env_pull`. Over stdio it is the working directory by default, and `--disable-file-tools` disables them. A gateway has them only with the option. A server without them lists them with the description `Disabled` and refuses a call with `file_tools_disabled`. `bridge_capabilities` shows the folder in `file_tools`, and `compute_list` in `file_root` with the tool set `compute`.
 
 In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 

@@ -825,6 +825,19 @@ def test_ctrl_c_ends_all_copies_and_starts_none_again(many, monkeypatch):
     assert sorted(began) == ["/0", "/1", "/2", "/3"]
 
 
+def test_ctrl_c_has_the_code_of_that_in_json(many, monkeypatch):
+    import _thread
+
+    def transfer(ends, commands, forward, grant, streams, show, stop=None):
+        _thread.interrupt_main()
+        assert stop.wait(60)
+        show({"bytes": 1, "total": 5, "rate": 1})
+
+    monkeypatch.setattr(copy, "transfer", transfer)
+    report, code, _ = many.run("./src", "one:/0", "--to", "two:/1", "--json")
+    assert code == 130 and [row["code"] for row in report["receivers"]] == ["interrupted"] * 2
+
+
 def test_copy_retry_quotes_shell_arguments(monkeypatch):
     import shlex
     import shutil

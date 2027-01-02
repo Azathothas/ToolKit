@@ -49,11 +49,11 @@
     "content": [
       {
         "type": "text",
-        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument.\nerror_stage=validation correlation_id=acacacacacacacacacacacac"
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument. It takes name, expected_generation_id, expected_completion_id, expected_files, expected_sha256, allow_partial, last_completed, last_successful, ack, all, turn, member_turn, offset, limit, save_to, root_index, extract_files, export_artifacts, unpublished_only, snapshot, inline_artifacts, require_fresh, strip_prefix, dest, overwrite, verbose.\nerror_stage=validation correlation_id=acacacacacacacacacacacac"
       }
     ],
     "structuredContent": {
-      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "error": "Unknown option arguments.unexpected_fixture_argument. It takes name, expected_generation_id, expected_completion_id, expected_files, expected_sha256, allow_partial, last_completed, last_successful, ack, all, turn, member_turn, offset, limit, save_to, root_index, extract_files, export_artifacts, unpublished_only, snapshot, inline_artifacts, require_fresh, strip_prefix, dest, overwrite, verbose.",
       "code": "validation_error",
       "error_code": "validation_error",
       "correlation_id": "acacacacacacacacacacacac",

@@ -265,13 +265,13 @@ def test_duplicate_env_handles_adopt_and_stop_only_in_named_account(tmp_path, mo
         # Pin both tool listings, including route options on compute_up and skip_copy on compute_down.
         (
             False,
-            "0551702dcf4bc3360419757cc452952a682be37a01f5787345240130384d3a5f",  # PinnedSha256
-            "fd77cf542d81b013581aba9e0743c9884f93bbe586058f4301676dffcc606e38",  # PinnedSha256
+            "991aca69c7d6251e44e47d477bd117a40924b8e4082023f774ab41dac9a724e2",  # PinnedSha256
+            "ea03785215e6a4b8c781f112157ac119986c505a1fb1612f79399a271fe69108",  # PinnedSha256
         ),
         (
             True,
-            "6150efe73f4123095bf89be43942991c00d12675d5e3285f817b10e44211abb4",  # PinnedSha256
-            "b9232133fc2a41782c4ac8ed4b7f0df6b17273bdc978a16c8562231c1ece9dad",  # PinnedSha256
+            "3b0fa801f1fc460988635d081069e48eb164a788f0461993e71a272e6e88df3f",  # PinnedSha256
+            "f56b755d02ec2252c5600716b266ab769b8eda4ac730c494f2771bf9a656fae2",  # PinnedSha256
         ),
     ],
 )
@@ -281,7 +281,7 @@ def test_single_home_compute_and_full_discovery_bytes(tmp_path, monkeypatch, off
     from dot_bridge.mcp_stdio import McpDispatcher, _wire_json
     from dot_bridge.profiles import ProfileContext
 
-    # Measured over the wire. One home keeps its list byte for byte. The job tool got request_id since, env_info docker_context, dot_analytics the client group, and the env tools say the target in fewer words.
+    # Measured over the wire. One home keeps its list byte for byte. The job tool got request_id since, env_info docker_context, dot_analytics the client group, the env tools name the ones that take the linked PC, and a server without a folder for files marks those tools.
     monkeypatch.setattr(compute_replace_gate, "OFFERED", offered)
     for tool_set, digest in (("compute", compute), ("full", full)):
         server = McpDispatcher(ProfileContext("docs", tmp_path, "docs"), tool_set=tool_set)

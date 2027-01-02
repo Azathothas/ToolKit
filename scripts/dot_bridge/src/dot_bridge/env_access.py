@@ -450,6 +450,12 @@ def _worker_binding(key, row):
     return key, {field: row[field] for field in fields if field in row}
 
 
+def allow(target: str | None, verb: str) -> None:
+    """Before a sign-in is asked for: no sign-in makes this work."""
+    if target == "pc" and verb not in PC_VERBS:
+        raise ValidationError(PC_REFUSAL, code="environment_unsupported")
+
+
 def resolve_target(
     home: Path,
     backend: Any,
@@ -657,8 +663,7 @@ class EnvAccess:
         self.clock = clock
 
     def _allow(self, verb: str) -> None:
-        if self.target.kind == "pc" and verb not in PC_VERBS:
-            raise ValidationError(PC_REFUSAL, code="environment_unsupported")
+        allow(self.target.kind, verb)
 
     def _audited(self, verb: str, fn: Callable[[], dict[str, Any]], **fields: Any) -> dict[str, Any]:
         t0 = self.clock()

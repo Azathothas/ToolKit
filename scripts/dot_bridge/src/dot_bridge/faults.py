@@ -161,10 +161,13 @@ def executable_parser(parser):
 
 def entry(args, parser, main):
     """Keep test-only controls out of managed launchers, saved settings and MCP arguments."""
-    from .errors import BridgeError
+    from .errors import BridgeError, ValidationError
     from .profiles import resolve_profile
 
-    options, extra = executable_parser(parser).parse_known_args(args)
+    try:
+        options, extra = executable_parser(parser).parse_known_args(args)
+    except ValidationError:
+        return main()  # Its parser refuses the same line and answers for every command.
     serve = options.command == "serve" and options.test_faults and args.count("--test-faults") == 1 and not extra
     report = options.command == "gateway" and options.action == "status" and not extra
     if not (serve or report):
@@ -181,7 +184,12 @@ def entry(args, parser, main):
         return main()
     if serve:
         if options.host not in ("127.0.0.1", "::1", "localhost"):
-            parser.error("--test-faults requires a loopback gateway")
+            from .cli import refuse_line
+
+            try:
+                parser.error("--test-faults requires a loopback gateway")
+            except ValidationError as exc:
+                return refuse_line(parser, args, exc)
         with enabled(home, options.port):
             return main([a for a in args if a != "--test-faults"])
     rows = status(home)

@@ -134,6 +134,30 @@ Every command accepts `--json`. Checkout launchers can use installed packages if
 
 Run `dot_bridge --help` for the command list. See [headless Local Work](#local-work) for Linux setup. See [replay](#replay) for pending provider requests. See the generated reference below for private controls and parser defaults.
 
+### Answers for programs
+
+With `--json`, a refused command prints one JSON object on stdout. Decide by its `code` and the exit code, never by the words in `error`.
+
+- A command line that the parser refuses exits with 2. It has `code`, `error`, `argument`, `expected` and `pre_admission: true`. `next.command` shows the help of that command. Nothing was started.
+- A value that a later check refuses exits with 1 and has the same `code` and `next`.
+- Each refusal and partial answer of a `compute` command has `code` beside its `state`, `reason` and `detail`. In a list, each part that failed has its own `code`. The whole has the same one, or `partial_result` when the parts differ. A command of yours that ended badly on a machine has its `exit_code` and no `code`, because nothing was refused.
+- `compute list` with `status: partial` still shows what it could read. Its `code` is the cause of the missing part, for example `auth_error`, and `errors` names the sources.
+- `--json` behind `--` belongs to the command that you run on the other machine.
+- Without `--json`, most `compute` commands still print JSON when stdout is no terminal, also for a refusal. A command line that the parser refuses is text on stderr. Ask for `--json` and read stdout only.
+- An empty `--profile` or `--codex-home` counts as not given. Of a repeated option the last one wins.
+- `events --json` writes one event on each line. A refused argument is one line with `code` on stdout. An expired cursor or an unreadable journal leaves stdout empty and puts `code` on stderr.
+- `serve --json` prints one line on stdout when it listens, with `url` and `port`. With `--port 0` that is the port it chose. A graceful restart prints it again.
+- `--help` prints text, also with `--json`.
+
+The MCP server answers in two forms.
+
+- A wrong argument, a refusal and a failed call are a tool result with `isError: true`. `structuredContent.code` is stable. That includes a missing argument.
+- A request that is no valid call is a JSON-RPC error: `-32600` for a wrong version or an `id` that is no string or integer, `-32601` for an unknown method and `-32602` for an unknown tool, a wrong field of `initialize` or a cursor. Every list comes whole, so no cursor is valid.
+- The server also answers a request before `initialize`, a second `initialize`, a request without `jsonrpc` and `arguments: null`. Tools that need an MCP session over HTTP refuse without one.
+- `correlation_id` names an incident in the logs. The same refusal within a minute keeps the same one, so match answers by the JSON-RPC `id`.
+- Over HTTP, a body that is no JSON gets status 400 with `invalid_json`, a wrong token 401 and an ended session 404 with `session_not_found`. On stdio a line that is no JSON gets `-32700`, and the server reads on.
+- A stdio server exits with 0 when its input ends and with 1 when its client no longer reads. It writes one line to stderr either way.
+
 ---
 
 ## Routes
@@ -436,7 +460,7 @@ The gateway refreshes the managed file at startup and whenever its upstream cata
 
 With a configured `gateway`, `cg_profile` manages the loopback gateway. To switch back from OpenAI, run `cg_profile backend NAME dots`. The [cg_profile README](../cg_profile/README.md) owns those keys.
 
-`dot_bridge gateway status --mode worker --port 18426` is the entry point that `cg_profile` calls. `--mode` defaults to `worker`. `--mode subagent` needs `--allow-codex-credits`, which the gateway passes on to `serve`. It starts a `serve` child that holds a lease file, keeps a token in `managed-token.txt` and reports `healthy`, `settings_match`, `advisories` and `backend`.
+`dot_bridge gateway status --mode worker --port 18426` is the entry point that `cg_profile` calls. `--mode` defaults to `worker`. `--mode subagent` needs `--allow-codex-credits`, which the gateway passes on to `serve`. `gateway start` starts a `serve` child that holds a lease file, keeps a token in `managed-token.txt` and reports `healthy`, `settings_match`, `advisories` and `backend`.
 
 Use `configure` with a port to save settings. Only `status` takes `--owner-only`. Only `stop` takes `--if-unused`.
 
@@ -529,7 +553,7 @@ Run `dot_bridge acceptance --clients desktop` for the app-server probes. The pic
 
 Disposable folders live under `~/.cache/dot_bridge-acceptance` (outside `%TEMP%`, because codex refuses its helper binaries there) and are removed afterwards. Live turns spend a few small Dot-credit turns.
 
-For ChatGPT Desktop 26.1209.5187 with bundled Codex 0.177.4, use these checks. See `TOOL-57` for the measurements.
+For ChatGPT Desktop 26.1209.5187 with bundled Codex 0.177.4, use these checks.
 
 - The app runs `codex.exe -c features.code_mode_host=true app-server` with `CODEX_HOME` set to the profile home.
 - Set `model_catalog_json` at the top level for custom providers. With only `model_catalog_url`, `model/list` stays empty even if `models_cache.json` exists. Check for an empty picker and `Unknown model ... fallback model metadata` in the log.
@@ -583,6 +607,8 @@ Doctor checks each skill and the managed hint against the package. It normalizes
 2. Use `--profile` when given. Names and aliases come from `~/.cg_profiles.json`.
 3. Use `CODEX_HOME` when set. Fail if the folder is missing.
 4. Use `~/.codex` only when no target was requested.
+
+Commands that only look at local records, such as `status`, `events` and `backups list`, also answer for a missing folder. `status --json` and `backups list --json` then say `profile_home: missing` and give the setup command in `next_command`.
 
 ⛔ An MCP server or gateway bound to one profile refuses other profiles unless `--allow-cross-profile` is set.
 
@@ -944,7 +970,7 @@ Worker and subagent requests use each model's advertised `max_context_window`, w
 
 | Route | Behavior |
 | --- | --- |
-| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or revoked credentials, and expired ones without refresh, return 503 with reasons. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
+| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or revoked credentials, and expired ones without refresh, return 503 with reasons, `code` and `next`. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
 | `GET /healthz` | Unauthenticated liveness. Returns `{"status": "ok"}`. |
 | `POST /mcp` | Streamable-HTTP MCP JSON-RPC, sharing the stdio dispatcher |
 | `DELETE /mcp` | Send `Mcp-Session-Id` with the same principal. Success returns 202. An unknown or expired session returns 404. |
@@ -1268,7 +1294,7 @@ Check `settings.confirmed` for the effective context window. A catalog limit of 
 
 **Writes.** By default the sandbox makes the entire container read-only, including `/tmp` and `~`. To install tools, enable `allow_writes` or `--environment-allow-writes`. The bridge requests workspace writes on each turn and sets `SANDBOX_MODE_WORKSPACE_WRITE` on the thread through `UpdateConfig`. Check `environment_config.thread_sandbox` for `workspace_write` or `refused:<code>`.
 
-If `/workspace` becomes read-only, the preamble directs the worker to stop with `WRITE_ACCESS_LOST`. Check the result for `write_access_lost`. The cause of the observed failure remains uncertain (`TOOL-57`).
+If `/workspace` becomes read-only, the preamble directs the worker to stop with `WRITE_ACCESS_LOST`. Check the result for `write_access_lost`. The cause of the observed failure remains uncertain.
 
 **Network.** The online configuration can still reach the egress proxy through `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` when `network_access` is off. The gateway flag `--environment-network` controls the turn policy and preamble only.
 
@@ -1288,7 +1314,7 @@ A missing cloud configuration builds in the background during `preparing cloud e
 
 Each managed batch assignment can release its container after the bridge verifies its required outputs. A single worker keeps the container for follow-ups until another job needs the slot or you close it. After release, read saved results with `worker_result` and spawn a fresh worker for more work. Busy managed requests through the provider API can return HTTP 429. The MCP queue also applies to `/mcp` over HTTP.
 
-**Worker setup.** The default online selection is the private [dot-bridge cloud worker](cloud_worker/README.md) configuration. See `cloud_worker_env.resolve`. Check `settings.confirmed.*.environment_config` for `cwd`, `source`, the configuration hash in `config` (eight characters) and the name when available. A base fallback shows `config: asenvcfg_base` and `fallback: true`. Check `detail` for the reason.
+**Worker setup.** The default online selection is the private [dot-bridge cloud worker](cloud_worker/README.md) configuration. Check `settings.confirmed.*.environment_config` for `cwd`, `source`, the configuration hash in `config` (eight characters) and the name when available. A base fallback shows `config: asenvcfg_base` and `fallback: true`. Check `detail` for the reason.
 
 A fork inherits the source thread's skill list. The bridge supplies the start skill and paths to `~/.agents/skills/cloud-worker-ops/SKILL.md` and `~/.agents/skills/tailbridge/SKILL.md` in the preamble. After the first turn it runs `bootstrap` and `cw-session-start` for the bridge environment. Check `environment_setup` and `setup_warning`.
 
@@ -1335,7 +1361,7 @@ MEASURED with `ExecuteCommand`. The direct output cap accepted 1 MiB and rejecte
 
 MEASURED with `ExecuteCommand`. With `timeout_ms=960000` on a direct service call, a 15-minute job finished in 903.619 seconds. With a ten-minute timeout, it returned 124.
 
-ASSUMED for planning. The table preserves the `TOOL-57` inventory sample (original date and call unverified). Check the selected image with `dot_bridge env info --worker HANDLE`.
+ASSUMED for planning. The table preserves an older inventory sample (original date and call unverified). Check the selected image with `dot_bridge env info --worker HANDLE`.
 
 | | Managed container | Dot workspace |
 | --- | --- | --- |
@@ -1854,7 +1880,7 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | `registry_unavailable` | The bridge could not write the registry. Restore storage access. End the session and adopt from a new one. |
 | `invalid_registry` | Preserve the damaged registry or backup. Restore a verified copy before retrying. |
 
-The skill's Errors table gives default guidance from `agent_spec.ERROR_CODES`. A result can include more specific instructions.
+The Errors table of the `dot-bridge` skill gives default guidance. A result can include more specific instructions.
 
 Errors and logs are redacted. Bearer tokens, JWTs, API keys, Tailscale keys, account and organization identifiers, emails, signed URLs and private keys are replaced before they print.
 
@@ -2661,7 +2687,7 @@ dot_bridge dot mark-read
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--last-read-at LAST_READ_AT` | `optional` | `last read at` |
+| `--last-read-at LAST_READ_AT` | `optional` | `Time in UTC up to which it is read, like 2030-12-31T18:00:00Z (default: now).` |
 
 ### dot upload
 
@@ -2716,7 +2742,7 @@ dot_bridge dot threads
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
 | `--thread-id THREAD_ID` | `optional` | `Reverse-lookup Dot by thread id.` |
-| `--root-only` | `optional` | `root only` |
+| `--root-only` | `optional` | `Show the one root thread of the Dot and not the list.` |
 | `--start` | `optional` | `start` |
 | `--limit N` | `optional, default 100` | `limit` |
 
@@ -2731,7 +2757,7 @@ dot_bridge dot computers
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--include-cloud` | `optional` | `include cloud` |
+| `--include-cloud` | `optional` | `Also list computers in the cloud, not only linked ones.` |
 | `--action {connect,connect-and-replace,disconnect}` | `optional` | `Attach the computer of --environment-id, attach it in place of the attached ones, or detach it.` |
 | `--environment-id ENVIRONMENT_ID` | `optional` | `environment id` |
 
@@ -2786,7 +2812,7 @@ dot_bridge dot activity
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--topic-id TOPIC_ID` | `optional` | `topic id` |
+| `--topic-id TOPIC_ID` | `optional` | `List the items of this topic. Without it the command lists the topics with their ids.` |
 
 ### dot plugins
 
@@ -2813,7 +2839,7 @@ dot_bridge dot watch
 | `--dot DOT` | `optional` | `dot` |
 | `--route-to-thread ROUTE_TO_THREAD` | `optional` | `Deliver Dot replies into a local Codex thread id.` |
 | `--timeout N` | `optional` | `Stop watching after N seconds.` |
-| `--heartbeat N` | `optional, default 30.0` | `heartbeat` |
+| `--heartbeat N` | `optional, default 30.0` | `Seconds without an event after which one line says that the watch lives (default: 30, 0: never).` |
 | `--max-events N` | `optional` | `max events` |
 
 ### local-work
@@ -3262,7 +3288,7 @@ dot_bridge compute ssh-config
 | --- | --- | --- |
 | `[NAME]` | `optional` | `Print only this lease's SSH stanza.` |
 | `--all-profiles` | `optional` | `Write one Host block per running lease across profiles. Repeat after changing leases.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Way of the connections. A file cannot use tailnet: connect with compute ssh LEASE --route tailnet.` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
 ### compute list
@@ -3746,7 +3772,7 @@ dot_bridge compute keep LEASE --for 48h --json
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--renew-below DURATION` | `optional` | `Renew this lease with 30m to 330m left (default: 3h).` |
 | `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
-| `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
+| `--until TIME` | `at most one in group 1` | `Keep it until a time such as 2030-12-31T18:00 (local) or 2030-12-31T18:00Z (UTC).` |
 | `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
 
 ### models
@@ -3896,7 +3922,7 @@ dot_bridge project reset alpha
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `PROJECT_ID` | `required` | `project id` |
-| `--no-archive-remote` | `optional` | `no archive remote` |
+| `--no-archive-remote` | `optional` | `Forget the session here only. Its thread stays open at the service instead of being archived.` |
 
 ### project archive
 
@@ -3922,7 +3948,7 @@ dot_bridge project gc
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--max-age-hours N` | `optional, default 168.0` | `max age hours` |
-| `--no-archive-remote` | `optional` | `no archive remote` |
+| `--no-archive-remote` | `optional` | `Forget the session here only. Its thread stays open at the service instead of being archived.` |
 
 ### delegate
 
@@ -4827,7 +4853,7 @@ dot_bridge mcp
 | `--default-model DEFAULT_MODEL` | `optional, environment, then built-in default` | `Dot worker model when omitted (DOT_BRIDGE_DEFAULT_MODEL, then built-in).` |
 | `--fork-seed {auto,room,prewarm,off}` | `optional` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
 | `--max-wait-seconds N` | `optional, default 30` | `Bridge limit for worker_wait: accept 1 to 120 seconds, cap each wait at 30.` |
-| `--max-result-chars N` | `optional, default 6000` | `max result chars` |
+| `--max-result-chars N` | `optional, default 6000` | `Characters of one worker_result page, 1 to 100000 (default: 6000).` |
 | `--allow-workspace-write` | `optional` | `Allow Codex workers to write in the absolute workspace_root from the request or DOT_BRIDGE_WORKSPACE_ROOT.` |
 | `--allow-codex-credits` | `optional` | `Allow tools to spend Codex credits (worker_spawn backend=codex, dot_delegate mode=subagent, project plane=subagent). Without it every tool uses Dot credits only.` |
 | `--allowed-file-root ALLOWED_FILE_ROOT` | `optional` | `Root directory permitted for dot_upload_file/dot_download_file (default: CWD).` |
@@ -5116,7 +5142,9 @@ Replace HANDLE with the worker value from env_start and LEASE with a lease from 
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` adds `dot_supervise` when the variable `DOT_BRIDGE_WORKSPACE_ROOT` names an existing folder by its absolute path. It supervises work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+
+`--allowed-file-root DIR` is the folder of the tools that move files: `dot_upload_file`, `dot_download_file`, `compute_push`, `compute_pull`, `env_push` and `env_pull`. Over stdio it is the working directory by default, and `--disable-file-tools` disables them. A gateway has them only with the option. A server without them lists them with the description `Disabled` and refuses a call with `file_tools_disabled`. `bridge_capabilities` shows the folder in `file_tools`, and `compute_list` in `file_root` with the tool set `compute`.
 
 In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 
@@ -5130,7 +5158,7 @@ For worker calls, `isError=true` means the call failed without a usable result. 
 
 ### bridge_capabilities
 
-`List models, limits and file roots. Set refresh=true for live data`
+`List models, limits and file roots. refresh=true for live data`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -5159,13 +5187,13 @@ Required inputs are `none`.
 Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. Set refresh=true for live data Profiles report local capacity.","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. refresh=true for live data Profiles report local capacity.","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
 ```
 
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. Set refresh=true for live data","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. refresh=true for live data","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
 ```
 
 ### compute_away
@@ -6257,13 +6285,13 @@ Required inputs are `path`.
 Available with `http/full` (any options), `http/legacy` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload a local file (within server allowed root) to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"path":{"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["path"],"type":"object"},"name":"dot_upload_file"}
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload a local file (within server allowed root) to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"path":{"minLength":1,"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["path"],"type":"object"},"name":"dot_upload_file"}
 ```
 
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false},"description":"Upload a local file (within server allowed root) to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"path":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["path"],"type":"object"},"name":"dot_upload_file"}
+{"annotations":{"destructiveHint":false},"description":"Upload a local file (within server allowed root) to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"path":{"minLength":1,"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["path"],"type":"object"},"name":"dot_upload_file"}
 ```
 
 ### dot_usage
@@ -6297,7 +6325,7 @@ Required inputs are `argv`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
@@ -6357,7 +6385,7 @@ Required inputs are `path`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List a directory in a cloud environment.","inputSchema":{"additionalProperties":false,"properties":{"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_ls"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List a directory in a cloud environment.","inputSchema":{"additionalProperties":false,"properties":{"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_ls"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
@@ -6377,7 +6405,7 @@ Required inputs are `remote, local`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
@@ -6397,7 +6425,7 @@ Required inputs are `local, remote`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
@@ -6417,7 +6445,7 @@ Required inputs are `path`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
@@ -6457,7 +6485,7 @@ Required inputs are `none`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Status, phase, shell and working directory of a cloud environment (also target=pc).","inputSchema":{"additionalProperties":false,"properties":{"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_status"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Status, phase, shell and working directory of a cloud environment (also target=pc).","inputSchema":{"additionalProperties":false,"properties":{"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_status"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
@@ -6497,7 +6525,7 @@ Required inputs are `path`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"text":{"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.","enum":["dot-workspace","pc"],"type":"string"},"text":{"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
@@ -6508,7 +6536,7 @@ Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (an
 
 ### worker_adopt
 
-`Take over a worker whose session ended, or a finished worker on your HTTP bearer`
+`Take over a worker whose session ended, or a finished one on your HTTP bearer`
 
 Over HTTP, reconnect to the same gateway with the same bearer. Wait until the worker is finished and idle. Then `worker_adopt` continues with it, and `worker_close` closes it directly. Use the parent name for a batch.
 
@@ -6541,13 +6569,13 @@ Required inputs are `name`.
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over a worker whose session ended, or a finished worker on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"}},"required":["name"],"type":"object"},"name":"worker_adopt"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over a worker whose session ended, or a finished one on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"}},"required":["name"],"type":"object"},"name":"worker_adopt"}
 ```
 
 Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true},"description":"Take over a worker whose session ended, or a finished worker on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"]}},"required":["name"],"type":"object"},"name":"worker_adopt"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true},"description":"Take over a worker whose session ended, or a finished one on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"]}},"required":["name"],"type":"object"},"name":"worker_adopt"}
 ```
 
 ### worker_close
@@ -6725,19 +6753,19 @@ Required inputs are `name`.
 Available with `http/full, http/full +credits, http/full +credits +root, http/full +root`, `http/workers, http/workers +credits, http/workers +credits +root, http/workers +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files. file_output_disabled? Use extract_files for content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files. file_output_disabled? Use extract_files for content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save files to dest.","type":"boolean"},"extract_files":{"description":"Write FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Last finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"From next_offset.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
 ```
 
 Available with `http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files`, `http/workers +credits +files, http/workers +credits +root +files, http/workers +files, http/workers +root +files`, `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save files to dest.","type":"boolean"},"extract_files":{"description":"Write FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Last finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"From next_offset.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
 ```
 
 Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
 
 ```json
-{"annotations":{},"description":"Read turn, batch or member pages to eof. Save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"profile":{"enum":["a","b","c","d"]},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
+{"annotations":{},"description":"Read turn, batch or member pages to eof. Save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save files to dest.","type":"boolean"},"extract_files":{"description":"Write FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Last finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"From next_offset.","type":"integer"},"overwrite":{"type":"boolean"},"profile":{"enum":["a","b","c","d"]},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
 ```
 
 ### worker_send
@@ -6947,13 +6975,13 @@ Required inputs are `none`.
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Wait for answers and read them","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"description":"false: only UTF-8 total_bytes.","type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"type":"string"},"type":"array"},"timeout":{"default":30,"maximum":30,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"worker_wait"}
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Wait for answers and read them","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"description":"false: only UTF-8 total_bytes.","type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"maximum":30,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"worker_wait"}
 ```
 
 Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Wait for answers and read them","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"description":"false: only UTF-8 total_bytes.","type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"type":"string"},"type":"array"},"profile":{"enum":["a","b","c","d"]},"timeout":{"default":30,"maximum":30,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"worker_wait"}
+{"annotations":{"destructiveHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Wait for answers and read them","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"description":"false: only UTF-8 total_bytes.","type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"profile":{"enum":["a","b","c","d"]},"timeout":{"default":30,"maximum":30,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"worker_wait"}
 ```
 <!-- bridge-docs:end mcp -->
 
@@ -7839,7 +7867,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Read the proposed action before running it. In PowerShell, with the parsed receipt in `$receipt`,
      use `$exe, $arguments = $receipt.next_argv` then `& $exe @arguments`. This preserves the selected
      profile and paths containing spaces.
-3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
+3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. The MCP tool for it is `compute_exec`.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
      A profile path can contain a dollar sign or an ampersand. Git's SSH can misread it. On Windows, use Windows OpenSSH then.
@@ -10716,6 +10744,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `file_output_disabled` | `agent_spec` | `save_to and export_artifacts require serve --mcp-result-root DIR. Use extract_files for client-side files.` |
 | `file_purpose` | `artifacts` | `Use user_data or vision for images.` |
 | `file_store_full` | `artifacts` | `Delete unused files or wait for expiry.` |
+| `file_tools_disabled` | `agent_spec` | `This server moves no files. Start it without --disable-file-tools. A gateway needs --allowed-file-root DIR.` |
 | `file_type_mismatch` | `agent_spec` | `The bytes do not match the file extension. Call worker_send to request the correct file in a base64 FILE block.` |
 | `forbidden` | `agent_spec` | `Access denied by the service. Check that this member may use the Dot, project or file named in the call.` |
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |

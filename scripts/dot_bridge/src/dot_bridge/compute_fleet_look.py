@@ -773,6 +773,18 @@ def check_command(manager, args):
     unknown = len(rows) - good - len(bad)
     code = int(bool(unknown or bad or errors))
     if args.as_json:
+        for row in rows:
+            if row["ok"]:
+                continue
+            row["code"] = (
+                "service_unreachable"
+                if row.get("service_unreachable")
+                else "login_failed"
+                if not row.get("login", True)
+                else "machine_unfit"
+                if row.get("unfit")
+                else "check_failed"
+            )
         return {**incident, "schema": "compute-check/1", "good": not code, "machines": rows, "errors": errors}, code
     if not rows and not errors:
         return "No running compute lease in this profile. dot_bridge compute up NAME starts one.", 0

@@ -361,7 +361,10 @@ def command(manager, args):
     machines = look_at(manager, {name: handle_of(manager, name) for name in names})
     code = int(bool(errors) or any(unknown(seen) for seen in machines.values()))
     if args.as_json:
-        rows = [{"name": name, **seen} for name, seen in machines.items()]
+        rows = [
+            {"name": name, **seen, **({"code": "unsaved_unknown"} if unknown(seen) else {})}
+            for name, seen in machines.items()
+        ]
         return {"schema": "compute-unsaved/1", "machines": rows, "errors": errors}, code
     unread = [f"Could not read {what}: {why}" for what, why in errors.items()]
     return "\n".join([table(machines) if machines else "No running compute lease in this profile.", *unread]), code
