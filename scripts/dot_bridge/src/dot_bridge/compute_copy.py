@@ -946,6 +946,8 @@ def several(args, pairs, argv, forward, manager=None):
         except (BridgeError, ValueError, OSError, RuntimeError) as exc:
             new = isinstance(exc, compute_session.NewDisk)
             result = {"exit_code": NEW_DISK if new else 1, "reason": copy_error(exc)}
+            if result["reason"] == STOPPED:
+                result["code"] = "interrupted"
         with lock:
             state[name] = {"destination": name, **result}
             left = sum("exit_code" not in s for s in state.values())

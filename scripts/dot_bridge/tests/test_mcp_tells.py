@@ -166,6 +166,9 @@ def test_a_refused_option_names_only_what_the_list_shows(server, tmp_path, http,
         if not failed or "It takes " not in answer["error"]:
             continue  # Another wrong value was met first.
         told = answer["error"].partition("It takes ")[2].rstrip(".").split(", ")
+        if not tool["inputSchema"]["properties"]:
+            assert told == ["none"], name
+            continue
         assert set(told) <= tool["inputSchema"]["properties"].keys(), name
 
 
