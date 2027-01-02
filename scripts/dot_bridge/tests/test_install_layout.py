@@ -410,16 +410,25 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell, windows_installer)
             return len(json.loads(client.stdout.readline())["result"]["tools"])
 
         try:
-            before = count()
+            before, launcher = count(), bridge.read_bytes()
             said = installer("-Source", ROOT, "-Yes", expected=(1, 10))
-            if said.returncode == 1:
-                assert "publication_deferred" in said.stderr
-            else:
+            complete = said.returncode == 10
+            assert (bridge.read_bytes() != launcher) == complete
+            if complete:
                 assert "The installation is complete" in said.stdout
                 assert "still runs the previous version" in said.stdout
+            else:
+                assert "publication_deferred" in said.stderr
             assert count() == before
         finally:
             client.communicate(timeout=60)
+        if complete:  # Nothing is left to finish. The first start after the client ended moves the old folder away.
+            assert json.loads(run(bridge, "version", "--json").stdout)["version"]
+            store = Path((tools / ".dot-bridge-store").read_text(encoding="utf-8"))
+            assert not generation.exists() and (store / OLD).is_dir()
+            installer("-Uninstall", "-Yes")
+            assert not bridge.exists() and not store.exists()
+            return
     assert json.loads(run(bridge, "version", "--json").stdout)["version"]
     assert generation.is_dir()
 

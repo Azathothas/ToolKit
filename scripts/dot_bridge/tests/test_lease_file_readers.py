@@ -37,14 +37,15 @@ WRITER = (
 manager._store(*lease(1))
 compute_session.write_ssh_names(home, manager.records)
 print("ready", flush=True)
-end, number, writes = time.monotonic() + seconds, 1, 0
+end, number, writes, longest = time.monotonic() + seconds, 1, 0, 0
 while time.monotonic() < end:
     number = number % int(sys.argv[4]) + 1
     if number > 1:
+        began = time.monotonic()
         manager._store(lease(number)[0], None if lease(number)[0] in manager.records() else lease(number)[1])
         compute_session.write_ssh_names(home, manager.records)
-        writes += 1
-print(json.dumps(dict(writes=writes)))
+        writes, longest = writes + 1, max(longest, time.monotonic() - began)
+print(json.dumps(dict(writes=writes, longest=round(longest, 2))))
 """
 )
 READER = (
@@ -57,7 +58,7 @@ def shared():
     return first in fileio.read_shared(names)
 def ssh():
     done = subprocess.run([sys.argv[4], "-G", "-F", sys.argv[5], "m1.dbr"], capture_output=True, text=True)
-    return done.returncode == 0 and first in done.stdout or done.stderr.strip()[-120:] or "identity missing"
+    return done.returncode == 0 and first in done.stdout or done.stderr.strip()[-600:] or "identity missing"
 seen, longest, end = collections.Counter(), 0, time.monotonic() + seconds
 while time.monotonic() < end:
     began = time.monotonic()
@@ -93,7 +94,7 @@ def test_readers_while_machines_are_added(tmp_path):
         running += [start(READER, kind, home, SECONDS, client, config) for kind in kinds]
         answers = []
         for proc in running:
-            out, err = proc.communicate(timeout=SECONDS + 60)
+            out, err = proc.communicate(timeout=SECONDS + 180)  # Nine programs start and work at once.
             assert proc.returncode == 0, err
             answers.append(json.loads(out))
     finally:
@@ -102,6 +103,8 @@ def test_readers_while_machines_are_added(tmp_path):
             proc.wait()
     print(json.dumps(dict(writer=answers[0], readers=list(zip(kinds, answers[1:], strict=True))), indent=1))
     assert answers[0]["writes"] > 3
+    # Readers may not starve the writer. One write waits for a lock and for two exchanges.
+    assert answers[0]["longest"] < 30, answers[0]
     for kind, answer in zip(kinds, answers[1:], strict=True):
         if kind == "ssh" and os.name == "nt":
             # This ssh opens a file without delete sharing and can meet the moment of a replacement. How often depends

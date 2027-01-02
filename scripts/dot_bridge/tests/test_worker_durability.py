@@ -516,7 +516,7 @@ def test_limit_refusal_of_a_follow_up_keeps_history(workers, limited):
     assert not tool(d, "send", name="helper", message="second", request_key="again")["isError"]
     page = wait_ready(d, ["helper"])[0]
     assert (page["status"], page["turn"]) == ("completed", 2)
-    closed = tool(d, "close", name="helper")["structuredContent"]
+    closed = close_when_free(d, "helper")
     assert (closed["status"], closed["remote_archive"]) == ("closed", "confirmed")
     assert len(upstream.forks) == len(upstream.archived) == 1
 
@@ -527,7 +527,7 @@ def test_limit_refusal_gives_the_container_slot_back(managed_client, managed, li
     assert_never_sent(wait_ready(d, ["ci"])[0])
     until(lambda: not d.team.jobs)
     assert d.team._container_lock().holder() is None and not managed.asb.forks
-    closed = tool(d, "close", name="ci")["structuredContent"]
+    closed = close_when_free(d, "ci")
     assert (closed["status"], closed["remote_archive"]) == ("closed", "not_needed")
 
 
@@ -684,7 +684,7 @@ def stuck_container(d, managed, name="ci", **close):
 
 
 def close_when_free(d, name="ci"):
-    """The idle watcher can release the same slot at this moment. Then a close answers "busy", and a client asks again."""
+    """The idle watcher can release the same slot at this moment. "Archive in progress. Retry shortly.", and a client does."""
     end = time.monotonic() + 60
     while "busy" in ((page := tool(d, "close", name=name)["structuredContent"]).get("code"), page.get("error_code")):
         assert time.monotonic() < end, page
@@ -702,7 +702,7 @@ def test_pending_container_stop_finishes(managed_client, managed, quick):
     assert (mark["remote_archive"], mark["container"]) == ("confirmed", "stopped")
     assert len(managed.asb.archived) == 1
     assert d.team._container_lock().holder() is None
-    assert tool(d, "close", name="ci")["structuredContent"]["status"] == "closed"
+    assert close_when_free(d, "ci")["status"] == "closed"
 
 
 def test_pending_cleanup_of_an_exited_owner_finishes(managed_client, managed, quick, tmp_path, monkeypatch):
@@ -801,7 +801,7 @@ def test_stop_verified_by_the_janitor_frees_the_name(managed_client, managed, mo
     managed.asb.stopped.update(managed.asb.container_of.values())
     pool.gc(older_than_s=0, managed_older_than_s=0)
     assert not pool.list_registry()
-    closed = tool(d, "close", name="ci")["structuredContent"]
+    closed = close_when_free(d, "ci")
     assert (closed["status"], closed["container"]) == ("closed", "stopped")
     assert not d.team._path("ci").exists()
 
@@ -830,7 +830,7 @@ def test_close_reports_the_stop_when_cleanup_finishes_during_admission(managed_c
             assert team.close_receipts["ci"]["generation_id"] == row["id"]
 
     monkeypatch.setattr(team.lock, "release", after_unlock)
-    closed = tool(d, "close", name="ci")["structuredContent"]
+    closed = close_when_free(d, "ci")
     assert finished == [row["id"]]
     assert "status" in closed, closed
     assert (closed["status"], closed["container"], closed["generation_id"]) == ("closed", "stopped", row["id"]), closed
@@ -894,7 +894,7 @@ def test_a_janitor_during_the_close_keeps_the_confirmed_archive(managed_client, 
     else:
         assert first["status"] == "cleanup_pending" and first["container"] in ("stopping", "still_running")
         managed.asb.stopped.add(container)
-    final = tool(d, "close", name="ci")["structuredContent"]
+    final = close_when_free(d, "ci")
     assert (final["status"], final["remote_archive"], final["container"]) == ("closed", "confirmed", "stopped")
     assert len(managed.asb.archived) == 1 and d.team._container_lock().holder() is None
 
@@ -1037,7 +1037,7 @@ def test_a_slot_that_was_already_returned_does_not_block_the_close(managed_clien
     assert wait_ready(d, ["ci"])[0]["status"] == "completed"
     # The slot was given back, but the write of that receipt was lost.
     d.team._container_lock().path.unlink()
-    closed = tool(d, "close", name="ci")["structuredContent"]
+    closed = close_when_free(d, "ci")
     assert (closed["status"], closed["container"]) == ("closed", "stopped"), closed
 
 
@@ -1058,7 +1058,7 @@ def test_pending_member_close_finishes(workers, quick):
     assert pending["status"] == "cleanup_pending"
     assert until(lambda: tombstone(d, "left"))["remote_archive"] == "confirmed"
     assert len(upstream.archived) == 1
-    assert tool(d, "close", name="team")["structuredContent"]["status"] == "closed"
+    assert close_when_free(d, "team")["status"] == "closed"
 
 
 def stuck_member(d, upstream):
@@ -1177,5 +1177,5 @@ def test_explicit_close_recovers_release_before_receipt(managed_client, managed,
     monkeypatch.setattr(d.team._pool, "clock", lambda: time.time() + 2 * 86400)
     assert d.team._pool.reconcile()["pruned"] == 1
     assert not d.team._pool.list_registry()
-    closed = tool(d, "close", name="unit")["structuredContent"]
+    closed = close_when_free(d, "unit")
     assert (closed["status"], closed["remote_archive"], closed["container"]) == ("closed", "confirmed", "stopped")
