@@ -25,7 +25,8 @@
 - A gateway can try two kinds of credits in an order that you name, with `--credits` and `--credits-for`. Codex credits need `--allow-codex-credits`.
 - A pool can go on with Codex credits when its Dot credits end, with `--codex-fallback-model`. `--codex-daily-limit` sets a number of messages.
 - One gateway takes one of the two ways. A start with both is refused and says what to leave out.
-- A message that Dot did some work for never runs on Codex credits as well.
+- A message whose answer was lost stays with the credits that took it, so nobody pays it twice. The refusal says so. Send the same request again for the original answer.
+- This holds for seven days if the message has a conversation ID. Else it holds for an hour and the time that a turn may take.
 
 ### For scripts and agents
 
