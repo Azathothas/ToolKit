@@ -87,7 +87,7 @@
 - If the PC is silent for about a minute, a login to a leased machine ends with exit code 255. A notebook that sleeps is silent too.
 - A program that prints to such a login ends then. One that prints nothing runs on, and nobody watches it. Look on the machine before you start it again, and use tmux or `compute job` for long work.
 - The automatic copy of outputs is slow, about 40 KB a second. `compute copy` is not.
-- A login during `compute guest restart` is refused with "Trying again does not help". It does help, after about a minute.
+- A login during the first seconds of `compute guest restart` can say that a command stopped the guest. Wait for the restart to end and try again.
 - `compute status` and `compute keep` refuse machines that version 0.1 made. `dot_bridge env status --worker ID` works on them.
 - An order of credits with `--credits`, and a second message in a conversation that went on with Codex credits, had no trial with real credits.
 - Without a setting, an account serves eight messages at once on Dot credits. The next one is refused with HTTP 503 after about two seconds.
