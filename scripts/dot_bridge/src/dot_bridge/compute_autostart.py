@@ -145,6 +145,13 @@ def register(home, say, *, off=False):
     try:
         if off:
             disable(home)
+            count = len(leases(home))
+            say(
+                f"Lease timer autostart is off for this whole profile, not for this machine alone. After a sign-in or "
+                f"a crash, nothing renews its {count} machine{'s' * (count != 1)} until you run a compute command. "
+                f"To turn it on again, run {hint(home, 'enable')}."
+            )
+            return state(home)
         with lock(home):
             if state(home) == OFF:
                 say(

@@ -3059,7 +3059,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--name NAME` | `optional` | `The same as NAME.` |
 | `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image, usually 6 to 10 minutes. Bridge limit (fixed): 30 minutes. Several names make theirs side by side. A configuration stays until you delete it with dot_bridge configuration delete.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
-| `--via {warp,out}` | `optional` | `New guest route. Default out uses the platform proxy. warp: that proxy cannot read headers or body. Everyday work is as fast as with out, one large download is about five times slower.` |
+| `--via {warp,out}` | `optional` | `New guest route. Default out uses the platform proxy. warp: that proxy cannot read headers or body. Everyday work is as fast as with out, large downloads are three to four times slower.` |
 | `--no-fallback` | `optional` | `Keep only the selected guest route. If it fails the guest loses network access.` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -3083,7 +3083,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--tools A,B` | `optional` | `With --count: the programs that the check asks for.` |
 | `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
 | `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
-| `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
+| `--no-autostart` | `optional` | `For all machines of this profile, until compute autostart enable: never let the scheduler of this PC start the lease timer after a sign-in or a crash.` |
 | `--spec FILE` | `optional` | `Allocate and configure from a machine file or saved name.` |
 | `--dry-run` | `optional` | `Show machine-file parts before allocation.` |
 | `--download-url HTTPS_URL` | `optional` | `Measure the first 1 MB of an HTTPS object. On up, use with --count.` |

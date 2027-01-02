@@ -807,7 +807,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "--via",
         choices=("warp", "out"),
         help="New guest route. Default out uses the platform proxy. warp: that proxy cannot read headers or body. "
-        "Everyday work is as fast as with out, one large download is about five times slower.",
+        "Everyday work is as fast as with out, large downloads are three to four times slower.",
     )
     up.add_argument(
         "--no-fallback",
@@ -915,8 +915,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     up.add_argument(
         "--no-autostart",
         action="store_true",
-        help="Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this "
-        "profile until compute autostart enable.",
+        help="For all machines of this profile, until compute autostart enable: never let the scheduler of this PC "
+        "start the lease timer after a sign-in or a crash.",
     )
     up.add_argument("--spec", metavar="FILE", help="Allocate and configure from a machine file or saved name.")
     up.add_argument("--dry-run", action="store_true", help="Show machine-file parts before allocation.")

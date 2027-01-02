@@ -53,7 +53,7 @@
 - A message that waits for the other credits asks again at least every five minutes.
 - An idle place goes at once to the message that needs it. Before, it stayed taken for up to three minutes.
 - After a crash nobody pays with credits that nobody chose.
-- A gateway that stops ends each open answer with an error event, also on a full machine. Before, a stream could break off without one.
+- A gateway that stops ends each open answer that it writes itself with an error event, also on a full machine. Before, a stream could break off without one.
 
 ## What changes on update
 
@@ -81,6 +81,11 @@
 
 ## Known limits
 
+- `compute up --no-autostart` turns the restart of the lease timer off for the whole profile. `compute autostart enable` turns it on again.
+- The automatic copy of outputs is slow, about 40 KB a second. `compute copy` is not.
+- A login during `compute guest restart` is refused with "Trying again does not help". It does help, after about a minute.
+- `compute status` and `compute keep` refuse machines that version 0.1 made. `dot_bridge env status --worker ID` works on them.
+- An order of credits with `--credits`, and a second message in a conversation that went on with Codex credits, had no trial with real credits.
 - Without a setting, an account serves eight messages at once on Dot credits. The next one is refused with HTTP 503 after about two seconds.
 - `dot_bridge gateway share set --account NAME --max 12` raises that number. A message beyond it then waits for a place.
 - Beyond about 40 messages at once, a gateway refuses with 503 `Server busy`. This room grows with the places that you open.
@@ -91,4 +96,4 @@
 - This version renews nothing while the computer that runs it is off. Each grant so far lasted 6 hours.
 - A `sudo` process of a share whose keeper was killed is not ended. The share says `ownership unverified`.
 - With `--scope local`, run `dot_bridge install-mcp` and the uninstall from the root folder of the Git repository.
-- On a guest's default route the platform's proxy can read TLS traffic. With `--via warp` it cannot, and one large download was about five times slower.
+- On a guest's default route the platform's proxy can read TLS traffic. With `--via warp` it cannot, and large downloads were three to four times slower.
