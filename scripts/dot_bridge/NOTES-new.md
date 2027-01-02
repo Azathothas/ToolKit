@@ -15,6 +15,8 @@
 - `dot_bridge compute history`, `dot_bridge compute find WORD` and `dot_bridge compute note NAME TEXT` keep what a machine was for, also after its end.
 - A machine file describes size, files, packages and setup. Use `dot_bridge compute up --spec FILE`, `dot_bridge compute apply NAME --spec FILE` and `dot_bridge compute spec check FILE`.
 - `dot_bridge compute up --usable` returns as soon as a login works. The remaining checks go on.
+- After `dot_bridge compute guest restart LEASE` a login works as soon as the same guest and one login are proven. The timer makes the other checks behind it, and one that fails closes the lease again.
+- `compute guest restart`, `stop`, `kill` and `up` and `compute down` go before the timer's own check, and say what they wait for.
 - `dot_bridge compute replace NAME --setup FILE` runs a script on the new machine before it takes the name.
 - `dot_bridge compute reservations` shows configurations that are held, and can release one whose owner is gone.
 
@@ -41,6 +43,7 @@
 - `compute list` shows all machines although one record is damaged.
 - A worker in a folder where others work is still warned when its start was sent twice.
 - A copy over the relay keeps within the buffer of the relay. A pairing that gets no answer is asked for again.
+- Measured below the command, the relay cut 2 of 40 copies with 0.2.5 and none of 40 with this version. 30 copies with the command of 0.2.5 itself came through, so we have not seen a cut with the command.
 - On Windows, a program without a console that uses `--route rendezvous` gets its answer also when the way changes.
 - A save looks at more Git settings before it copies them, and counts the values that it leaves out.
 
@@ -65,6 +68,7 @@
 
 - Who was refused with `setup_superseded` and gives the same command again makes that script the newest, and it runs.
 - A script that already ran to its end on this machine is not run again, as before.
+- `compute guest restart` and `kill` end a copy of the outputs that has begun, and say so. The last verified copy stays, and the timer copies again after the restart. The other commands wait for the copy.
 - `compute ssh-config --json` without `--output` prints an object with the settings in `config`. To write a settings file, use `--output FILE`.
 - A missing argument of an MCP tool is a tool result with `isError` and the code `validation_error`. It was the protocol error `-32602`.
 - An MCP message whose `id` is no string or integer is refused with `-32600`.
