@@ -6,7 +6,7 @@ import json
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -491,10 +491,15 @@ def test_hours_in_the_queue_are_no_refusal_of_the_owner(h, clock, monkeypatch, t
         h.service.limited = False
         h.asb.added.clear()
         clock.return_value = START + 7201
-        assert completed(first.result(ANSWER_S))["output_text"] == "DONE"
-        # Known since 0.2.1: the repeat opens its own stream before it joins the live one, so it gets
-        # response.created twice and completed() would refuse its numbers.
-        assert "DONE" in repeat.result(ANSWER_S).text
+        answers = [first.result(ANSWER_S), repeat.result(ANSWER_S)]
+    assert all("DONE" in answer.text for answer in answers)
+    # Known since 0.2.1: who joins opened its own stream before, so it gets response.created twice and completed()
+    # refuses its numbers. Either of the two can be the one that asks, for both go on at the same moment.
+    whole = []
+    for answer in answers:
+        with suppress(AssertionError):
+            whole.append(completed(answer)["output_text"])
+    assert "DONE" in whole
     assert len([a for a in h.asb.added if not str(a["text"]).startswith("Synthetic probe")]) == 1
 
 
