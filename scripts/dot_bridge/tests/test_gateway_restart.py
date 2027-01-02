@@ -22,8 +22,9 @@ from dot_bridge import fileio, gateway
 
 @pytest.mark.parametrize("managed", [False, True])
 def test_handoff_preserves_slow_request(tmp_path, monkeypatch, managed):
-    # The start of a new gateway takes longer than 30 s on a full computer. What counts here is the request.
-    monkeypatch.setattr("dot_bridge.gateway_restart.HANDOFF_SECONDS", 300.0)
+    # The start of a new gateway took longer than the usual 30 s once, on a server at full load. What counts here is
+    # the request. A gateway that never gets ready still ends the test.
+    monkeypatch.setattr("dot_bridge.gateway_restart.HANDOFF_SECONDS", 120.0)
     from dot_bridge.gateway_restart import request_restart
 
     root = tmp_path / ".dot_bridge"
@@ -299,7 +300,7 @@ def test_restart_start_modes(tmp_path, kind, options, monkeypatch):
                         if "--pool-profiles" in options:
                             # The candidate must save a new grant, not just read the old pool.
                             token.write_text("replacement-test-client")
-                    sent, end = 0, time.monotonic() + 300
+                    sent, end = 0, time.monotonic() + 120
                     with subprocess.Popen(
                         [*cli, "gateway", "restart", "--port", str(port), "--graceful"], env=env
                     ) as restart:
@@ -607,7 +608,9 @@ for number in range(1000):
     writers = [subprocess.Popen([sys.executable, "-c", script, str(log), str(go), name]) for name in "abcd"]
     try:
         go.touch()
-        assert [writer.wait(600) for writer in writers] == [0] * 4  # Against a hang only.
+        # 4,000 rows took more than 60 s on a server at full load with a virus scanner. A writer that waits for
+        # another one each time would need 4,000 times the pause between two tries.
+        assert [writer.wait(240) for writer in writers] == [0] * 4
     finally:
         for writer in writers:
             writer.kill()

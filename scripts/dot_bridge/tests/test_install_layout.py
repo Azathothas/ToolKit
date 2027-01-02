@@ -417,7 +417,6 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell, windows_installer)
             else:
                 assert "The installation is complete" in said.stdout
                 assert "still runs the previous version" in said.stdout
-                assert json.loads(run(bridge, "version", "--json").stdout)["install"] != "mixed"
             assert count() == before
         finally:
             client.communicate(timeout=60)

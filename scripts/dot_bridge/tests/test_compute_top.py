@@ -526,7 +526,7 @@ def test_local_assignment_is_visible_without_granting_access(live, capsys):  # n
     assert compute_top.look(live.m.home)["machines"][0]["assigned_to"] is None
 
 
-HELPER = "import time; time.sleep(600)"
+HELPER = "import time; time.sleep(90)"
 STARTS_HELPER = "import subprocess,sys; child=subprocess.Popen([sys.executable, '-c', sys.argv[1]])"
 
 
@@ -537,7 +537,9 @@ def test_fleet_capture_deadline_includes_ssh_helpers():
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
         Capture(0.6)([sys.executable, "-c", STARTS_HELPER + "; child.wait()", HELPER], None)
-    assert time.monotonic() - started < 300  # Long before the helper would end.
+    # Measured on a machine with twelve busy programs for each core: two Pythons, one after the other, started in 5.6 s.
+    # A capture that ignores its deadline ends with the helper, after 90 s.
+    assert time.monotonic() - started < 30
 
 
 def test_a_helper_that_stays_does_not_hold_up_a_command_that_succeeded():
@@ -545,7 +547,7 @@ def test_a_helper_that_stays_does_not_hold_up_a_command_that_succeeded():
     import psutil
     from dot_bridge.compute_calls import Capture
 
-    # It must neither keep the pipes open until the deadline nor turn success into a timeout.
+    # It must neither keep the pipes open until the deadline nor turn success into a timeout. The helper lives longer.
     result = Capture(60)([sys.executable, "-c", STARTS_HELPER + "; print(child.pid)", HELPER], None)
     assert result.returncode == 0
     # Keep the capture deadline separate from the OS reaping its helper.

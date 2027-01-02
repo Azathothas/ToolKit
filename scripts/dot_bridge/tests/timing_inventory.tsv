@@ -474,7 +474,7 @@ test_compute_top.py	93	facts	dict(answer_s)	0.6
 test_compute_top.py	179	test_thirty_machines_on_three_profiles_and_one_that_cannot_be_read	dot_bridge.env_access.REGISTRY_READ_WAIT_S	0.0
 test_compute_top.py	310	test_watch_shows_it_again_until_ctrl_c	compute_top.time.sleep	replacement
 test_compute_top.py	444	test_the_growth_of_the_disk_is_never_that_of_a_moment	dict(answer_s)	1.0
-test_compute_top.py	529	<module>	embedded time.sleep	600.0
+test_compute_top.py	529	<module>	embedded time.sleep	90.0
 test_compute_top.py	536	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
 test_compute_top.py	656	test_machine_warning_command_selects_the_affected_lease	dict(observed_seconds_ago)	0.0
 test_concurrency_lifecycle.py	58	test_interrupt_reserves_idle_assignment	started.wait	2.0
