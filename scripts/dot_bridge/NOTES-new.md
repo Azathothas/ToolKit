@@ -93,6 +93,7 @@
 - With `--credits`, a message that failed just before it was sent can stay with the first credits. Its repeat is refused although the others are free, for up to seven days in a conversation. Send it as a new message.
 - The gateway knows a repeat by its `Idempotency-Key`, its turn ID or a request ID of its own. Codex sends a turn ID.
 - Without one of them, two programs that send the same message at the same moment can start two turns, and both are paid. So can a client that breaks off an answer and sends it again.
+- The service can take a message, lose its reply and not list its turn. After about 20 seconds the gateway sends the message again. It can then run twice, and both turns are paid.
 - With `--credits`, the same words sent again directly after an answer can be refused once. The next try works.
 - Without a setting, an account serves eight messages at once on Dot credits. The next one is refused with HTTP 503 after about two seconds.
 - `dot_bridge gateway share set --account NAME --max 12` raises that number. A message beyond it then waits for a place.
