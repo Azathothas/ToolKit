@@ -25,7 +25,7 @@
 - A gateway can try two kinds of credits in an order that you name, with `--credits` and `--credits-for`. Codex credits need `--allow-codex-credits`.
 - A pool can go on with Codex credits when its Dot credits end, with `--codex-fallback-model`. `--codex-daily-limit` sets a number of messages.
 - One gateway takes one of the two ways. A start with both is refused and says what to leave out.
-- A message whose answer was lost stays with the credits that took it, so nobody pays it twice. The refusal says so. Send the same request again for the original answer.
+- A message whose answer was lost stays with the credits that took it, so the other credits do not pay it as well. Send the same request again for the original answer.
 - This holds for seven days if the message has a conversation ID. Else it holds for an hour and the time that a turn may take.
 
 ### For scripts and agents
@@ -90,6 +90,8 @@
 - A login during the first seconds of `compute guest restart` can say that a command stopped the guest. Wait for the restart to end and try again.
 - `compute status` and `compute keep` refuse machines that version 0.1 made. `dot_bridge env status --worker ID` works on them.
 - An order of credits with `--credits`, and a second message in a conversation that went on with Codex credits, had no trial with real credits.
+- With `--credits`, a message that failed just before it was sent can stay with the first credits. Its repeat is refused although the others are free, for up to seven days in a conversation. Send it as a new message.
+- Two programs that send the same message at the same moment without an `Idempotency-Key` start two turns, and both are paid. Give both the same key.
 - Without a setting, an account serves eight messages at once on Dot credits. The next one is refused with HTTP 503 after about two seconds.
 - `dot_bridge gateway share set --account NAME --max 12` raises that number. A message beyond it then waits for a place.
 - Beyond about 40 messages at once, a gateway refuses with 503 `Server busy`. This room grows with the places that you open.

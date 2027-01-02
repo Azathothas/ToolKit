@@ -234,10 +234,11 @@ An order containing `codex` requires fresh permission at startup. Pools also nee
 The gateway tries eligible accounts on the first credit before the next credit. It can change after
 a typed usage refusal before output when the client supplied the complete portable history.
 Send the transcript with each turn. A previous response ID alone cannot move between accounts.
-No message is paid twice. If its answer was lost, or its turn may have done anything, it stays with the credits that
-took it, also after a restart and for other gateways of the profile. The refusal then says so. Send the same request again
-for the original answer, or check what was done and send the task in other words. A message with a conversation ID keeps
-its credits for seven days, another one for an hour and the time that a turn may take.
+No message is paid by both kinds of credits. If its answer was lost, or its turn may have done anything, it stays with the
+credits that took it, also after a restart and for other gateways of the profile. Send the same request again for the
+original answer, or check what was done and send the task in other words. A message with a conversation ID keeps its
+credits for seven days, another one for an hour and the time that a turn may take. Two programs that send the same
+message at the same moment without an `Idempotency-Key` start two turns, and both are paid.
 When both credits are limited, a streaming request can wait for either one. The next turn checks the preferred credit again.
 
 Use `--codex-cap TOKENS` for a run. Completed turns report the tokens. Already admitted work can exceed the cap.
