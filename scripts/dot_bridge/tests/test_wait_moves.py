@@ -311,9 +311,10 @@ def test_move_requires_observed_destination_usage(base, monkeypatch, gap):  # no
                 )
             )
 
-        lines = [row(90000, 10000), row(89999, 0, "refused"), row(4000, 8500 if m == a else 10)]
+        # A window counts as full from 5 million tokens on (dot_limits.FEW_TOKENS).
+        lines = [row(90000, 10_000_000), row(89999, 0, "refused"), row(4000, 8_500_000 if m == a else 10_000)]
         if m == a:
-            lines.append(row(100, 1000))
+            lines.append(row(100, 1_000_000))
         elif gap != "none":
             lines.append(row(80, None) if gap == "unmeasured" else "{")
         ledger.ledger_path.write_text("\n".join(lines) + "\n")
