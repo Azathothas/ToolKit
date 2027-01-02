@@ -2208,8 +2208,7 @@ For new Dot conversations the listener prefers the eligible member with room who
 Replace p1,p2 with profile names. Replace TOKEN_FILE with a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 `--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member separately for each credit type.
 Without it a member serves 8 at once for each credit type. If you open places with `gateway share set --account` or
-`--codex`, their number decides instead, and a message beyond the last place waits for one
-if it is a stream.
+`--codex`, their number decides instead, and a message beyond the last place waits for one.
 With `--credits`, a number that you set with `--pool-slots` counts for both credit types together.
 
 Without places and without `--pool-slots`, the ninth message at once on the Dot credits of an account gets HTTP 503

@@ -82,7 +82,7 @@
 ## Known limits
 
 - Without a setting, an account serves eight messages at once on Dot credits. The next one is refused with HTTP 503 after about two seconds.
-- `dot_bridge gateway share set --account NAME --max 12` raises that number. A stream beyond it then waits for a place.
+- `dot_bridge gateway share set --account NAME --max 12` raises that number. A message beyond it then waits for a place.
 - Beyond about 40 messages at once, a gateway refuses with 503 `Server busy`. This room grows with the places that you open.
 - When a gateway stops, a running stream of an MCP tool and a Codex answer that is only passed through can still break off.
 - On Windows, `compute ssh` with an open input that stays silent can wait for ever. Give it an empty input.
