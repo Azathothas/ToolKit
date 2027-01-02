@@ -291,8 +291,12 @@ class Fallback:
                 )
             refusal.second_payer_note += "."
         elif not used:
-            # Switched off, for example. Waiting does not open them, and each try would send the message again.
-            refusal.second_payer_failed = True
+            from .asb import authority_unavailable
+
+            # A lost connection or a busy slot passes by itself. Waiting does not help if they are switched off, and
+            # each try would send the message again.
+            passing = exc.code in ("pool_unavailable", "server_busy", "catalog_busy") or authority_unavailable(exc)
+            refusal.second_payer_failed = "passing" if passing else "lasting"
         from .http_server import _rpc_fields
 
         # The client reads only the refusal of Dot, so the reason of Codex stands here.

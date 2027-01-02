@@ -3954,7 +3954,7 @@ def create_http_server(
             """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
             # Dot refused, and every place on Codex credits works. Such a place opens long before the Dot limit ends.
             exc = getattr(exc, "full_place", None) or exc
-            failed = getattr(exc, "second_payer_failed", False)
+            failed = getattr(exc, "second_payer_failed", "")
             if not self._limit_request or dot_limits.forced() or isinstance(exc, gateway_share.AccountPaused):
                 return
             req, contexts, _ = self._limit_request
@@ -4048,9 +4048,10 @@ def create_http_server(
             wait = self._limit or limit_wait.Wait(contexts, self._wait_seconds())
             if (config.dot_pool or self._incompatible_homes) and self._router and self._router is not state.codex_pool:
                 wait.dot_members = partial(self._credit_members, dot_limits)
+            wait.faults = wait.faults + 1 if failed else 0
             wait.second_payer = bool(
                 config.codex_fallback_model
-                and not failed
+                and failed != "lasting"
                 and self._router is state.dot_pool
                 and not self._unproven
                 and self._artifact_account is None

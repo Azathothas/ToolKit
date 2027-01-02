@@ -65,11 +65,16 @@ class Wait:
         self.for_codex = False  # It waits for a place on Codex credits, whatever the Dot accounts do.
         self.second_payer = False  # Other credits may take it: no turn of it began, or the turn provably did nothing.
         self.looked = self.started
+        self.faults = 0  # Passing faults of the other credits in a row.
         self.all_accounts = False
         self.noted, self.noted_at = None, 0.0  # The reason in the access log, and when it was written.
 
     def over(self):
         return time.monotonic() >= self.end
+
+    def may_look(self, now):
+        """Time to ask the other credits again. After each passing fault the gap doubles, so a long one costs little."""
+        return now - self.looked >= LOOK_S * 2 ** max(0, self.faults - 1)
 
 
 def _seconds(stamp):
@@ -321,7 +326,7 @@ class LimitWaits:
             codex_waits = [(w, w.codex_homes()) for w in self._waiting if w.codex_homes]
             watching_shares = any(w.share_policies for w in self._waiting)
             look = time.monotonic()
-            asking = any(w.second_payer and look - w.looked >= LOOK_S for w in self._waiting)
+            asking = any(w.second_payer and w.may_look(look) for w in self._waiting)
         other_open = bool(asking and self.second_payer_open and self.second_payer_open())
         policies = self._policies() if watching_shares and self._policies else None
         codex_open = policies is None or policies.get(("codex", "all"), (0, None))[0] > 0
@@ -405,7 +410,7 @@ class LimitWaits:
                     not available
                     and other_open
                     and wait.second_payer
-                    and now - wait.looked >= LOOK_S
+                    and wait.may_look(now)
                     and (not wait.retry_at or _seconds(wait.retry_at) - dot_limits.time.time() > FAR_S)
                 )
                 if other and release is None and now >= wait.not_before:

@@ -18,7 +18,7 @@ from test_provider_bridge import completed
 from test_worker_plane import done, notif
 
 from dot_bridge import codex_limits, dot_limits, limit_wait
-from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
+from dot_bridge.asb import RPC_METHODS, AsbRpcError, _unwrap_asb_error
 from dot_bridge.gateway_share import CODEX, ShareLimit, Shares
 
 
@@ -482,6 +482,46 @@ def test_a_stream_stops_to_wait_when_nothing_can_open(enabled, tmp_path, monkeyp
     assert answered == len(r.turns) == (1 if since == "one message was left" else 0)
     assert max(seconds for _, seconds in replies) < 25
     assert all("Worker quota exhausted" in text for text, _ in replies if "response.completed" not in text)
+
+
+@pytest.mark.parametrize("names", [True, False], ids=["Dot names its reset", "Dot names none"])
+@pytest.mark.parametrize("lasts", [False, True], ids=["passes", "lasts"])
+@pytest.mark.parametrize("fault", ["too many requests", "no connection"])
+def test_a_passing_fault_of_the_other_credits_is_tried_again(enabled, tmp_path, monkeypatch, fault, lasts, names):
+    """They opened and had a fault in this moment. The stream was refused at once, or waited only for Dot."""
+    r, member, tries = enabled, dot_limits.member_evidence, []
+    monkeypatch.setattr(limit_wait, "LOOK_S", 0.3)
+    restart(r, codex_daily_limit=None)
+    record_limits(tmp_path)
+    if names:
+        later = dot_limits._stamp(dot_limits.time.time() + 3 * 3600)
+        monkeypatch.setattr(dot_limits, "member_evidence", lambda *a, **k: dict(member(*a, **k), reset_at=later))
+    asb, prewarm, send_it = r.h.asb, r.h.asb.prewarm, r.h.asb.add_user_message
+    began = time.monotonic()
+
+    def broken():
+        tries.append(time.monotonic() - began)
+        return lasts or len(tries) <= 2
+
+    def connect(**kw):
+        if fault == "no connection" and broken():
+            raise AsbRpcError("no connection", method="CreateThread", status_code=503)
+        return prewarm(**kw)
+
+    def submit(*args, **kwargs):
+        if fault == "too many requests" and broken():
+            body = {"code": 429, "message": "Too many requests"}
+            raise _unwrap_asb_error(RPC_METHODS["ADD_USER_MESSAGE"], 429, body)
+        return send_it(*args, **kwargs)
+
+    asb.prewarm, asb.add_user_message = connect, submit
+    reply = send(r, 1, DOT_MODEL, True, **{"x-dot-bridge-limit-wait": "12"})
+    if lasts:
+        assert "Worker quota exhausted" in reply.text and not r.turns
+        rounds = [b - a for a, b in zip(tries, tries[1:]) if b - a > 0.25]  # Both accounts are asked in one round.
+        assert 2 <= len(rounds) <= 7 and rounds[-1] > 2 * rounds[0]  # Every 0.3 s it were 40.
+    else:
+        assert completed(reply)["output_text"] == "OK" and [c for _, c in r.turns] == ["codex"]
 
 
 def test_a_payer_that_is_switched_off_gets_the_message_once(enabled, tmp_path, monkeypatch):
