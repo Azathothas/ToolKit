@@ -2740,6 +2740,9 @@ A command leaves only after the machine has answered. That costs one round trip 
 still waits on your PC never starts after `compute down`. One that is already on a slow line can start until `down` is done.
 
 If the client is unavailable before dispatch, the bridge tells you why and uses OpenSSH.
+If this PC is silent for about a minute, for example because a notebook sleeps, a login ends with exit code 255, and the
+program that it runs on the machine ends with it. Use tmux or `compute job` for long work.
+
 If a command may have run, check its result before repeating it. A command that a signal ended gives exit code 255 and the
 name of the signal on stderr.
 
