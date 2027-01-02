@@ -2190,6 +2190,7 @@ test_steady_start.py	237	test_a_start_names_the_foreign_timer_and_goes_on_after_
 test_stream_ends.py	32	h	Harness(confirm_wait_seconds)	0.0
 test_stream_ends.py	88	repeat_reads_the_same_turn	time.sleep	1.0
 test_stream_ends.py	221	test_client_that_left_has_a_code	dot_bridge.replay.READER_GRACE_S	0.0
+test_stream_ends.py	229	test_a_stopping_gateway_ends_an_answer_from_a_room	time.sleep	0.05
 test_stream_ends.py	242	test_client_that_left_has_a_code	time.sleep	0.2
 test_stream_ends.py	260	test_client_that_reads_too_slowly_is_told_at_once	STREAM_WRITE_S	1.0
 test_stream_ends.py	266	test_client_that_reads_too_slowly_is_told_at_once	time.sleep	4.0

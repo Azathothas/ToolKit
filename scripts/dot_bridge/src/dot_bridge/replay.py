@@ -1924,6 +1924,23 @@ _streams = {}
 _stream_lock = threading.Lock()
 
 
+def ends_answer(event, data):
+    """True for the last event of an answer, in each of the three protocols."""
+    return (
+        event in ("response.completed", "response.failed", "message_stop", "error")
+        or data == "[DONE]"
+        or (event is None and data.startswith('{"error":'))
+    )
+
+
+def failed_response(created, last, error):
+    """The last event of a Responses stream whose producer wrote none. It continues what the client has read."""
+    base = json.loads(created)["response"] if created else {"object": "response"}
+    number = json.loads(last).get("sequence_number", -1) + 1 if last else 0
+    failed = {**base, "status": "failed", "error": error}
+    return "response.failed", json.dumps({"type": "response.failed", "sequence_number": number, "response": failed})
+
+
 class LiveStream:
     """One producer per scoped fingerprint. Only the producer owns the durable receipt."""
 
@@ -1972,11 +1989,7 @@ class LiveStream:
             if not self.given_up:
                 self.join_wait_started = None
             self.frames.append((event, data))
-            self.terminal = (
-                event in ("response.completed", "response.failed", "message_stop", "error")
-                or data == "[DONE]"
-                or (event is None and data.startswith('{"error":'))
-            )
+            self.terminal = ends_answer(event, data)
             self.changed.notify_all()
 
     def _failure(self, code):
@@ -1984,13 +1997,7 @@ class LiveStream:
         error = {"message": "Stream producer stopped sending events. Retry the same request.", "code": code}
         kind, data = self.frames[-1] if self.frames else (None, "")
         if kind and kind.startswith("response."):
-            last = json.loads(data)
-            base = next((json.loads(d)["response"] for k, d in self.frames if k == "response.created"), {})
-            failed = {**base, "status": "failed", "error": error}
-            number = last.get("sequence_number", 0) + 1
-            return "response.failed", json.dumps(
-                {"type": "response.failed", "sequence_number": number, "response": failed}
-            )
+            return failed_response(next((d for k, d in self.frames if k == "response.created"), ""), data, error)
         return "error", json.dumps({"type": "error", "error": {**error, "retryable": True}})
 
     def follow(self, handler):

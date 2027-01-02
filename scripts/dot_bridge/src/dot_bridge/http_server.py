@@ -1307,19 +1307,21 @@ class _SseWriter:
             for kind, data in events:
                 self.emit(kind, data)
             return
+        last = False
         pending = bytearray()
         for kind, data in events:
             # JSON escapes literal line endings, so each event has exactly one data line.
             frame = f"event: {kind}\ndata: {self._encode(kind, data)}\n\n".encode()
+            last = replay.ends_answer(kind, "")
             if len(pending) + len(frame) > 8192:
                 if pending:
                     self.handler._write_frame(pending)
                     pending.clear()
-                self.handler._write_frame(frame)
+                self.handler._write_frame(frame, last=last)
             else:
                 pending.extend(frame)
         if pending:
-            self.handler._write_frame(pending)
+            self.handler._write_frame(pending, last=last)
         self.handler._last_frame = time.monotonic()
 
 
@@ -1385,6 +1387,8 @@ class GatewayServer(BridgeHTTPServer):
         self._connections = set()
         # Connections whose handler looks at `closing` and ends its answer with an error event.
         self.answering = set()
+        # The handler of each answer whose stream is open. The stop ends those that their handler did not end.
+        self.streams = {}
         super().__init__(*args, **kwargs)
 
     def process_request(self, request, client_address):
@@ -1414,6 +1418,7 @@ class GatewayServer(BridgeHTTPServer):
             with self._drain:
                 self._connections.discard(request)
                 self.answering.discard(request)
+                self.streams.pop(request, None)
                 self._drain.notify_all()
 
     def server_bind(self):
@@ -1452,6 +1457,11 @@ class GatewayServer(BridgeHTTPServer):
                 # A connection that is cut here ends in silence. Each open answer gets its last event before.
                 self._drain.wait_for(lambda: not self.answering, timeout=ANSWER_END_S)
             connections = tuple(self._connections)
+            streams = tuple(self.streams.values()) if first else ()
+        # Handlers in a long call, or without time on a full machine, have not seen the stop yet.
+        end = time.monotonic() + ANSWER_END_S
+        for handler in streams:
+            handler.end_for_stop(end)
         if self.bridge is not None:
             self.bridge.begin_shutdown()
         if self.state and self.state.dot_pool:
@@ -1829,6 +1839,9 @@ def create_http_server(
         _refusals: hedge.RefusalHistory | None = None
         _holding = False
         _opened = None
+        _answer_wire = None  # The protocol of a generated answer.
+        _answer_over = False  # Its last event is written, or nothing may follow.
+        _first_event = _last_event = None, ""
         _message_started = False
         _answered = False  # The status line of this request is written.
         _route = _Route.OTHER
@@ -2361,6 +2374,38 @@ def create_http_server(
             for key, value in (extra_headers or {}).items():
                 self.send_header(key, safe_header_value(value, name=key))
             self.end_headers()
+            if self._answer_wire:
+                self.server.streams[self.connection] = self
+
+        def end_for_stop(self, end):
+            """Write the last event in place of a handler that has not seen the stop. It can write nothing after it."""
+            # A frame that does not go out holds the lock. Nothing can follow a part of it.
+            if not self._sse_write_lock.acquire(timeout=max(0, min(0.2, end - time.monotonic()))):
+                return
+            try:
+                if self._answer_over or self._write_failed or (self._live and self._live.owner_gone):
+                    return
+                self._answer_over = True
+                error = _gateway_stops()
+                if self._answer_wire == "messages":
+                    body = anthropic.error_response(self._wire_status(_status_for(error), error), str(error))
+                    body["error"]["code"] = error.code
+                    event, data = "error", json.dumps(body)
+                elif self._answer_wire == "responses":
+                    event, data = replay.failed_response(
+                        self._first_event[1], self._last_event[1], {"message": str(error), "code": error.code}
+                    )
+                else:
+                    event, data = (
+                        "error",
+                        json.dumps({"type": "error", "error": {"message": str(error), "code": error.code}}),
+                    )
+                self.connection.settimeout(0.2)
+                self.connection.sendall(f"event: {event}\ndata: {data}\n\n".encode())
+            except OSError:
+                self._write_failed = True
+            finally:
+                self._sse_write_lock.release()
 
         def _write_sse(self, data: str, *, event: str | None = None) -> None:
             self._last_frame = time.monotonic()
@@ -2374,11 +2419,13 @@ def create_http_server(
             for line in data.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
                 chunks.append(f"data: {line}\n")
             chunks.append("\n")
-            self._write_frame("".join(chunks).encode("utf-8"))
+            self._write_frame("".join(chunks).encode("utf-8"), (event, data), last=replay.ends_answer(event, data))
 
-        def _write_frame(self, raw: bytes) -> None:
+        def _write_frame(self, raw: bytes, written=None, *, last=False) -> None:
             try:
                 with self._sse_write_lock:
+                    if self._answer_over and self._answer_wire and self.server.closing.is_set():
+                        raise ConnectionAbortedError
                     # SocketWriter uses sendall, whose timeout covers the entire
                     # frame. Give a slow reader a fresh budget as it makes progress.
                     if getattr(self, "_stream_started", False) and (self._live or hasattr(self, "_joined_status")):
@@ -2393,6 +2440,11 @@ def create_http_server(
                     else:
                         self.wfile.write(raw)
                     self.wfile.flush()
+                    if written:
+                        self._last_event = written
+                        if written[0] == "response.created":
+                            self._first_event = written
+                    self._answer_over = self._answer_over or last
             except OSError:
                 self._write_failed = True
                 if self._live is None:
@@ -2776,6 +2828,9 @@ def create_http_server(
             self._limit = self._limit_request = self._queue = None
             self._holding = self._message_started = self._answered = False
             self._opened = None
+            self._answer_wire = None
+            self._answer_over = False
+            self._first_event = self._last_event = None, ""
             self._body_consumed = False
             self._req_id_cached = None
             self._model_alias = None
@@ -3879,6 +3934,7 @@ def create_http_server(
 
         def _serve_generation(self, principal: TokenPrincipal, body: dict[str, Any], *, wire: str) -> None:
             active = stream_log.track(self._request_id(), wire) if stream_log and body.get("stream") else nullcontext()
+            self._answer_wire = wire
             with active, ExitStack() as self._order_stack:
                 self._ordered_owner = self._recover_credit = False
                 self._generate_with_limit_wait(principal, body, wire)
@@ -6626,7 +6682,7 @@ def create_http_server(
                     # The one stream that ends without its last event, on purpose. A client asks again after such an
                     # end, and behind a pool the next account answers. A named limit would end its work for good.
                     # The row of this request names the code.
-                    self.close_connection = True
+                    self.close_connection = self._answer_over = True
                     raise _PartialQuota
                 if out.kind == "end" and out.code == PolicyRefusal.code and self._refusals:
                     self._refusals.remember()

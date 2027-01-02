@@ -51,6 +51,7 @@
 
 - An idle place goes at once to the message that needs it. Before, it stayed taken for up to three minutes.
 - After a crash nobody pays with credits that nobody chose.
+- A gateway that stops ends each open answer with an error event, also on a full machine. Before, a stream could break off without one.
 
 ## What changes on update
 

@@ -20,6 +20,7 @@ from test_worker_plane import done, notif
 
 from dot_bridge.asb import RPC_METHODS, AsbTurnDriver
 from dot_bridge.errors import AsbRpcError, AuthError
+from dot_bridge.http_server import GatewayServer
 from dot_bridge.provider_bridge import Exchange
 from dot_bridge.replay import LiveStream, Receipt
 
@@ -163,6 +164,104 @@ def test_gateway_that_stops(h, path):
     h.start()
     heal(h)
     repeat_reads_the_same_turn(h, path)
+
+
+@pytest.fixture
+def stuck(monkeypatch):
+    """The handler of an answer is in a long call, or a full machine gives it no time. It does not see the stop."""
+    free, held = threading.Event(), []
+    stream = Exchange.stream
+
+    def hang(self, wait):
+        for out in stream(self, wait):
+            yield out
+            if out.kind == "text":
+                held.append(self)
+                free.wait(30)
+
+    monkeypatch.setattr(Exchange, "stream", hang)
+    yield held
+    free.set()
+
+
+def ends(text):
+    """How many events of an answer say that it is over."""
+    last = ("response.completed", "response.failed", "message_stop", "error")
+    return sum(e.get("type") in last or "error" in e for e in sse_events(text)) + text.count("data: [DONE]")
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_a_stopping_gateway_ends_an_answer_whose_handler_hangs(h, stuck, path):
+    readers = [Reader(h, path)]
+    assert readers[0].begun.wait(10)
+    readers.append(Reader(h, path))  # The same request again joins the first.
+    assert readers[1].begun.wait(10)
+    h.stop()
+    assert stuck
+    for reader in readers:
+        assert reader.error(5)
+        assert ends(reader.text) == 1
+    if path == PATHS[0]:
+        events = sse_events(readers[0].text)
+        assert [e["sequence_number"] for e in events] == list(range(len(events)))
+        assert events[-1]["response"]["id"] == events[0]["response"]["id"]
+        assert events[-1]["response"]["error"]["code"] == "stream_lost"
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_a_stopping_gateway_ends_an_answer_from_a_room(h, path):
+    """A room says nothing until its whole answer is there. The stream has only signs of life before."""
+    free, asked = threading.Event(), threading.Event()
+
+    def slow(*_, **__):
+        asked.set()
+        free.wait(30)
+        return {"status": "completed", "dot": "Dot", "text": "ROOM_REPLY"}
+
+    h.bundle.delegates.delegate.side_effect = slow
+    h.config.update(force_plane="room")
+    h.restart()
+    reader = Reader(h, path)
+    try:
+        assert asked.wait(10)
+        until = time.monotonic() + 10
+        while not reader.text and time.monotonic() < until:
+            time.sleep(0.05)
+        assert reader.text
+        h.stop()
+        assert reader.error(5)
+        assert ends(reader.text) == 1
+    finally:
+        free.set()
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_a_stopping_gateway_adds_nothing_to_a_finished_answer(h, monkeypatch, path):
+    """The bookkeeping behind the last event can take longer than the stop."""
+    free, after = threading.Event(), threading.Event()
+    answered = GatewayServer.answered
+    server = h.server
+
+    def slow(self, connection):
+        if self is server:  # A handler of the test before can still be on its way out.
+            after.set()
+            free.wait(30)
+        return answered(self, connection)
+
+    monkeypatch.setattr(GatewayServer, "answered", slow)
+    reader = Reader(h, path)
+    assert reader.begun.wait(10)
+    heal(h)
+    [turn] = h.asb.added
+    h.asb.feed(turn["thread"]).put(done(turn["thread"], turn["turn"]))
+    assert after.wait(10)
+    try:
+        h.stop()
+        reader.join(5)
+        assert not reader.is_alive()
+        assert ends(reader.text) == 1 and "stream_lost" not in reader.text
+    finally:
+        free.set()
 
 
 @pytest.mark.parametrize("fault", [PermissionError("denied"), OSError(28, "disk full"), RuntimeError("a bug")])
