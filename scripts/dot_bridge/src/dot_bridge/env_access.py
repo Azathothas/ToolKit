@@ -43,6 +43,7 @@ from .profile_locks import FileLock
 from .profile_paths import creation_mode, make_directory
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
 from .compute_record import (
+    HandedOver,
     LeaseFileLock,
     LeaseRow,
     WorkLock,
@@ -53,6 +54,7 @@ from .compute_record import (
     quiet_deadline,
     reconcile,
     recorded_settings,
+    unasked,
 )
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
@@ -4111,6 +4113,7 @@ class ManagedRecovery:
 
     def tick(self):
         from .cloud_worker_env import _pending_record, _snapshot_pending
+        from .compute_maintenance import looked_after
 
         self.tasks = {k: t for k, t in self.tasks.items() if t.is_alive()}
         started = []
@@ -4122,12 +4125,13 @@ class ManagedRecovery:
                 return
 
             def run():
+                unasked.set(True)  # In the context of this thread alone.
                 try:
                     if not self.stop.is_set():
                         with request_deadline(time.monotonic() + RECOVERY_BUDGET_S):
                             probe()
-                except Exception:
-                    # A failed read, busy writer or unavailable transport leaves the
+                except (Exception, HandedOver):
+                    # A failed read, a user's command that waits, a busy writer or unavailable transport leaves the
                     # reservation intact. Retry from the current record next tick.
                     return
 
@@ -4201,6 +4205,8 @@ class ManagedRecovery:
                 if row.get("state") == "unverified_stopped" and row.get("reservation_released"):
                     continue
                 if row.get("approval") and not (row.get("published") or row.get("approval_failed")):
+                    continue
+                if looked_after(manager, row):
                     continue
                 if ("lease", worker) not in self.tasks:
                     launch("lease", worker, lambda w=worker, r=row: manager._recheck("lease", w, r))

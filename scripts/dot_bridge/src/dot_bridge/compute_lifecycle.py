@@ -48,6 +48,7 @@ from .compute_errors import (
     told,
 )
 from .compute_fleet_mark import spare
+from . import compute_record
 from .compute_record import NOTE, clock_text, describe, holder, quiet_deadline, soon_text, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvExpiredError, redact_text
@@ -1523,7 +1524,7 @@ def maintain(manager, worker, row, *, now=None):
     clock_override = now
     now = time.time() if now is None else now
     member = row["compute"]
-    from .compute_admission import FAILURES, AdmissionEvidence, awaiting_commit, record_failure
+    from .compute_admission import FAILURES, AdmissionEvidence, awaiting_commit, early_route, record_failure
 
     clock = time.time if clock_override is None else lambda: clock_override
     cached = member.get("grant") if "guest_options" in member else None
@@ -1580,6 +1581,7 @@ def maintain(manager, worker, row, *, now=None):
             and member.get("guest_retry", {}).get("at", 0) <= now  # A start that found no network waits.
             and (
                 proof_due(member, now, getattr(manager, "look_closely", False) is True)
+                or (member.get("guest_repair_pending") and early_route(member))  # Logins go on. The checks begin now.
                 or (member.get("relay_due") and not member.get("guest_stopped"))
                 or (member.get("restart") and "guest_options" not in member)
             )
@@ -1596,14 +1598,17 @@ def maintain(manager, worker, row, *, now=None):
 
                 # Authenticate the allocation independently of the supervisor before asking it to repair.
                 try:
-                    proof(manager, worker, row, running=True)
-                    with long_work():  # A guest that is down boots in this call.
-                        observed = compute_guest.seen(manager, worker, row, "up")
-                    previous_route = member.get("guest_route")
-                    compute_guest.record_network(member, observed)
-                    if previous_route != member.get("guest_route"):
-                        manager._store(worker, row)
-                    listener = member.get("ssh") or {}
+                    # The command that restarted it has just proven both, and the admission below asks them again.
+                    proven = member.get("guest_repair_pending") and early_route(member)
+                    listener = observed = member.get("ssh") or {}
+                    if not proven:
+                        proof(manager, worker, row, running=True)
+                        with long_work():  # A guest that is down boots in this call.
+                            observed = compute_guest.seen(manager, worker, row, "up")
+                        previous_route = member.get("guest_route")
+                        compute_guest.record_network(member, observed)
+                        if previous_route != member.get("guest_route"):
+                            manager._store(worker, row)
                     if not member.get("guest_repair_pending") and compute_guest.router_only(listener, observed):
                         compute_guest.follow(member, observed)
                         listener = member["ssh"]
@@ -2284,7 +2289,16 @@ def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source,
             if action == "down":
                 # Said first: a repair or copy that runs now sees it at its next step and gives the lease free.
                 request_retirement(manager, worker, skip_copy, saved_source=saved_source)
-            with warn_during_command(manager, worker), operation(manager, worker, action=ACTION_WORK[action]):
+            work = operation(manager, worker, action=ACTION_WORK[action])
+            if action == "down":
+                from .compute_draft import side_lock
+
+                work = compute_record.before_the_timer(
+                    work,
+                    side_lock(manager, worker, "first", 0),
+                    lambda text: print(f"dot_bridge compute down: {text}", file=sys.stderr, flush=True),
+                )
+            with warn_during_command(manager, worker), work:
                 row = manager.record(worker)
                 if row is None:
                     out.update(state="refused" if action == "checkpoint" else "released", reason=NO_ACTIVE_RECORD)

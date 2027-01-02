@@ -78,7 +78,7 @@ def test_cmp19_timer_lock_contention_is_transient_and_retried(lease, monkeypatch
         raise Timeout("lease.lock")
         yield
 
-    monkeypatch.setattr(life, "operation", busy)
+    monkeypatch.setattr(life.compute_record, "before_the_timer", busy)
     report, code = life.command(f.m, "down", HANDLE)
     assert code == 1
     assert report["state"] == "pending" and report["reason"] == "lease_busy"

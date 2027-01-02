@@ -121,6 +121,24 @@ def alive(home):
         return True
 
 
+def looked_after(manager, row):
+    """A live timer visits this lease, so the unasked check of a server adds nothing but a taken lock and a changed
+    record. The visit of the timer is the same one (_check_lease) and can do more. A timer that hangs, or one of an
+    older build that cannot look, does not tick. A lease that retires is everybody's work, as before."""
+    from .compute_admission import timer_check, timer_leases
+    from .compute_draft import other_build
+
+    member = row.get("compute")
+    if row.get("state") != "running" or not isinstance(member, dict) or "admission" not in member or other_build(row):
+        return False
+    try:
+        # Whether the tick came after the last checks matters for an admission (R8), not here.
+        seen = {**member, "checks_completed_at": 0}
+        return alive(manager.home) and timer_check(seen, row, leases=timer_leases(manager))["ok"]
+    except (BridgeError, OSError, KeyError, TypeError, ValueError, Timeout):
+        return False
+
+
 def living(home, check=None):
     """Cache liveness and, when needed, the timer owner for one profile report."""
     from functools import cache
@@ -497,6 +515,10 @@ def before_our_kit(owner):
     """This timer is of a release that does not know the kit of our guests, so it refuses each of them. Any other one
     looks after them, also that of a newer release or of another installation."""
     from .compute_guest import KIT_SINCE
+    from .distribution import running_build
+
+    if owner.get("build") == running_build():
+        return False  # A development build can carry the next kit before the release number changes.
 
     version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(owner.get("version")))
     return bool(version) and tuple(map(int, version.groups())) < KIT_SINCE

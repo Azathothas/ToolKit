@@ -305,7 +305,7 @@ def test_a_failed_start_by_the_user_leaves_the_guest_to_the_timer(monkeypatch, a
     manager = Mock()
     manager.record.return_value = {"state": "running", "compute": member}
     for module, name in [
-        (guest, "operation"),
+        (guest.compute_record, "before_the_timer"),
         (compute_lifecycle, "warn_during_command"),
         (compute_admission, "authority_check"),
     ]:

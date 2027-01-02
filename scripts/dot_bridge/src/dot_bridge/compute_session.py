@@ -744,9 +744,11 @@ def plain_podportal(manager, row, endpoint, token):
     return served
 
 
-def start_portal(manager, worker, row):
-    url = origin(manager, row)
-    identity(manager, row)
+def start_portal(manager, worker, row, *, url=None):
+    """`url`: the recorded portal of a guest whose kit has just answered. The caller compares both beside this."""
+    if url is None:
+        url = origin(manager, row)
+        identity(manager, row)
     local(manager, worker, row)
     with compute_keys.directory(manager.home, worker) as directory:
         try:
@@ -1270,7 +1272,7 @@ def proxy(manager, host, route="auto", *, host_plane=False, replacement_copy=Non
     from contextlib import nullcontext
 
     from . import compute_switch
-    from .compute_admission import authorize
+    from .compute_admission import authorize, login_row, requested_wait, serves
     from .compute_writers import activity
     from .registry import process as bridge_env
     from .upstream import request_deadline
@@ -1291,6 +1293,14 @@ def proxy(manager, host, route="auto", *, host_plane=False, replacement_copy=Non
             with request_deadline(time.monotonic() + remaining + SETUP_SECONDS):
                 worker, row = authorize(manager, host, purpose=purpose)
             deadline = time.monotonic() + SETUP_SECONDS
+        member, caller_ticket = row["compute"], bridge_env.get(TICKET_ENV)
+        named = not host_plane and not caller_ticket and not serves(member, route)
+        if named and (remaining := requested_wait(member)):
+            # A command let logins in over the portal again. This one names a route that the checks have not reached.
+            with request_deadline(time.monotonic() + remaining + SETUP_SECONDS):
+                login_row(manager, worker, route)
+                worker, row = authorize(manager, host, purpose=purpose)
+            deadline = time.monotonic() + SETUP_SECONDS
     with request_deadline(deadline):
         if replacement_copy and worker == replacement_copy[0]:
             # The replacement's own copy uses stock SSH. Keep all admission and writer checks.
@@ -1309,7 +1319,6 @@ def proxy(manager, host, route="auto", *, host_plane=False, replacement_copy=Non
             take(manager, [worker])
             row = manager.record(worker)
 
-    caller_ticket = bridge_env.get(TICKET_ENV)
     with activity(manager, worker, "SSH-container" if host_plane else "SSH") if not caller_ticket else nullcontext():
         return _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_ticket)
 

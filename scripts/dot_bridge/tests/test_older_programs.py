@@ -121,6 +121,7 @@ def test_the_refusal_names_the_command_that_helps_before_the_end_of_the_machine(
 def left_certifying(first, minutes):  # noqa: F811
     """`up` ended after its checks, and its state is still `certifying`, as 0.2.5 leaves it."""
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(admission, "usable", lambda *args: None)  # 0.2.5 had no early admission to close on refusal.
         stored(first, patch, refuse)
         assert first.up()[1] == 1
     row = first.m.record(HANDLE)
@@ -259,7 +260,7 @@ def test_a_timer_that_knows_the_kit_is_waited_for_whoever_started_it(old_timer, 
     assert code == 0 and out["state"] == "ready" and old_timer.passes == 1, out
 
 
-@pytest.mark.parametrize("version", ["0.2.4", "0.2.5"])
+@pytest.mark.parametrize("version", ["0.2.4", "0.2.5", "0.2.7"])
 def test_a_check_that_failed_is_not_hidden_behind_the_timer(old_timer, monkeypatch, version):
     old_timer.timer["version"] = version
     monkeypatch.setattr(compute_maintenance, "before_purchase", lambda *a, **k: None)
@@ -553,3 +554,36 @@ print(json.dumps([errors, compute_draft.other_build(row), shown["condition"]]))
     assert done.returncode == 0 and json.loads(done.stdout)[:2] == [{}, False], done
     after = running_guest.member
     assert after.pop("unsaved_attempt") == 1 and after == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the verifier runs on Linux")
+def test_previous_verifier_leaves_a_staged_kit_with_one_more_file_alone(running_guest, monkeypatch, tmp_path):
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    path = "src/dot_bridge/compute_guest.py"
+    source = history.unpack(tmp_path / "previous", "8d1ba88f1", path, "src/dot_bridge/guest_kit") / path
+    spec = spec_from_file_location("dot_bridge.previous_guest", source)
+    previous = module_from_spec(spec)
+    spec.loader.exec_module(previous)
+    files = {name: (previous.KIT / name).read_bytes() for name in previous.FILES}
+    files["additional.py"] = b""
+    digest = guest.kit_digest({name: hashlib.sha256(body).hexdigest() for name, body in files.items()})
+    root = tmp_path / HANDLE / "kit"
+    root.mkdir(parents=True)
+    for name, body in files.items():
+        (root / name).write_bytes(body)
+        (root / name).chmod(0o600)
+    monkeypatch.setattr(guest, "FILES", tuple(files))
+    monkeypatch.setattr(guest, "read_kit", lambda: (files, "stage"))
+    monkeypatch.setattr(guest, "look_at_image", lambda *a: ("f" * 64, None))
+    monkeypatch.setattr(guest, "packed_kit", lambda *a: "kit")
+    monkeypatch.setattr(guest, "execute", lambda *a: "f" * 64 + " " + digest)
+    guest.stage_inputs(running_guest.m, HANDLE, running_guest.m.record(HANDLE), "podnet")
+    member = running_guest.member
+    asked = json.dumps(
+        dict(files=previous.FILES, kits=previous.known_kits(member), noted=previous.kit_on_record(member))
+    )
+    code = previous.VERIFY.replace('Path("/workspace")', f"Path({str(tmp_path)!r})")
+    result = subprocess.run([sys.executable, "-IB", "-c", code, HANDLE, asked, "ident"], capture_output=True)
+    assert result.returncode == previous.KIT_ANOTHER_EXIT, result.stderr
+    assert previous.of_another_version(member)

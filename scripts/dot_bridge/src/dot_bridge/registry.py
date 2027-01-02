@@ -1231,6 +1231,12 @@ FILES = {
         "env_access",
         "Short lease mutexes for logins",
     ),
+    "D/env/env-{handle}.{first|cut}.lock": FileFamily(
+        "D/env/env-{handle}.{first|cut}.lock",
+        "Workers and cloud",
+        "compute_record",
+        "Held by a command of the user while it waits for the lease timer. cut also ends a copy of the outputs",
+    ),
     "D/env/attachment.json": FileFamily(
         "D/env/attachment.json", "Workers and cloud", "env_access", "Short-lived inventory verification digests"
     ),

@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 import shlex
+import sys
 import time
 import zlib
 from contextlib import contextmanager
@@ -13,10 +14,10 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from .compute_exchange import host_command
-from . import compute_keys
+from . import compute_keys, compute_record
 from .cloud_env import check_command
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, require_compute_config
-from .compute_draft import local, operation, require
+from .compute_draft import local, operation, require, side_lock
 from .compute_errors import stderr_detail
 from .compute_machine import OLD_BUILDS, OLD_KERNELS, old_kernel, old_kernel_lines, old_router  # noqa: F401
 from .compute_session import after_mark, handle_of
@@ -885,11 +886,23 @@ def refresh_route(manager, worker, row):
 
 def command(manager, args):
     from .compute_draft import compute_receipt
-    from .compute_lifecycle import warn_during_command
+    from .compute_lifecycle import quiet_notice, warn_during_command
     from .compute_session import require_same_disk, resolve_handle
 
+    began = time.monotonic()
     worker = resolve_handle(manager, args.handle)
-    work = operation(manager, worker, action="guest " + args.guest_action)
+    action = "guest " + args.guest_action
+    work = operation(manager, worker, action=action)
+    if args.guest_action not in ("status", "ident"):
+        work = compute_record.before_the_timer(
+            work,
+            side_lock(manager, worker, "first", 0),
+            lambda text: print(f"dot_bridge compute {action}: {text}", file=sys.stderr, flush=True),
+            # The outputs stay on the disk of the guest, and the timer copies them after the next login. After a stop
+            # nobody may be able to read them.
+            side_lock(manager, worker, "cut", 0) if args.guest_action in ("restart", "kill") else None,
+        )
+    usable = False
     with warn_during_command(manager, worker), work:
         row = manager.record(worker)
         require(row and row.get("state") == "running", "Compute lease is unavailable.")
@@ -900,19 +913,24 @@ def command(manager, args):
             f"This lease runs in plain container mode. Connect with dot_bridge compute ssh {worker}.",
         )
         require_same_disk(member)  # `up` would put a new guest there, as if nothing had happened.
-        from .compute_admission import authority_check, record_failure
-        from .compute_draft import access
+        from .compute_admission import authority_check, record_failure, session_available
+        from .compute_draft import access_of_admitted
         from .compute_errors import ConfirmedRefusal
 
         with authority_check(manager, worker, row):
-            access(manager, worker, row)
+            access_of_admitted(manager, worker, row)
             opts = []
 
             def mark_stopped():
+                if not member.get("guest_stopped"):
+                    # A previous early login also counts until the timer decides, even across repeated restarts.
+                    member["usable_before_stop"] = (
+                        session_available(member) and (member.get("routes") or {}).get("portal", {}).get("ok") is True
+                    )
                 record_failure(manager, worker, row, ConfirmedRefusal("Guest listener is being stopped."))
                 member["guest_stopped"] = True
                 member["admission"] = "incomplete"
-                for key in ("routes", "checks", "relay_due", "guest_retry"):
+                for key in ("routes", "checks", "relay_due", "guest_retry", "guest_repair_pending"):
                     member.pop(key, None)
                 manager._store(worker, row)
 
@@ -920,6 +938,17 @@ def command(manager, args):
             if args.guest_action == "restart" and member.get("guest_kit") != KIT_DIGEST:
                 fetch_before_stop(manager, worker, row)  # Until here the guest and its record stay as they are.
             if args.guest_action in ("stop", "kill", "restart"):
+                if args.guest_action != "stop" and (member.get("copy_progress") or {}).pop("interrupted", False):
+                    when = (
+                        f"after you run compute guest up {worker}"
+                        if args.guest_action == "kill"
+                        else "after the restart"
+                    )
+                    print(
+                        f"The output copy was cut, the last complete copy is kept, and the timer starts the next copy {when}.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                 mark_stopped()
             if args.guest_action == "up":
                 requested_net = args.net or member["guest_options"]["net"]
@@ -970,16 +999,35 @@ def command(manager, args):
                     if args.guest_action == "restart" or member.get("guest_stopped"):
                         member.pop("tls", None)
                     member["guest_stopped"] = False
-                if args.guest_action == "restart" and member.get("admitted_at"):
+                started = args.guest_action == "restart" or args.guest_action == "up" and stopped_before
+                if started and member.get("admitted_at"):
                     member["restart"] = {"at": time.time(), "reason": "restarted", "requested": True}
                 record_network(member, data)
                 manager._store(worker, row)
+                if started and member.get("admitted_at"):
+                    from .compute_admission import usable_again
+
+                    usable = usable_again(manager, worker, row, data)
                 data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
                 data["host_fingerprint"] = compute_keys.fingerprint(observed["host_key"])
         out = {"handle": worker, **data}
         if args.guest_action == "status":
             out |= older_programs(worker, row)
-        if args.guest_action == "restart" and (member.get("restart") or {}).get("requested"):
+        if args.guest_action in ("up", "restart") and (member.get("restart") or {}).get("requested"):
+            from .compute_maintenance import ensure_for_leases
+
+            ensure_for_leases(manager)  # The answer below counts on it.
+        if usable:
+            took = round(time.monotonic() - began)
+            out["detail"] = (
+                f"The guest {'restarted' if args.guest_action == 'restart' else 'started'}, and a login works after "
+                f"{took} s."
+            )
+            if quiet := quiet_notice(row):
+                out["detail"] += f" {quiet} The lease timer resumes checks then, including the login with a wrong key."
+            else:
+                out["detail"] += " The lease timer goes on with the other checks."
+        elif args.guest_action in ("up", "restart") and (member.get("restart") or {}).get("requested"):
             from .compute_admission import GUEST_RESTARTS
 
             out["detail"] = GUEST_RESTARTS
@@ -1211,6 +1259,8 @@ def guest_end(end):
 
 
 def setup(manager, worker, row, platform_key):
+    from .compute_admission import early_route
+
     member = row["compute"]
     cfg = member["guest_options"]
     prepared = _STAGED.get()
@@ -1218,6 +1268,9 @@ def setup(manager, worker, row, platform_key):
         _STAGED.set(None)
         # Access just proved the current allocation, publication and platform key. Select its live proxy CA now.
         cert = lease_proxy_ca(manager, worker, row, prepared[1])
+    elif early_route(member) and member.get("guest_kit") == KIT_DIGEST and member.get("guest_ca_sha256"):
+        # The guest started with these files a moment ago. VERIFY compares each of them again in the call below.
+        cert = member["guest_ca_sha256"]
     else:
         cert = prepare(manager, worker, row, cfg["net"])
     reserve_allocation(manager, worker, row, cfg["net"], cfg["ram_percent"], cfg.get("size"))
@@ -1230,6 +1283,7 @@ def setup(manager, worker, row, platform_key):
     from .direct_tailnet import names
 
     road = {"DOT_BRIDGE_GUEST_ROAD": suffix} if (suffix := names(row)) else {}
+    compute_record.boundary()
     data = seen(manager, worker, row, "up", *opts, DOT_BRIDGE_GUEST_TAILNET=wish, **road)
     require(data["host_fingerprint"] != platform_key, "Guest host key matches the container.")
     check = seen(manager, worker, row)

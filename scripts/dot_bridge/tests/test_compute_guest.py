@@ -206,7 +206,7 @@ def test_via_warp_restart_records_engine_and_way(monkeypatch, network, route):
     member = {"guest_options": {}, "guest_net": "passt", "guest_kit": guest.KIT_DIGEST}
     manager.record.return_value = {"state": "running", "compute": member}
     for module, name in [
-        (guest, "operation"),
+        (guest.compute_record, "before_the_timer"),
         (compute_lifecycle, "warn_during_command"),
         (compute_admission, "authority_check"),
     ]:

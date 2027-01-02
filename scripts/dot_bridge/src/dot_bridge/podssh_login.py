@@ -375,6 +375,10 @@ def run(manager, worker, row, route, args, *, container=False):
     home = manager.home
     if backend(home, getattr(args, "ssh_backend", None)) != "podssh":
         return None
+    from .compute_admission import early_route
+
+    if not container and early_route(row["compute"]):
+        return None  # Its connections outlive a command. They wait until all checks have passed.
     capture = getattr(args, "capture", None)
     if capture is not None and (
         getattr(capture, "activity", "command") != "command"

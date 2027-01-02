@@ -1055,7 +1055,11 @@ def test_resume_repeats_an_interrupted_admission(machine, monkeypatch):
 
 
 def test_the_gateway_leaves_a_repair_to_the_timer(machine):
+    """No timer has looked at it for a while, so the gateway looks. It notes the restart and repairs nothing."""
     machine.restart("boot-2")
+    row = machine.m.record(HANDLE)
+    row["compute"].pop("timer", None)
+    machine.m._store(HANDLE, row)
     recovery = env_access.ManagedRecovery(machine.m, threading.Event())
     for _ in range(2):
         for task in recovery.tick():

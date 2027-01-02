@@ -5,6 +5,8 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 from .cloud_env import PHASE_STOPPED
 from .compute_errors import ABSENT_RPC, ConfirmedRefusal
@@ -665,6 +667,29 @@ def access(manager, worker, row, *, admitting=False):
             raise restarted
     local(manager, worker, row)
     return pin
+
+
+def access_of_admitted(manager, worker, row):
+    """`access` for a command of the user on an admitted lease: its three reads run side by side, as in the live proof
+    of every login (compute_admission.live_proof). It only says yes. After any fault, and for another key of the
+    platform, `access` asks again in its own order and decides."""
+    from .compute_portal import host_key_pin
+
+    if row["compute"].get("admission") != "admitted":
+        return access(manager, worker, row)
+    with ThreadPoolExecutor(3) as pool:
+        reads = [
+            pool.submit(copy_context().run, read)
+            for read in (
+                lambda: host_key_pin(manager.service, row["environment_id"]),
+                lambda: lease_manifest(manager, row),
+                lambda: proof(manager, worker, row, running=True),
+            )
+        ]
+    if any(read.exception() for read in reads) or reads[0].result() != row["compute"].get("portal_host_key"):
+        return access(manager, worker, row)
+    local(manager, worker, row)
+    return reads[0].result()
 
 
 def record_deleted(manager, worker, row):

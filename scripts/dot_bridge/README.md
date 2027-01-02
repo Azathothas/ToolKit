@@ -8106,7 +8106,17 @@ then reports `degraded` with the transient reason `cloud_env_busy`. The lease ke
 the timer checks again after 30 s.
 
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
-at first boot instead of reading the disk image again. A login after `compute guest restart LEASE` waits for admission.
+at first boot instead of reading the disk image again.
+
+`compute guest restart LEASE` proves the same guest and one login over the portal, and then says after how many seconds
+a login works. So does `compute guest up LEASE` after a stop. The timer makes the other checks behind it, and a check
+that fails closes the lease again. Without that first login the command ends and the timer admits the guest.
+A login that names another route waits for its check.
+
+`compute guest restart`, `stop`, `kill` and `up` and `compute down` go before the timer's own check. The command says
+what it waits for, the timer ends its check at the next step, and it begins again later. A copy of the outputs that has
+begun ends first. Only `restart` and `kill` cut it: the files stay on the guest's disk, the last verified copy stays on
+this PC, and the timer copies again after the restart. MCP servers and gateways leave a lease to a timer that runs.
 For write-heavy work such as test worktrees, prefer the guest's tmpfs (`/dev/shm`), which a restart clears.
 Routes: the portal, `platform`, `tailnet` for an enrolled guest, and rendezvous by name.
 
@@ -10395,6 +10405,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
+| `D/env/env-{handle}.{first\|cut}.lock` | `Workers and cloud` | `compute_record` | `Held by a command of the user while it waits for the lease timer. cut also ends a copy of the outputs` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/fault-program-error.json` | `Workers and cloud` | `compute_notify` | `Last notification program failure or timeout.` |
 | `D/env/fault-scan-error.json` | `Workers and cloud` | `compute_notify` | `Failure of the latest notification scan.` |

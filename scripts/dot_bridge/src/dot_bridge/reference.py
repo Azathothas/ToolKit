@@ -2800,7 +2800,17 @@ then reports `degraded` with the transient reason `cloud_env_busy`. The lease ke
 the timer checks again after 30 s.
 
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
-at first boot instead of reading the disk image again. A login after `compute guest restart LEASE` waits for admission.
+at first boot instead of reading the disk image again.
+
+`compute guest restart LEASE` proves the same guest and one login over the portal, and then says after how many seconds
+a login works. So does `compute guest up LEASE` after a stop. The timer makes the other checks behind it, and a check
+that fails closes the lease again. Without that first login the command ends and the timer admits the guest.
+A login that names another route waits for its check.
+
+`compute guest restart`, `stop`, `kill` and `up` and `compute down` go before the timer's own check. The command says
+what it waits for, the timer ends its check at the next step, and it begins again later. A copy of the outputs that has
+begun ends first. Only `restart` and `kill` cut it: the files stay on the guest's disk, the last verified copy stays on
+this PC, and the timer copies again after the restart. MCP servers and gateways leave a lease to a timer that runs.
 For write-heavy work such as test worktrees, prefer the guest's tmpfs (`/dev/shm`), which a restart clears.
 Routes: the portal, `platform`, `tailnet` for an enrolled guest, and rendezvous by name.
 

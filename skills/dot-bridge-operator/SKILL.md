@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=1f2f185a06c342c123f8ec7e99888275a4ab5f4b05dffea3a02d320a39c0fc92 -->
+<!-- bridge-sha256: PinnedSha256=37ac86b00699f7789ae077c12cfbdd45b99a24f477eac94bcfc87acc76277847 -->
 
 # dot-bridge-operator
 
@@ -2996,6 +2996,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
+| `D/env/env-{handle}.{first\|cut}.lock` | `Workers and cloud` | `compute_record` | `Held by a command of the user while it waits for the lease timer. cut also ends a copy of the outputs` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/fault-program-error.json` | `Workers and cloud` | `compute_notify` | `Last notification program failure or timeout.` |
 | `D/env/fault-scan-error.json` | `Workers and cloud` | `compute_notify` | `Failure of the latest notification scan.` |
