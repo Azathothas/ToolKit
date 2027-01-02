@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 368  open 28  blocked 0  done 340
+total 369  open 28  blocked 0  done 341
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 8 | 0 | 135 | 143 |
+| P1 | 8 | 0 | 136 | 144 |
 | P2 | 13 | 0 | 154 | 167 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **28** | **0** | **340** | **368** |
+| **all** | **28** | **0** | **341** | **369** |
 
 ---
 
@@ -194,6 +194,7 @@ total 368  open 28  blocked 0  done 340
 | TOOL-120 | P1 | M | open | Keep the TLS of a guest whole, and show when it is not | [`tooling.md`](tooling.md) |
 | TOOL-121 | P2 | L | open | Shorten machine start and replacement, and tell others about a lost lease | [`tooling.md`](tooling.md) |
 | TOOL-122 | P1 | XL | done | Stamp 0.2.5: a repaired guest kernel, reliable updates and renewals | [`tooling.md`](tooling.md) |
+| TOOL-123 | P1 | XL | done | Stamp 0.2.6: first starts beside open clients, client setup and plain updates | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
