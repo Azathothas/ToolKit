@@ -1125,8 +1125,8 @@ def test_held_stream_updates_an_earlier_pool_deadline(reserve, tmp_path, monkeyp
     handler = reserve.h.server.RequestHandlerClass
     write = handler._write_frame
 
-    def capture(self, raw):
-        write(self, raw)
+    def capture(self, raw, *args, **kwargs):
+        write(self, raw, *args, **kwargs)
         if raw.startswith(b": dot-bridge limit "):
             notices.append(json.loads(raw.split(b" ", 3)[3]))
 

@@ -653,9 +653,9 @@ def test_completed_room_stream_writes_ready_events_together(tmp_path, monkeypatc
     send = handler._write_frame
     writes = []
 
-    def counted(self, frame):
+    def counted(self, frame, *args, **kwargs):
         writes.append(bytes(frame))
-        return send(self, frame)
+        return send(self, frame, *args, **kwargs)
 
     monkeypatch.setattr(handler, "_write_frame", counted)
     try:
