@@ -3,6 +3,7 @@
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import pytest
 from test_codex_reserve import reserve, CODEX_MODEL, DOT_MODEL, h, clock, quota_end  # noqa: F401
@@ -36,7 +37,41 @@ def test_invalid_order(order):
         gateway.gateway_settings("worker", 18999, credits=order, allow_codex_credits=True)
 
 
+_sending, _list_items = threading.Lock(), FakeAsb.list_items
+
+
+def send_and_list(self, tid, text, **kw):
+    """Like the service: a turn that ended at the limit is listed as failed, with nothing but its message."""
+    from test_pool_fallback import SEEN
+
+    if self.add_error is not None:
+        raise self.add_error
+    with _sending:
+        self.turn_seq += 1
+        turn = f"turn-{self.turn_seq}"
+    before = [dict(id=row["turn"]) for row in reversed(self.added) if row["thread"] == tid]
+    self.added.append({"thread": tid, "text": text, "turn": turn, **kw})
+    events = list(self.script(tid, turn, text))
+    notes = [e["result"].get("notification", {}) for e in events if isinstance(e, dict)]
+    end = next((n["turnCompleted"]["params"]["turn"] for n in notes if "turnCompleted" in n), None)
+    if end and tid not in self.listed_turns and (end["status"] == "TURN_STATUS_FAILED" or end.get("server_notice")):
+        self.listed_turns[tid] = [dict(id=turn, status=end["status"]), *before]
+        self.__dict__.setdefault("ended_items", {})[turn] = [SEEN] + [{"agentMessage": {"text": "half"}}] * (
+            len(events) > 1
+        )
+    for event in events:
+        self.feed(tid).put(event)
+    return {"turn": {"id": turn}, "admissionOutcome": asb.ADMISSION_STARTED}
+
+
+def listed_items(self, tid, *, turn_id=None, **kw):
+    ended = self.__dict__.get("ended_items", {})
+    return {"items": ended[turn_id]} if turn_id in ended else _list_items(self, tid, turn_id=turn_id, **kw)
+
+
 def ordered(r, **options):
+    service = r.h.asb
+    service.add_user_message, service.list_items = partial(send_and_list, service), partial(listed_items, service)
     r.h.config.update(codex_models=(), **options)
     r.shares.set(*CODEX, 20, None)
     r.h.restart()
@@ -44,34 +79,8 @@ def ordered(r, **options):
 
 @pytest.fixture(autouse=True)
 def the_list_shows_each_end(monkeypatch):
-    """Like the service: a turn that ended at the limit is listed as failed, with nothing but its message."""
-    from test_pool_fallback import SEEN
-
-    items, list_items, guard = {}, FakeAsb.list_items, threading.Lock()
-
-    def send(self, tid, text, **kw):
-        if self.add_error is not None:
-            raise self.add_error
-        with guard:
-            self.turn_seq += 1
-            turn = f"turn-{self.turn_seq}"
-        before = [dict(id=row["turn"]) for row in reversed(self.added) if row["thread"] == tid]
-        self.added.append({"thread": tid, "text": text, "turn": turn, **kw})
-        events = list(self.script(tid, turn, text))
-        ends = [e["result"].get("notification", {}).get("turnCompleted") for e in events if isinstance(e, dict)]
-        if (end := next((e["params"]["turn"] for e in ends if e), None)) and tid not in self.listed_turns:
-            if end["status"] == "TURN_STATUS_FAILED" or end.get("server_notice"):
-                self.listed_turns[tid] = [dict(id=turn, status=end["status"]), *before]
-                items[turn] = [SEEN] if len(events) == 1 else [SEEN, {"agentMessage": {"text": "half"}}]
-        for event in events:
-            self.feed(tid).put(event)
-        return {"turn": {"id": turn}, "admissionOutcome": asb.ADMISSION_STARTED}
-
-    def listed(self, tid, *, turn_id=None, **kw):
-        return {"items": items[turn_id]} if turn_id in items else list_items(self, tid, turn_id=turn_id, **kw)
-
-    monkeypatch.setattr(FakeAsb, "add_user_message", send)
-    monkeypatch.setattr(FakeAsb, "list_items", listed)
+    monkeypatch.setattr(FakeAsb, "add_user_message", send_and_list)
+    monkeypatch.setattr(FakeAsb, "list_items", listed_items)
 
 
 @pytest.mark.parametrize("first", ["dot", "codex"])
