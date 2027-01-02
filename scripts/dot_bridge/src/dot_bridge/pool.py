@@ -1624,6 +1624,8 @@ class DotPool:
                         if self._closed or (deadline is not None and time.monotonic() >= deadline):
                             conv.save(route)
                             raise PoolError()
+                        sent = None if continuing else []  # The result of a call goes to a turn that runs already.
+                        attempt.request.sent_turns = sent
                         if marks:
                             # Before the submission: after a lost connection or a dead gateway the message keeps its payer.
                             try:
@@ -1636,7 +1638,9 @@ class DotPool:
                             try:
                                 exchange = self._submit(submit, reattach, attempt)
                             except BridgeError as exc:
-                                if marks and nothing_began(exc):
+                                if marks and sent == []:
+                                    conv.save(route)  # No turn is open, so the next try is free to go anywhere.
+                                if marks and (nothing_began(exc) or sent == []):
                                     marks.refused(intent.attempt)
                                     if fallback:
                                         fallback.give_back()

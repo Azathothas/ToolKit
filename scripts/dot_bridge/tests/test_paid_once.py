@@ -247,6 +247,27 @@ def test_a_lost_tool_result_stays_with_its_turn(gateway, order):
     assert set(payers(r)) == {first}, payers(r)
 
 
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("key", ["k", None], ids=["with a key", "without a key"])
+def test_a_message_that_never_left_goes_to_the_others(gateway, order, key, monkeypatch):
+    """No worker could begin, so nobody did this work. It stayed with the credits that are full now."""
+    r, (first, _, second) = gateway, order.partition(",")
+    r.start(order)
+
+    def refused(*args, **kwargs):
+        raise AsbRpcError("no worker", method=RPC_METHODS["FORK"], status_code=503)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(r.h.asb, "fork_thread", refused)
+        patch.setattr(r.h.asb, "prewarm", refused)
+        assert post(r, key=key).status_code != 200
+    assert not r.turns
+    r.limit(first)
+    reply = post(r, key=key)
+    assert reply.status_code == 200, reply.text
+    assert payers(r) == [second]
+
+
 def test_the_same_words_after_an_answer_are_a_new_message(gateway):
     r = gateway
     r.start("dot,codex")

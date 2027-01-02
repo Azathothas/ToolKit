@@ -1872,6 +1872,7 @@ def create_http_server(
         _order = ()
         _marks = None  # Which credits may have worked for this message, with a credit order.
         _mark = ""  # The submission of this try, without a pool.
+        _sent_turns = None  # The turns of this try that were about to leave.
         _payer_kept = ""  # The credits that may have worked for it already. No others take it.
         _pool_portable = False
         _router: pool.DotPool | None = None  # The one that chooses the account: for Dot credits or for Codex credits.
@@ -2155,7 +2156,7 @@ def create_http_server(
                     f"{log.get('model')} unavailable on {log.get('billing')}. Set --credits-for with an available model.",
                     paid=False,
                 )
-            if self._mark and pool_credits.nothing_began(exc):
+            if self._mark and (pool_credits.nothing_began(exc) or self._sent_turns == []):
                 self._marks.refused(self._mark)
             if self._order and pool._refused(exc) and not getattr(exc, "unconfirmed_limit", False):
                 self._advance_credit(exc)
@@ -4841,7 +4842,7 @@ def create_http_server(
             self._codex_quota = self._codex_member = self._codex_ticket = None
             self._turn_exclusions, self._incompatible_homes, self._pinned_home = None, {}, None
             self._turn_did_nothing, self._second_payer = None, {}
-            self._marks, self._mark = None, ""
+            self._marks, self._mark, self._sent_turns = None, "", None
             # A message that waits for a place on the other credits keeps the proof that its turn on Dot did nothing.
             self._may_change_payer = bool(self._limit and self._limit.for_codex and self._may_change_payer)
             self._unproven = False
@@ -5286,6 +5287,8 @@ def create_http_server(
                             self._turn_did_nothing = partial(self._marks.forget, self._mark)
                             if receipt is None:
                                 req.turn_proof = {}
+                            if not self._marks.calls:  # The result of a call goes to a turn that runs already.
+                                req.sent_turns = self._sent_turns = []
                         self._serve_worker(
                             principal,
                             body,

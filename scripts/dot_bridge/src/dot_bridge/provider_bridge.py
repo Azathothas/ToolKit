@@ -848,6 +848,8 @@ class ProviderRequest:
     continue_only: bool = False
     account_use: Callable | None = field(default=None, repr=False, compare=False)
 
+    # One entry for each turn that was about to leave. Empty after an error: nothing was sent. None: nobody asks.
+    sent_turns: list | None = field(default=None, repr=False, compare=False)
     # Without a receipt: the turn of this request and the last one before it. None: nobody asks.
     turn_proof: dict | None = field(default=None, repr=False, compare=False)
 
@@ -861,11 +863,17 @@ class ProviderRequest:
     def _counted_use(self, kind):
         with self.account_use(kind) if self.account_use else nullcontext(lambda handle: None) as attach:
             self.before_turn()
+            self._note_turn()
             yield attach
+
+    def _note_turn(self):
+        if self.sent_turns is not None:
+            self.sent_turns.append(time.time())
 
     def turn_use(self, kind=None):
         if self.before_turn:
             return self._counted_use(kind or self.request_kind)
+        self._note_turn()
         if self.account_use:
             return self.account_use(kind or self.request_kind)
         return nullcontext(lambda handle: None)
