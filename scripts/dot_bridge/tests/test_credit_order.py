@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: 0BSD
 # ruff: noqa: F811 - pytest fixtures imported from the two-service harness
 import json
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from functools import partial
 
 import pytest
@@ -147,6 +149,16 @@ def test_both_closed_wait_for_dot(reserve, clock):
     assert reserve.turns[-1][1] == "dot"
 
 
+def lines_of_payers(home):
+    """Who may have worked for a message, as the gateway wrote it."""
+    found = []
+    for path in (home / ".dot_bridge/pools/credit-order").rglob("*.sqlite*"):
+        if path.suffix.startswith(".sqlite") and not path.name.endswith(("-wal", "-shm", "-journal")):
+            with closing(sqlite3.connect(path, timeout=10)) as db:
+                found += db.execute("SELECT payer FROM pool_submissions").fetchall()
+    return found
+
+
 def test_due_probe_and_return_on_next_turn(h, clock):
     h.config.update(credits="dot,codex", allow_codex_credits=True, limit_wait_seconds=0)
     h.restart()
@@ -169,6 +181,8 @@ def test_due_probe_and_return_on_next_turn(h, clock):
     assert h.service.count("turn") == 1
     h.service.limited = False
     clock.return_value = START + 601
+    # The same words are a new message once the line of the answered one is gone, which is after its answer went out.
+    until(lambda: not lines_of_payers(h.home))
     assert h.post(PATH, body).headers["x-dot-bridge-billing"] == "dot"
     assert h.service.count("test") == 1
 

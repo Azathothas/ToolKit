@@ -621,8 +621,9 @@ def test_interrupt_replaces_the_queued_follow_up_and_close_confirms_the_archive(
     assert stopped["replaced_queued_follow_up"] is True and "remote_archive" not in stopped
     gate.set()
     for _ in range(40):
+        over = not d.team.jobs  # The last result can come after a wait. So one wait follows the end of the last job.
         tool(d, "wait", timeout=1, all=True)
-        if not d.team.jobs:
+        if over:
             break
     assert any("instead" in a["text"] for a in dots.asb.added) and not any(
         "queued one" in a["text"] for a in dots.asb.added
