@@ -1049,6 +1049,7 @@ test_gateway_release.py	51	until	time.sleep	0.05
 test_gateway_release.py	115	test_a_refused_connection_of_a_living_listener_is_busy	gateway.time.sleep	0.0
 test_gateway_restart.py	51	test_handoff_preserves_slow_request	time.sleep	0.05
 test_gateway_restart.py	62	test_handoff_preserves_slow_request	time.sleep	0.12
+test_gateway_restart.py	68	test_handoff_preserves_slow_request	time.sleep	0.05
 test_gateway_restart.py	90	test_handoff_preserves_slow_request	time.sleep	0.02
 test_gateway_restart.py	267	test_restart_start_modes	time.sleep	0.05
 test_gateway_restart.py	280	test_restart_start_modes	time.sleep	0.05

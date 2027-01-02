@@ -21,10 +21,7 @@ from dot_bridge import fileio, gateway
 
 
 @pytest.mark.parametrize("managed", [False, True])
-def test_handoff_preserves_slow_request(tmp_path, monkeypatch, managed):
-    # The start of a new gateway took longer than the usual 30 s once, on a server at full load. What counts here is
-    # the request. A gateway that never gets ready still ends the test.
-    monkeypatch.setattr("dot_bridge.gateway_restart.HANDOFF_SECONDS", 120.0)
+def test_handoff_preserves_slow_request(tmp_path, managed):
     from dot_bridge.gateway_restart import request_restart
 
     root = tmp_path / ".dot_bridge"
@@ -68,6 +65,7 @@ def test_handoff_preserves_slow_request(tmp_path, monkeypatch, managed):
                 future = threads.submit(request_restart, tmp_path, port)
                 while not future.done():
                     assert httpx.get(url + "/healthz", trust_env=False, timeout=30).status_code == 200
+                    time.sleep(0.05)  # Else a long restart meets the limit of requests.
                 assert future.result()["restarted"]
             reply = httpx.post(
                 url + "/mcp",
