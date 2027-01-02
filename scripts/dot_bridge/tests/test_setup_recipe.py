@@ -196,11 +196,16 @@ print(json.dumps([s.install_script,s.start_skill,s.cwd]))"""
     return run_release(folder, tag, code)
 
 
+# A release whose program is fixed but whose tag comes later: the commit that gets the tag's program.
+BEFORE_ITS_TAG = {TAG + "0.2.6": "8d1ba88f1"}
+
+
 @pytest.mark.parametrize("tag", cloud.RELEASE_FINGERPRINTS)
 def test_published_fingerprint_from_git(tmp_path, tag):
     if tag == TAG + __version__ and tag not in tags():
         pytest.skip("This version is not released yet, so it has no tag.")
-    assert cloud.content_fingerprint(*setup_of(tmp_path, tag)) == cloud.RELEASE_FINGERPRINTS[tag]
+    ref = tag if tag in tags() else BEFORE_ITS_TAG.get(tag, tag)
+    assert cloud.content_fingerprint(*setup_of(tmp_path, ref)) == cloud.RELEASE_FINGERPRINTS[tag]
 
 
 CHOICES = """c.SOURCE_DIR = Path("cloud_worker").resolve()
