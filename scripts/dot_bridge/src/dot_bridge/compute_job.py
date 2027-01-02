@@ -885,7 +885,6 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         current = member["setup_requests"][digest]
         if current["request_id"] == request:
             current["phase"] = "received"
-            current.pop("supersedes", None)
 
     def question():
         job, code = ask(manager, lease, "setup_request", request_id=request)

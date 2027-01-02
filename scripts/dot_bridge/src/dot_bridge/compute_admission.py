@@ -1225,6 +1225,8 @@ PARALLEL = (
     "ready_at",
     "failed_checks",
     "usable_revision",
+    "usable_route",
+    "notes",  # What the user wrote about the machine.
     "timer",
     "machine",
     "tls",
