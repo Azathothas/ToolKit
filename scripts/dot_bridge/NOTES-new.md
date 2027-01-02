@@ -61,6 +61,7 @@
 - After the update, reconnect dot_bridge in clients that stayed open. Their servers run the old version until then.
 - A guest of 0.2.5 or 0.2.6 goes on. It takes the files of this version at its next start.
 - While a lease timer of 0.2.6 or older runs, `compute up --resume` can name it and the command that stops it.
+- On Windows, the update changes the scheduled gateway check from 0.2.2 so that it opens no window.
 - On Windows, the 0.2.2 updater needs Git. Without Git, download `install.ps1` from this page and check its SHA-256.
 - Then run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.7 -Yes`.
 - To go back, run `dot_bridge update --to dot-bridge-v0.2.6`. Add `--dry-run --json` first and read `guest_kits`.
@@ -82,6 +83,8 @@
 ## Known limits
 
 - `compute up --no-autostart` turns the restart of the lease timer off for the whole profile. `compute autostart enable` turns it on again.
+- If the PC is silent for about a minute, a login to a leased machine ends with exit code 255. A notebook that sleeps is silent too.
+- A program that prints to such a login ends then. One that prints nothing runs on, and nobody watches it. Look on the machine before you start it again, and use tmux or `compute job` for long work.
 - The automatic copy of outputs is slow, about 40 KB a second. `compute copy` is not.
 - A login during `compute guest restart` is refused with "Trying again does not help". It does help, after about a minute.
 - `compute status` and `compute keep` refuse machines that version 0.1 made. `dot_bridge env status --worker ID` works on them.
