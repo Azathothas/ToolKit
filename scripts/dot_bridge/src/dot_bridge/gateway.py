@@ -339,7 +339,8 @@ def gateway_settings(
         raise ValidationError("Use --codex-cap with --credit-order or --credits-for.")
     if orders and (codex_models or codex_fallback_model):
         raise ValidationError(
-            "Choose a credit order or --codex-model and --codex-fallback-model. One gateway cannot use both."
+            "Choose one way to pay. One gateway cannot use both. Leave out --credit-order and --credits-for, or take the "
+            "pool models away with gateway configure --no-codex-models --no-codex-fallback."
         )
     if billing_of(mode) == "codex":
         require_codex_credits(

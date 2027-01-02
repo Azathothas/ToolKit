@@ -1574,7 +1574,10 @@ def create_http_server(
         raise ValidationError("Choose --credits-for instead of combining credit orders with --codex-model.")
     if orders and config.codex_fallback_model:
         # Two rules for one message could both let a second payer have it.
-        raise ValidationError("Choose a credit order or --codex-fallback-model. One gateway cannot use both.")
+        raise ValidationError(
+            "Choose one way to pay. One gateway cannot use both. Leave out --credits and --credits-for, or "
+            "--codex-fallback-model."
+        )
     confirm_wait(config.confirm_wait_seconds)
     limit_wait_seconds(config.limit_wait_seconds)
     if config.hedge_first_output and not all(
