@@ -25,7 +25,7 @@ def view(d, name="one"):
 
 
 def until(check):
-    end = time.monotonic() + 4
+    end = time.monotonic() + 60  # Against a hang. With 0.7 s for each write of the record a step took 21 s.
     while not check():
         assert time.monotonic() < end
         time.sleep(0.03)
