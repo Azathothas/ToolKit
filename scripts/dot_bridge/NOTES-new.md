@@ -61,6 +61,7 @@
 - After the update, reconnect dot_bridge in clients that stayed open. Their servers run the old version until then.
 - A guest of 0.2.5 or 0.2.6 goes on. It takes the files of this version at its next start.
 - While a lease timer of 0.2.6 or older runs, `compute up --resume` can name it and the command that stops it.
+- On Windows, the update changes the scheduled gateway check from 0.2.2 so that it opens no window.
 - On Windows, the 0.2.2 updater needs Git. Without Git, download `install.ps1` from this page and check its SHA-256.
 - Then run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.7 -Yes`.
 - To go back, run `dot_bridge update --to dot-bridge-v0.2.6`. Add `--dry-run --json` first and read `guest_kits`.
