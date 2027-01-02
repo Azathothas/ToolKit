@@ -295,8 +295,9 @@ class Fallback:
 
             # A lost connection or a busy slot passes by itself. Waiting does not help if they are switched off, and
             # each try would send the message again.
-            passing = exc.code in ("pool_unavailable", "server_busy", "catalog_busy") or authority_unavailable(exc)
-            refusal.second_payer_failed = "passing" if passing else "lasting"
+            busy = exc.code in ("server_busy", "catalog_busy") or getattr(exc, "reason", "") == "pool_capacity"
+            passing = exc.code == "pool_unavailable" or authority_unavailable(exc)
+            refusal.second_payer_failed = "busy" if busy else "passing" if passing else "lasting"
         from .http_server import _rpc_fields
 
         # The client reads only the refusal of Dot, so the reason of Codex stands here.

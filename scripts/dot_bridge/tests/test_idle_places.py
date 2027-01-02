@@ -524,6 +524,46 @@ def test_a_passing_fault_of_the_other_credits_is_tried_again(enabled, tmp_path, 
         assert completed(reply)["output_text"] == "OK" and [c for _, c in r.turns] == ["codex"]
 
 
+def test_the_gap_between_two_looks_has_an_end():
+    """A fault of 45 minutes, and a stream that may wait 75. Its next look would have come after its end."""
+    wait = limit_wait.Wait((), 4500)
+    looks, now, wait.looked = [], 0.0, 0.0
+    while now < 4500:
+        now += 1
+        if wait.may_look(now):
+            looks.append(now)
+            wait.looked, wait.faults = now, wait.faults + 1
+    assert looks[:5] == [10, 20, 40, 80, 160] and len(looks) < 22
+    assert max(b - a for a, b in zip(looks, looks[1:])) == limit_wait.LONGEST_LOOK_S
+
+
+def test_a_full_slot_is_no_fault(enabled, tmp_path, monkeypatch):
+    """The stream that waited longest asked least, so each later one was answered before it."""
+    from dot_bridge.affinity import PoolError
+
+    r, member, tries, prewarm = enabled, dot_limits.member_evidence, [], enabled.h.asb.prewarm
+    monkeypatch.setattr(limit_wait, "LOOK_S", 0.3)
+    restart(r, codex_daily_limit=None)
+    record_limits(tmp_path)
+    later = dot_limits._stamp(dot_limits.time.time() + 3 * 3600)
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda *a, **k: dict(member(*a, **k), reset_at=later))
+    began = time.monotonic()
+
+    def full(**kw):
+        tries.append(time.monotonic() - began)
+        if tries[-1] > 5:
+            return prewarm(**kw)
+        error = PoolError()
+        error.reason, error.before_dispatch = "pool_capacity", True
+        raise error
+
+    r.h.asb.prewarm = full
+    reply = send(r, 1, DOT_MODEL, True, **{"x-dot-bridge-limit-wait": "20"})
+    assert completed(reply)["output_text"] == "OK"
+    rounds = [b - a for a, b in zip(tries, tries[1:]) if b - a > 0.25]
+    assert len(rounds) >= 5 and max(rounds) < 2  # It doubled to more than two seconds.
+
+
 def test_a_payer_that_is_switched_off_gets_the_message_once(enabled, tmp_path, monkeypatch):
     """Its limit was over by the record, so the stream waited, and it sent the message there every ten seconds."""
     r, member, tries = enabled, dot_limits.member_evidence, []

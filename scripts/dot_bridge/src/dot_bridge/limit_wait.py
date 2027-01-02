@@ -28,6 +28,8 @@ AGAIN_S = 60.0
 # A reset further away than this is longer than a user waits. Then a second payer may take the request.
 FAR_S = 60.0
 LOOK_S = 10.0
+# Without an end of the doubling, a fault of 45 minutes would also cost the 30 minutes after it.
+LONGEST_LOOK_S = 300.0
 MAX_WAITING = 256
 PROBE_TIMEOUT_S = 90.0
 
@@ -74,7 +76,7 @@ class Wait:
 
     def may_look(self, now):
         """Time to ask the other credits again. After each passing fault the gap doubles, so a long one costs little."""
-        return now - self.looked >= LOOK_S * 2 ** max(0, self.faults - 1)
+        return now - self.looked >= min(LONGEST_LOOK_S, LOOK_S * 2 ** min(20, max(0, self.faults - 1)))
 
 
 def _seconds(stamp):

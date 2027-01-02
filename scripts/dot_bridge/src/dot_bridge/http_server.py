@@ -4048,7 +4048,8 @@ def create_http_server(
             wait = self._limit or limit_wait.Wait(contexts, self._wait_seconds())
             if (config.dot_pool or self._incompatible_homes) and self._router and self._router is not state.codex_pool:
                 wait.dot_members = partial(self._credit_members, dot_limits)
-            wait.faults = wait.faults + 1 if failed else 0
+            # No free slot is no fault. Nothing was sent, and the oldest stream must not ask less often than a new one.
+            wait.faults = wait.faults + 1 if failed == "passing" else 0
             wait.second_payer = bool(
                 config.codex_fallback_model
                 and failed != "lasting"
