@@ -268,10 +268,13 @@ def test_a_message_that_never_left_goes_to_the_others(gateway, order, key, monke
     assert payers(r) == [second]
 
 
-def test_the_same_words_after_an_answer_are_a_new_message(gateway):
+def test_the_same_words_after_an_answer_are_a_new_message(gateway, tmp_path):
+    from test_credit_order import lines_of_payers
+
     r = gateway
     r.start("dot,codex")
     assert post(r, thread=None).status_code == 200
+    until(lambda: not lines_of_payers(tmp_path))  # Its line goes away after the answer went out.
     r.limit("dot")
     assert post(r, thread=None).status_code == 200
     assert payers(r) == ["dot", "codex"]

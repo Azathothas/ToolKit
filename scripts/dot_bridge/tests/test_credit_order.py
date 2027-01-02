@@ -152,9 +152,9 @@ def test_both_closed_wait_for_dot(reserve, clock):
 def lines_of_payers(home):
     """Who may have worked for a message, as the gateway wrote it."""
     found = []
-    for path in (home / ".dot_bridge/pools/credit-order").rglob("*.sqlite*"):
-        if path.suffix.startswith(".sqlite") and not path.name.endswith(("-wal", "-shm", "-journal")):
-            with closing(sqlite3.connect(path, timeout=10)) as db:
+    for path in home.rglob("affinity.sqlite3"):
+        with closing(sqlite3.connect(path, timeout=10)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='pool_submissions'").fetchone():
                 found += db.execute("SELECT payer FROM pool_submissions").fetchall()
     return found
 

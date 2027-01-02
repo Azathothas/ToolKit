@@ -237,8 +237,12 @@ Send the transcript with each turn. A previous response ID alone cannot move bet
 No message is paid by both kinds of credits. If its answer was lost, or its turn may have done anything, it stays with the
 credits that took it, also after a restart and for other gateways of the profile. Send the same request again for the
 original answer, or check what was done and send the task in other words. A message with a conversation ID keeps its
-credits for seven days, another one for an hour and the time that a turn may take. Two programs that send the same
-message at the same moment without an `Idempotency-Key` start two turns, and both are paid.
+credits for seven days, another one for an hour and the time that a turn may take.
+
+The gateway knows a repeat by its `Idempotency-Key`, its turn ID or a request ID of its own. Codex sends a turn ID. Without
+one of them, two programs that send the same message at the same moment can start two turns, and both are paid. So can a
+client that breaks off an answer and sends it again. The same words sent again directly after an answer can be refused
+once. The next try works.
 When both credits are limited, a streaming request can wait for either one. The next turn checks the preferred credit again.
 
 Use `--codex-cap TOKENS` for a run. Completed turns report the tokens. Already admitted work can exceed the cap.

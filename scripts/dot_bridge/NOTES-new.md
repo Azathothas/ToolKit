@@ -91,7 +91,9 @@
 - `compute status` and `compute keep` refuse machines that version 0.1 made. `dot_bridge env status --worker ID` works on them.
 - An order of credits with `--credits`, and a second message in a conversation that went on with Codex credits, had no trial with real credits.
 - With `--credits`, a message that failed just before it was sent can stay with the first credits. Its repeat is refused although the others are free, for up to seven days in a conversation. Send it as a new message.
-- Two programs that send the same message at the same moment without an `Idempotency-Key` start two turns, and both are paid. Give both the same key.
+- The gateway knows a repeat by its `Idempotency-Key`, its turn ID or a request ID of its own. Codex sends a turn ID.
+- Without one of them, two programs that send the same message at the same moment can start two turns, and both are paid. So can a client that breaks off an answer and sends it again.
+- With `--credits`, the same words sent again directly after an answer can be refused once. The next try works.
 - Without a setting, an account serves eight messages at once on Dot credits. The next one is refused with HTTP 503 after about two seconds.
 - `dot_bridge gateway share set --account NAME --max 12` raises that number. A message beyond it then waits for a place.
 - Beyond about 40 messages at once, a gateway refuses with 503 `Server busy`. This room grows with the places that you open.
