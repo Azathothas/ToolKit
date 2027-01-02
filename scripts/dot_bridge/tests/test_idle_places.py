@@ -24,9 +24,15 @@ from dot_bridge.gateway_share import CODEX, ShareLimit, Shares
 
 
 class Service:
-    """Turns take `seconds`. `most`: how many of each credit ran at the same time."""
+    """Turns take `seconds`. `most`: how many of each credit ran at the same time.
 
-    def __init__(self, r, seconds):
+    `together`: the first ones end only when so many run at once. On a slow machine 40 messages need 18 s to begin.
+    `gate`: no turn ends before it is set."""
+
+    def __init__(self, r, seconds, together=0, gate=None):
+        self.gate = gate or threading.Event()
+        if not together and gate is None:
+            self.gate.set()
         self.lock, self.now, self.most, self.texts = threading.Lock(), 0, 0, []
         answer = r.h.asb.script
 
@@ -35,6 +41,9 @@ class Service:
                 self.now += 1
                 self.most = max(self.most, self.now)
                 self.texts.append(text)
+                if together and self.now >= together:
+                    self.gate.set()
+            self.gate.wait(120)
             time.sleep(seconds)
             with self.lock:
                 self.now -= 1
@@ -202,7 +211,7 @@ def test_the_slots_follow_the_places(enabled, monkeypatch, tmp_path, credits):
     until(lambda: pools[credits]._slots(member) == math.inf)
     assert pools["dot" if credits == "codex" else "codex"]._slots(member) == 8  # Each credit counts by itself.
     assert state.more_workers("a") == 32 and state.more_workers("b") == (32 if credits == "codex" else 0)
-    service = Service(r, 4)
+    service = Service(r, 0.5, together=33)
     now = {"x-dot-bridge-limit-wait": "0"}  # Nobody may wait.
     with ThreadPoolExecutor(40) as pool:
         replies = list(pool.map(lambda n: send(r, n, DOT_MODEL, **now), range(40)))
@@ -225,11 +234,13 @@ def test_a_message_beyond_the_last_place_waits_for_it(enabled, monkeypatch, tmp_
     state = r.h.server.state
     member = next(m for m in state.dot_pool.config.members if m.profile.name == "a")
     until(lambda: {"dot": state.dot_pool, "codex": state.codex_pool}[credits]._slots(member) >= 12)
-    service, ahead = Service(r, 3), []
+    gate, ahead = threading.Event(), []
+    service = Service(r, 0.5, gate=gate)
     with ThreadPoolExecutor(30) as pool:
         asked = [pool.submit(send, r, n, DOT_MODEL, True, **{"x-dot-bridge-limit-wait": "90"}) for n in range(30)]
-        until(lambda: len(state.limit_waits._waiting) >= 6)
+        until(lambda: len(state.limit_waits._waiting) >= 6, 90)
         ahead.append(state.limit_waits.ahead(None, time.monotonic() + 60))
+        gate.set()
         replies = [one.result() for one in asked]
     assert [reply.status_code for reply in replies] == [200] * 30, [
         x.text[:300] for x in replies if x.status_code != 200
