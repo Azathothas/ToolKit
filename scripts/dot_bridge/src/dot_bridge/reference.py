@@ -2181,7 +2181,8 @@ The pool lists models from its members even when the gateway home has no sign-in
 For new Dot conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with profile names. Replace TOKEN_FILE with a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 `--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member separately for each credit type.
-Without it a member serves 8 at once, or as many Codex requests as there are Codex places if those are more.
+Without it a member serves 8 at once. If you gave its account more places with `gateway share set --account`, it serves
+that many Dot requests, and as many Codex requests as there are Codex places.
 
 It identifies seats of one workspace by user. Codex credits need a model name and a number of their own, see below.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
@@ -2258,8 +2259,8 @@ as one, also each separate request of a program, like a title. One message can c
 call does not count, nor does a message that Codex refuses.
 After the last one the pool gives the usual Dot refusal with the time of its reset, and says that the messages for
 today are used. If every place on Codex credits is at work, the message waits for one. The same holds for the slots of
-the accounts. They follow the number of places unless you set `--pool-slots` or `--worker-max`, and `gateway status`
-shows both. If Codex credits are at their
+the accounts. They follow the number of places above 8 unless you set `--pool-slots` or `--worker-max`, and
+`gateway status` shows both. If Codex credits are at their
 limit too, the refusal names that time as well, or the next try if the service named none. A stream waits for whichever
 credits open first within its time.
 A conversation on Codex credits then returns to Dot at once if it can.
@@ -2339,7 +2340,7 @@ Models with member-specific credit assignments keep their routing records under 
 
 For Dot credits, a named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
-estimated limit. The default is eight slots per member and one second of queuing.
+estimated limit. The default is eight slots per member, or the places of its account if you set more, and one second of queuing.
 
 MCP ownership stays separate. Environments, unanswered calls and scoped files stay pinned.
 A continuation can move when its member is blocked and another has room.

@@ -4736,7 +4736,7 @@ dot_bridge serve --token-file FILE
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--allow-older-release` | `optional` | `Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.` |
-| `--pool-slots N` | `optional` | `Concurrent requests per pool member and credit type (default 8, or the Codex places if those are more).` |
+| `--pool-slots N` | `optional` | `Concurrent requests per pool member and credit type (default 8, or the places you set with gateway share if those are more).` |
 | `--dot-pool DOT_POOL` | `at most one in group 3` | `Profile pool this gateway may use to create Dot workers.` |
 | `--pool-profiles A,B` | `at most one in group 3` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
@@ -4767,7 +4767,7 @@ dot_bridge serve --token-file FILE
 | `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `Default and advertised window. Use a token count of at least 32000 or default for the standard window.` |
 | `--standard-context-window` | `optional` | `Advertise each model's standard catalog window instead of its max (room plane only).` |
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
-| `--worker-max N` | `optional` | `Worker turns running at once per profile; turns paused on client tools and warm spares are not counted, and live workers stay under twice this (default 16).` |
+| `--worker-max N` | `optional` | `Worker turns running at once per profile; turns paused on client tools and warm spares are not counted, and live workers stay under twice this (default 16, and more for more places).` |
 | `--worker-turn-timeout N` | `optional, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
 | `--tool-deadline N` | `optional, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
 | `--transcript-window-share N` | `optional, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
@@ -7060,7 +7060,8 @@ The pool lists models from its members even when the gateway home has no sign-in
 For new Dot conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with profile names. Replace TOKEN_FILE with a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 `--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member separately for each credit type.
-Without it a member serves 8 at once, or as many Codex requests as there are Codex places if those are more.
+Without it a member serves 8 at once. If you gave its account more places with `gateway share set --account`, it serves
+that many Dot requests, and as many Codex requests as there are Codex places.
 
 It identifies seats of one workspace by user. Codex credits need a model name and a number of their own, see below.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
@@ -7137,8 +7138,8 @@ as one, also each separate request of a program, like a title. One message can c
 call does not count, nor does a message that Codex refuses.
 After the last one the pool gives the usual Dot refusal with the time of its reset, and says that the messages for
 today are used. If every place on Codex credits is at work, the message waits for one. The same holds for the slots of
-the accounts. They follow the number of places unless you set `--pool-slots` or `--worker-max`, and `gateway status`
-shows both. If Codex credits are at their
+the accounts. They follow the number of places above 8 unless you set `--pool-slots` or `--worker-max`, and
+`gateway status` shows both. If Codex credits are at their
 limit too, the refusal names that time as well, or the next try if the service named none. A stream waits for whichever
 credits open first within its time.
 A conversation on Codex credits then returns to Dot at once if it can.
@@ -7218,7 +7219,7 @@ Models with member-specific credit assignments keep their routing records under 
 
 For Dot credits, a named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
-estimated limit. The default is eight slots per member and one second of queuing.
+estimated limit. The default is eight slots per member, or the places of its account if you set more, and one second of queuing.
 
 MCP ownership stays separate. Environments, unanswered calls and scoped files stay pinned.
 A continuation can move when its member is blocked and another has room.

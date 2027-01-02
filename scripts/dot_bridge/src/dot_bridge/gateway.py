@@ -1723,7 +1723,7 @@ def fallback_status(home, settings):
         shares = Shares(home)
         places = shares.policies().get(CODEX, (0, None))[0] if shares.exists() else 0
         # A managed gateway has no option for the slots, so they follow the places.
-        out.update(places=places, slots_per_account=HttpGatewayConfig().codex_slots(places))
+        out.update(places=places, slots_per_account=HttpGatewayConfig().slots_for(places))
     try:
         usage = Shares(home).fallback_usage(settings.codex_daily_limit)
     except BridgeError as exc:

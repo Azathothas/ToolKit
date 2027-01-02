@@ -184,24 +184,60 @@ def test_a_wait_for_a_slot_holds_up_no_other_gateway(enabled, monkeypatch, tmp_p
         assert [a.result(40).status_code for a in asked] == [200] * 3
 
 
-def test_the_slots_follow_the_places(enabled, monkeypatch, tmp_path):
+@pytest.mark.parametrize("credits", ["codex", "dot"])
+def test_the_slots_follow_the_places(enabled, monkeypatch, tmp_path, credits):
     """Somebody gave one account 40 places and was held at 8, and then at 32 for the whole gateway. Nobody named those."""
     r = enabled
     restart(r, codex_daily_limit=None)
-    record_limits(tmp_path)
-    r.shares.pause("b", None, "codex")
+    if credits == "codex":
+        record_limits(tmp_path)
+    r.shares.pause("b", None, "both" if credits == "dot" else "codex")
     state = r.h.server.state
-    member = state.codex_pool.config.members[0]
-    assert state.codex_pool._slots(member) == state.dot_pool._slots(member) == 8
-    r.shares.set(*CODEX, 40, None)  # While the gateway runs.
-    until(lambda: state.codex_pool._slots(member) == 40)
-    assert state.dot_pool._slots(member) == 8  # Dot credits count by themselves.
+    pools = {"dot": state.dot_pool, "codex": state.codex_pool}
+    member = next(m for m in state.dot_pool.config.members if m.profile.name == "a")
+    assert all(one._slots(member) == 8 for one in pools.values())
+    r.shares.set(*(CODEX if credits == "codex" else ("account", "a")), 40, None)  # While the gateway runs.
+    until(lambda: pools[credits]._slots(member) == 40)
+    assert pools["dot" if credits == "codex" else "codex"]._slots(member) == 8  # Each credit counts by itself.
+    assert state.more_workers("a") == 32 and state.more_workers("b") == (32 if credits == "codex" else 0)
     service = Service(r, 4)
     now = {"x-dot-bridge-limit-wait": "0"}  # Nobody may wait.
     with ThreadPoolExecutor(40) as pool:
         replies = list(pool.map(lambda n: send(r, n, DOT_MODEL, **now), range(40)))
-    assert [reply.status_code for reply in replies] == [200] * 40
-    assert 32 < service.most <= 40
+    assert [reply.status_code for reply in replies] == [200] * 40, [
+        x.text[-200:] for x in replies if x.status_code != 200
+    ][:2]
+    assert 32 < service.most <= 40 and {c for _, c in r.turns} == {credits}
+
+
+def test_the_highest_number_of_places_is_no_burden(enabled):
+    r, state = enabled, enabled.h.server.state
+    member = next(m for m in state.dot_pool.config.members if m.profile.name == "a")
+    r.shares.set("account", "a", 2**63 - 1, None)
+    until(lambda: state.dot_pool._slots(member) == 2**63 - 1)
+    assert send(r, 1, DOT_MODEL).status_code == 200
+
+
+def test_an_ordinary_turn_reads_the_numbers_without_a_writer(enabled, monkeypatch):
+    """They are read at most once a second, never written, and a busy file keeps the last ones."""
+    import sqlite3
+
+    state = enabled.h.server.state
+    member = state.dot_pool.config.members[0]
+    reads, places = [], state.shares.places
+    monkeypatch.setattr(state.shares, "places", lambda: reads.append(1) or places())
+    with monkeypatch.context() as patch:
+        patch.setattr(state.shares, "transaction", lambda **k: pytest.fail("a writer"))
+        until(lambda: [state.dot_pool._slots(member) for _ in range(50)] and reads)
+    assert len(reads) == 1
+
+    def busy():
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("dot_bridge.gateway_share.sqlite3.connect", lambda *a, **k: busy())
+        time.sleep(1.1)
+        assert state.dot_pool._slots(member) == 8 and len(reads) == 2
 
 
 @pytest.mark.parametrize(("slots", "places", "serves"), [(None, 3, 8), (None, 16, 16), (4, 16, 4), (12, 3, 12)])
@@ -209,13 +245,13 @@ def test_a_number_that_the_user_set_counts(slots, places, serves):
     from dot_bridge.http_server import HttpGatewayConfig
 
     config = HttpGatewayConfig(pool_slots=slots)
-    assert config.codex_slots(places) == serves
-    assert HttpGatewayConfig(pool_slots=slots, max_concurrent=5).places(4, serves) == 5
+    assert config.slots_for(places) == serves
+    assert HttpGatewayConfig(pool_slots=slots, max_concurrent=5).places(4) == 5
 
 
 def test_a_gateway_without_a_pool_has_no_more_workers(h):
     """Its server had the function bound as a method, and each message got a 500."""
-    assert h.server.state.more_workers() == 0
+    assert h.server.state.more_workers("default") == 0
     reply = h.post(PATH, dict(model="gpt-6.3-astra", input="hello"), {"thread-id": "one"})
     assert reply.status_code == 200, reply.text
 

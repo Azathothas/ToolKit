@@ -2581,7 +2581,7 @@ class WorkerPool:
         self.backend = backend
         self.asb = asb
         self.max_workers = int(max_workers)
-        self.more_workers = lambda: 0  # A gateway adds the ones for its places on Codex credits.
+        self.more_workers = lambda: 0  # A gateway adds the ones for the places that the user opened.
         self.source_originators = tuple(source_originators)
         self.root = state_dir or (home / ".dot_bridge" / "workers")
         self.fork_concurrency = fork_concurrency()
