@@ -235,15 +235,30 @@ def test_compute_publication_journal_never_blocks_the_shared_route(tmp_path):
 PLATFORM = re.compile(r"\.(?:codex|config|docker)(?=[/\"'\s]|$)|/tmp/codex-", re.M)
 
 
+def platform_state_in(data):
+    """The first line that names a folder of the platform, or None. A compiled Go program also holds the name of a
+    type of net/http, `httpproxy.config`, which is no path."""
+    text = data.decode("utf-8", errors="replace")
+    if data.startswith(b"\x7fELF"):
+        text = re.sub(r"\bhttpproxy\.config\b(?!/)", "", text)
+    if match := PLATFORM.search(text):
+        return text[text.rfind("\n", 0, match.start()) + 1 : text.find("\n", match.end())].strip()[:200]
+
+
+@pytest.mark.parametrize("program", [False, True])
+def test_only_the_type_name_of_go_is_no_platform_state(program):
+    magic = b"\x7fELF" if program else b"#!/bin/sh\n"
+    assert bool(platform_state_in(magic + b"\0*httpproxy.config x")) != program
+    for path in (b"/.config/", b"~/.codex\n", b"httpproxy.config/state", b"/home/agent/.docker/x"):
+        assert platform_state_in(magic + b"\0*httpproxy.config\0" + path)
+
+
 def test_baked_scripts_never_touch_platform_state():
     root = cwe.SOURCE_DIR
     files = [p for p in root.rglob("*") if p.is_file() and p.suffix not in (".md", ".pyc", ".sha256", ".tsv")]
     assert any(p.name == "userland.sh" for p in files) and any(p.name == "main.go" for p in files)
     for path in files:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        for match in PLATFORM.finditer(text):
-            line = text[text.rfind("\n", 0, match.start()) + 1 : text.find("\n", match.end())]
-            pytest.fail(f"{path.name}: {line.strip()}")
+        assert not (line := platform_state_in(path.read_bytes())), f"{path.name}: {line}"
 
 
 def test_compute_guest_programs_never_name_platform_state():

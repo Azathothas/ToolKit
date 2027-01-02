@@ -356,13 +356,89 @@ leaving = threading.Event()  # Only in the lease timer, while it hands its work 
 
 
 class HandedOver(BaseException):
-    """Ends a visit between two steps, like an interrupt. The next program does the visit again."""
+    """Ends a visit between two steps, like an interrupt. The next program or visit does it again."""
+
+
+FIRST = ".first.lock"  # Beside the work lock. Whoever holds it waits for the work lock on behalf of a user.
+CUT = ".cut.lock"  # The same, and a copy of the outputs may end for it, too.
+# A check that nobody asked for, in a program that is not the timer (env_access.ManagedRecovery). It gives way, too.
+unasked = ContextVar("lease_check_unasked", default=False)
+
+
+_probe = threading.Lock()  # Parallel drills in the same visit must never see one another as waiting users.
+
+
+def boundary(kind=FIRST):
+    """Here the timer can give up its check: nothing is half done. It does so for a new program and for a user's
+    command that waits. Work that a command does never ends here."""
+    work = _current.get()
+    if leaving.is_set() and kind == FIRST:
+        raise HandedOver
+    if not (in_timer or unasked.get()) or work is None or not (asked := work.path.with_suffix(kind)).exists():
+        return
+    try:
+        with _probe, LeaseFileLock(str(asked), timeout=0, mode=0o600):
+            return
+    except Timeout:
+        raise HandedOver from None
+    except OSError:
+        return  # Nobody can tell. The check goes on, as it did before.
+
+
+# The longest command of a check that is not cut is the drill of the TLS clients, with its limit of 300 s
+# (compute_admission.certification). A copy of the outputs took 18 to 28 s live, and its longest call may take 180 s.
+TIMER_STEP_S = 300
+
+
+@contextmanager
+def before_the_timer(work, first, say, cut=None):
+    """Hold the work lock for a command of the user. If the timer has it, ask for it and wait for its next boundary.
+
+    `first` is a lock, so a command that dies asks for nothing any more. Two commands both wait, and one after the
+    other gets its turn. Another command, or the timer of another build, does not give way: for that one the wait is
+    the one of `work`, as before.
+
+    `cut`: the lock that also ends a copy of the outputs, for a command after which the disk can still be read."""
+    begun, other, told = time.monotonic(), None, None
+    asking = [lock for lock in (first, cut) if lock is not None]
+    try:
+        while True:
+            try:
+                # The command asking to cut must also be next for the work, ahead of any later stop.
+                if not first.is_locked:
+                    try:
+                        first.acquire(timeout=1 if told else 0)
+                    except Timeout as exc:
+                        raise LeaseBusy(exc.lock_file, holder(work.path)) from exc
+                work.acquire(timeout=1 if told else 0)
+                break
+            except LeaseBusy as exc:
+                busy, now = exc.work or {}, time.monotonic()
+                gives_way = busy.get("timer") and not other_program(busy)
+                other = None if gives_way else other or now
+                if now - begun >= TIMER_STEP_S or (other is not None and now - other >= work.timeout):
+                    raise
+            if cut is not None and first.is_locked and not cut.is_locked:
+                with suppress(Timeout):
+                    cut.acquire(timeout=0)
+            text = f"waiting for the {busy.get('action') or 'work of another process'}"
+            text += f" ({busy['step']})" if busy.get("step") else ""
+            if text != told:
+                say(text)
+                told = text
+    finally:
+        for lock in reversed(asking):
+            if lock.is_locked:
+                lock.release()
+    try:
+        yield work
+    finally:
+        work.release()
 
 
 def step(text, **facts):
     """Say what the work of this thread does now. A waiting `up --resume` shows it."""
-    if leaving.is_set():
-        raise HandedOver
+    boundary()
     if (now := waiting.get()) is not None:
         now["step"] = text
     if (work := _current.get()) is not None:

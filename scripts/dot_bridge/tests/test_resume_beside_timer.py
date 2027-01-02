@@ -88,6 +88,8 @@ MUST_REFUSE = {
     **dict.fromkeys(("quiet_until", "probe_quiet_pending", "probe_quiet_token"), "the timer stops its visits"),
     **dict.fromkeys(("final_copy_failures", "final_copy_first_failure", "incomplete_copy"), "its owner ends it"),
     **dict.fromkeys(("service_stopped_since", "rejected", "unseen_until", "draft_listed"), "the service ended it"),
+    "service_ended": "the service ended it",
+    **dict.fromkeys(("machine_spec", "machine_spec_created"), "the user asked for another setup of the machine"),
     **dict.fromkeys(("fleet", "fleet_was", "assigned_to", "alias"), "it has another name or another use"),
     **dict.fromkeys(("replacement_access", "replacement_door", "replacement_old"), "another machine takes its place"),
     **dict.fromkeys(("replacement_receipt", "replacement_retire"), "another machine takes its place"),

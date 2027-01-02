@@ -21,8 +21,8 @@ from filelock import Timeout
 
 from .profile_locks import FileLock
 from . import dot_limits, model_health, placement, replay
-from .pool_credits import MemberCredits
-from .gateway_share import AccountPaused, ShareLimit
+from .pool_credits import MARK_S, MemberCredits, PayerKept, StartsUsed, nothing_began, service_limit, switched_off
+from .gateway_share import RETURN, AccountPaused, ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
 from .errors import (
@@ -34,7 +34,7 @@ from .errors import (
     ValidationError,
     refusal_reason,
 )
-from .profiles import Member, PoolConfig
+from .profiles import Member, ModelRoute, PoolConfig
 from .provider_bridge import (
     CALL_TYPES,
     OUTPUT_TYPES,
@@ -174,6 +174,12 @@ def _prefixes(seed: str, items: Sequence[dict]) -> list[str]:
     return tips
 
 
+def message_key(scope, explicit, previous, req):
+    """The same input is the same message, also with another request id, stream or cache key."""
+    tip = _prefixes(digest(scope), req.items)[-1:]
+    return digest("message", scope, explicit, previous, req.model, req.instructions, tip)
+
+
 def _portable(req: ProviderRequest) -> bool:
     """An exact replay must carry the call of each tool result and resolved content."""
     # Also bound non-HTTP adapters. Never clip items, tools or context to make a move fit.
@@ -241,6 +247,7 @@ def _after(route: Route, environment: str) -> Route:
         environment=environment,
         pending=(),
         refused=False,
+        codex_at=(route.codex_at or time.time()) if prior.codex else 0,
     )
 
 
@@ -268,6 +275,8 @@ class Turn:
     placement_reason: str = ""
     _track_work: bool = False
     wait_exclusions: Callable | None = None
+    attempt_mark: str = ""  # The name of this submission among those that may have worked for the message.
+    forget: Callable | None = None  # This submission ran nothing, or its answer went out. No payer is bound by it.
 
     @property
     def member(self) -> Member:
@@ -320,10 +329,12 @@ class Turn:
         tips = _prefixes(self._tip, output_items or ())
         route = replace(
             conv.route,
+            codex_at=time.time() if conv.route.intent.codex else 0,
             intent=None,
             open_since=0,
             open_clock=None,
             pending=tuple(digest(c) for c in pending),
+            attempt=conv.route.intent.attempt if pending else "",
             replayable=self._replayable and output_items is not None,
             placed_at=time.time()
             if (conv.route.placed_at or self.placement_reason)
@@ -344,7 +355,7 @@ class Turn:
             response=response,
             prefix=tips[-1] if tips else self._tip,
             detach=detach,
-            served=error_code is None,
+            served=error_code is None and not conv.route.intent.codex,  # It says nothing about Dot credits.
             finished_work=(not error_code and not repeatable) if self._track_work else None,
             completed=conv.route.intent if self.attempt.keyed and retained else None,
             resume_only=state == "active",
@@ -363,14 +374,41 @@ def _restart_once(dispatch):
     @contextmanager
     def route(self, req, **options):
         how = None
+        fallback, refusal = options.get("fallback"), None
         with ExitStack() as held:
             try:
-                turn = held.enter_context(dispatch(self, req, **options))
-            except _Restart as closed:
-                how = closed.how
-            if how:
-                turn = held.enter_context(dispatch(self, req, **options, dropped=how != "unsent"))
-                turn.restarted = how != "unsent"
+                try:
+                    turn = held.enter_context(dispatch(self, req, **options))
+                except _Restart as closed:
+                    how = closed.how
+                if how:
+                    if fallback:
+                        # The turn that closed can have begun. Its repeat does not change who pays.
+                        fallback.fresh = False
+                        fallback.leave()
+                    turn = held.enter_context(dispatch(self, req, **options, dropped=how != "unsent"))
+                    turn.restarted = how != "unsent"
+            except BridgeError as exc:
+                if not fallback:
+                    raise
+                back = isinstance(exc, StartsUsed) and not fallback.refusal and not fallback.home
+                shown = fallback.answer(exc)
+                if not (back and _portable(req) and options.get("environment", "none") == "none"):
+                    fallback.explain(shown or exc)
+                    if not shown:
+                        raise
+                    refusal = shown
+                else:
+                    # Dot can take it. The history is complete, so the conversation goes on there at once.
+                    fallback.home = True
+                    try:
+                        turn = held.enter_context(dispatch(self, req, **options))
+                    except StartsUsed:
+                        raise shown from exc
+            if refusal:
+                # Out here Python notes no context. What one payer said must not stand in the answer of the other one.
+                refusal.__context__ = refusal.__cause__ = None
+                raise refusal
             yield turn
 
     return route
@@ -404,23 +442,26 @@ class DotPool:
         test_limit: Callable[[Member, float], bool] | None = None,
         closed: Callable[[Member], ShareLimit | None] | None = None,
         limits=dot_limits,
+        ordered_credits=False,
         capacity: int = 8,
         prefer_expiring_windows: bool = False,
         queue_s: float = 1.0,
     ):
         if config.probe and probe is None:
             raise ValidationError("A Dot pool with canaries requires a worker probe adapter.")
-        if capacity < 1 or queue_s < 0:
+        if not callable(capacity) and capacity < 1 or queue_s < 0:
             raise ValidationError("Invalid Dot pool capacity or queue duration.")
         self.config = config
         # Who pays decides which refusals of an account count: dot_limits, or codex_limits for named models.
+        self._ordered_credits = ordered_credits
         self._limits = limits
         self.member_credits = limits if isinstance(limits, MemberCredits) else None
         self._store = Affinity(config.root)
         self._store.remember_members(config.members)
         self._probe = probe if config.probe else None
         self.prefer_expiring_windows = prefer_expiring_windows
-        self._capacity = capacity
+        # How many requests a member serves at once. A function can follow a number that changes.
+        self._slots = capacity if callable(capacity) else lambda member: capacity
         self._queue_s = queue_s
         self._condition = threading.Condition()
         self._load = {m.account: _Load() for m in config.members}
@@ -602,6 +643,19 @@ class DotPool:
             owner = dot if self.limits_for(member.profile.codex_home) is dot_limits else codex
             self._load[member.account] = owner._load[member.account]
 
+    def free_slots(self):
+        """The slots that can take a message now. One of a paused or limited account helps nobody who waits."""
+        slots = {
+            m.account: self._slots(m)
+            for m in self.config.members
+            if not self._closed_member(m)
+            and not self.limits_for(m.profile.codex_home).blocked(
+                self.limits_for(m.profile.codex_home).health(m.profile.codex_home)
+            )
+        }
+        with self._condition:
+            return sum(max(0, most - self._load[account].running) for account, most in slots.items())
+
     def limits_for(self, home):
         return self.member_credits.limits(home) if self.member_credits else self._limits
 
@@ -635,12 +689,13 @@ class DotPool:
             if self._closed or (deadline is not None and time.monotonic() >= deadline):
                 raise PoolError()
             share_refusals = []
+            slots = {m.account: self._slots(m) for m in candidates}
             remaining = candidates.copy()
             while remaining:
                 # Choose and reserve in one critical section. Health checks can block,
                 # so concurrent arrivals must already see this tentative reservation.
                 with self._condition:
-                    available = [m for m in remaining if self._load[m.account].running < self._capacity]
+                    available = [m for m in remaining if self._load[m.account].running < slots[m.account]]
                     if not available:
                         break
 
@@ -697,7 +752,13 @@ class DotPool:
             left = end - time.monotonic()
             if share_refusals and (not remaining or left <= 0):
                 raise _all_full(share_refusals, "")
-            if not resume and candidates and not remaining and self._limits is not dot_limits:
+            if (
+                not resume
+                and candidates
+                and not remaining
+                and (self._ordered_credits or self._limits is not dot_limits)
+            ):
+                # A quota may have arrived between selection and reservation on every candidate.
                 # Another gateway can consume the only early retry after candidate selection.
                 states = [self._limits.health(m.profile.codex_home) for m in candidates]
                 if all(map(self._limits.blocked, states)):
@@ -708,6 +769,7 @@ class DotPool:
                 error = PoolError()
                 if not resume and remaining and not available:
                     error.reason = "pool_capacity"
+                    error.slots = sum(slots[m.account] for m in remaining)
                     error.before_dispatch = True
                 raise error
             with self._condition:
@@ -727,58 +789,13 @@ class DotPool:
         ):
             raise ProfileIsolationError("Dot pools accept only pinned worker routes.")
 
-    @_restart_once
-    @contextmanager
-    def dispatch(
-        self,
-        req: ProviderRequest,
-        *,
-        principal_id: str,
-        submit: Callable[[Attempt], Any],
-        compatible: Callable[[Member, ProviderRequest], bool],
-        move_compatible: Callable[[Member, ProviderRequest], bool] | None = None,
-        reattach: Callable[[Attempt], Any] | None = None,
-        settle: Callable[[Attempt, float], str] | None = None,
-        full_history: bool = False,
-        artifact_account: str | None = None,
-        environment: str = "none",
-        pinned_profile: str | None = None,
-        identity: tuple[str, str] | None = None,
-        payload_digest: str | None = None,
-        deadline: float | None = None,
-        dropped: bool = False,
-        waited: bool = False,
-        client_home=None,
-        refusal_history=None,
-        admit_member=None,
-        admit_incoming=None,
-        admit_continuation=None,
-        leave: Callable[[Attempt, str], None] | None = None,
-        starts_anew: Callable[[Attempt], bool] | None = None,
-        signed_out: Callable[[Member], bool] | None = None,
-        windows: Windows | None = None,
-    ) -> Iterator[Turn]:
-        config = self.config  # One dispatch and its receipts use a single pool revision.
-        self._validate(req, principal_id, pinned_profile, environment)
-        if self._closed or (deadline is not None and time.monotonic() >= deadline):
-            raise PoolError()
-        if len(config.members) > 1 and time.time() < self._forecast_since:
-            # The wall clock went behind startup. Remove forecasts from the former clock
-            # before allowing conversations finished on this clock to move.
-            with self._store.transaction() as db:
-                now = time.time()
-                placement.expire_work(db, now)
-            self._forecast_since = min(self._forecast_since, now)
+    @staticmethod
+    def _request_key(config, req, principal_id, identity, payload_digest, environment, artifact_account):
         scope = digest(principal_id, config.id, req.agent_name, req.lane)
         seed = digest(scope, config.revision)
         previous = digest(req.previous_response_id) if req.previous_response_id else ""
         explicit = digest(req.conv_id) if req.conv_id and req.conv_source != "cache_key" else ""
         tips = _prefixes(seed, req.items)
-        if identity is None and payload_digest is None:
-            if req.submission_key:
-                identity = ("idempotency", req.submission_key)
-            elif req.turn_id:
-                identity = ("turn", req.turn_id)
         fingerprint = digest(
             seed,
             explicit,
@@ -803,6 +820,118 @@ class DotPool:
             environment,
             artifact_account,
         )
+        return scope, seed, previous, explicit, tips, fingerprint
+
+    def owns_tool_result(self, req, principal, calls):
+        config = self.config
+        scope = digest(principal, config.id, req.agent_name, req.lane)
+        explicit = digest(req.conv_id) if req.conv_id and req.conv_source != "cache_key" else ""
+        if explicit:
+            row = self._store.lookup(
+                "SELECT json_extract(data, '$.pending') FROM routes WHERE scope=? AND conversation=?", (scope, explicit)
+            )
+            return bool(row and row[0] and set(json.loads(row[0])).intersection(digest(c) for c in calls))
+        whole = _whole_history(req)
+        prefixes = _prefixes(digest(scope, config.revision), req.items) if whole and not explicit else ()
+        with self._store.transaction() as db:
+            return bool(self._store.tool_conversation(db, scope, explicit, prefixes, [digest(c) for c in calls], whole))
+
+    def requires_history(self, req, principal, starts_anew):
+        """An explicit continuation on the other payer must carry the reply that only its worker remembers."""
+        if not req.conv_id or req.conv_source == "cache_key" or req.previous_response_id:
+            return False
+        config = self.config
+        scope = digest(principal, config.id, req.agent_name, req.lane)
+        row = self._store.lookup(
+            "SELECT prefix, data FROM routes WHERE scope=? AND conversation=? AND expires>?",
+            (scope, digest(req.conv_id), time.time()),
+        )
+        if not row or not row[0]:
+            return False
+        prefix, raw = row
+        route = json.loads(raw)
+        seed = digest(scope, route["revision"])
+        if route.get("replayable") and prefix in _prefixes(seed, req.items):
+            return False
+        member = next((m for m in config.members if m.account == route["account"]), None)
+        if not member or route.get("intent"):
+            return True
+        prior = Intent(member.account, route["binding"], "", "", False, False)
+        return not starts_anew(_attempt(member, req, seed, prior))
+
+    def has_request(self, req, principal_id, identity, payload_digest, environment, artifact_account):
+        scope, _, _, _, _, fingerprint = self._request_key(
+            self.config, req, principal_id, identity, payload_digest, environment, artifact_account
+        )
+        return (
+            self._store.lookup(
+                "SELECT 1 FROM completed WHERE scope=? AND fingerprint=? AND expires>? UNION ALL "
+                "SELECT 1 FROM routes WHERE scope=? AND json_extract(data,'$.intent.fingerprint')=? LIMIT 1",
+                (scope, fingerprint, time.time(), scope, fingerprint),
+            )
+            is not None
+        )
+
+    @_restart_once
+    @contextmanager
+    def dispatch(
+        self,
+        req: ProviderRequest,
+        *,
+        principal_id: str,
+        submit: Callable[[Attempt], Any],
+        compatible: Callable[[Member, ProviderRequest], bool],
+        move_compatible: Callable[[Member, ProviderRequest], bool] | None = None,
+        reattach: Callable[[Attempt], Any] | None = None,
+        settle: Callable[[Attempt, float], str] | None = None,
+        full_history: bool = False,
+        artifact_account: str | None = None,
+        environment: str = "none",
+        pinned_profile: str | None = None,
+        identity: tuple[str, str] | None = None,
+        payload_digest: str | None = None,
+        deadline: float | None = None,
+        dropped: bool = False,
+        waited: bool = False,
+        client_home=None,
+        refusal_history=None,
+        share_identity=None,
+        on_portability=None,
+        admit_member=None,
+        admit_incoming=None,
+        admit_continuation=None,
+        leave: Callable[[Attempt, str], None] | None = None,
+        starts_anew: Callable[[Attempt], bool] | None = None,
+        signed_out: Callable[[Member], bool] | None = None,
+        windows: Windows | None = None,
+        fallback=None,
+        marks=None,
+    ) -> Iterator[Turn]:
+        """`marks`: who may have worked for a message, for a gateway with a credit order. The fallback has its own."""
+        marks = fallback or marks
+        config = self.config  # One dispatch and its receipts use a single pool revision.
+        keeper = self  # It owns the conversation, also after `self` became the Codex router.
+        self._validate(req, principal_id, pinned_profile, environment)
+        if self._closed or (deadline is not None and time.monotonic() >= deadline):
+            raise PoolError()
+        if len(config.members) > 1 and time.time() < self._forecast_since:
+            # The wall clock went behind startup. Remove forecasts from the former clock
+            # before allowing conversations finished on this clock to move.
+            with self._store.transaction() as db:
+                now = time.time()
+                placement.expire_work(db, now)
+            self._forecast_since = min(self._forecast_since, now)
+        if identity is None and payload_digest is None:
+            if req.submission_key:
+                identity = ("idempotency", req.submission_key)
+            elif req.turn_id:
+                identity = ("turn", req.turn_id)
+        scope, seed, previous, explicit, tips, fingerprint = self._request_key(
+            config, req, principal_id, identity, payload_digest, environment, artifact_account
+        )
+        # The same input is the same message here, also with another request id, stream or cache key, or after a change
+        # of the pool.
+        message = message_key(scope, explicit, previous, req)
         outputs = [digest(i.get("call_id")) for i in req.items if i.get("type") in OUTPUT_TYPES]
         whole = full_history is True and _whole_history(req)
         with (
@@ -835,7 +964,13 @@ class DotPool:
                     or conv.receipt_key != digest(seed, conv.account, explicit, fingerprint)
                 ):
                     raise ProfileIsolationError("Invalid receipt owner.")
+                if conv.codex:
+                    if not fallback:
+                        raise PoolError("pool_uncertain")
+                    fallback.select("replay")
                 attempt = replace(_attempt(owner, req, seed, conv), completed=not conv.resume_only)
+                if conv.codex:
+                    attempt.request.before_turn = fallback.reserve
                 try:
                     exchange = self._recover(reattach, attempt)
                 except _Restart as closed:
@@ -848,6 +983,20 @@ class DotPool:
                 yield Turn(exchange, attempt, None, "", False)
                 return
             route = conv.route
+            had_intent = bool(route.intent)
+            if marks:
+                if fallback:
+                    fallback.bind(
+                        conv.store, message, MARK_S if explicit else replay.TTL, slow=0 if explicit else fallback.turn_s
+                    )
+                if (
+                    had_intent
+                    and not route.intent.codex
+                    and route.intent.fingerprint == fingerprint
+                    and not route.intent.attempt
+                ):
+                    # A submission from before the fallback was on.
+                    marks.submit(route.intent.receipt_key, "dot" if fallback else marks.side)
             anew = whole and not previous and environment == "none"
             if dropped and anew and not route.intent and conv.prefix in tips:
                 # Only the history is left of this request, so any member can take it.
@@ -874,11 +1023,11 @@ class DotPool:
                             conv.save(route)
                     how = self._settle(settle, req, digest(scope, route.revision), prior, waited)
                 except _Restart as closed:
-                    self._reopen(conv, route, closed, anew, environment, advancing=True)
+                    keeper._reopen(conv, route, closed, anew, environment, advancing=True)
                 except BridgeError as exc:
-                    self._still_open(conv, route, exc, anew, environment, advancing=True)
+                    keeper._still_open(conv, route, exc, anew, environment, advancing=True)
                 if how != "ended" or route.revision != config.revision:
-                    self._reopen(conv, route, _Restart(None, how), anew, environment, advancing=True)
+                    keeper._reopen(conv, route, _Restart(None, how), anew, environment, advancing=True)
                 route = _after(route, environment)
                 conv.save(route, response="", completed=prior if prior.keyed else None)
             matched = bool(conv.prefix and conv.prefix in tips)
@@ -937,7 +1086,102 @@ class DotPool:
             # Release that preference only on a verified limit.
             pinned = advancing or bound
             can_move = not pinned and complete
+            if on_portability is not None:
+                on_portability(can_move)
+            # Separate receipts for each payer, one client place across the whole request.
+            visit = digest(conv.scope, conv.key)
+            if share_identity:
+                visit = share_identity(visit)
             continuing = bool(route.pending and set(outputs).intersection(route.pending))
+
+            def portable_switch():
+                return (
+                    not had_intent
+                    and not dropped
+                    and can_move
+                    and anew
+                    and not bound
+                    and (not route.account or matched and route.replayable)
+                    and _portable(req)
+                )
+
+            def complete_history():
+                """Nothing of the conversation is lost if another payer goes on. An edited history counts too, but not
+                one that leaves out the answers."""
+                answers = any(i.get("type") == "message" and i.get("role") == "assistant" for i in req.items)
+                known = (
+                    not conv.prefix
+                    or matched
+                    and route.replayable
+                    or answers
+                    or any(i.get("type") in CALL_TYPES for i in req.items)
+                )
+                return not had_intent and not dropped and artifact_account is None and anew and known and _portable(req)
+
+            def offers(m, candidate):
+                if m.account in off:
+                    return False
+                try:
+                    return compatible(m, candidate)
+                except BridgeError as exc:
+                    if not fallback or not switched_off(exc):
+                        raise
+                    off[m.account] = exc
+                    return False
+
+            def dot_offers(m):
+                """Does this member have the model on Dot credits? None: nobody knows."""
+                check = compatible
+                if isinstance(self._closed_member(m), AccountPaused):
+                    check = move_compatible or compatible  # A paused account gets no request, also none for its models.
+                try:
+                    if check(m, copy.deepcopy(req)):
+                        return True
+                    if route_rule := config.model_routes.get(req.model):
+                        if check(m, replace(copy.deepcopy(req), model=route_rule.model, effort=route_rule.effort)):
+                            return True
+                except (BridgeError, OSError):
+                    return None
+                return None if check is not compatible else False
+
+            def codex_rule(known):
+                """Another model only for one that Dot has. A misspelled name must not find a payer."""
+                if req.model == fallback.model or not known:
+                    return None
+                return ModelRoute("", fallback.model, req.effort)
+
+            def unrecorded():
+                until = min(self._store.health(account).until for account in rejected_limits)
+                return PoolError("pool_limited", status_code=429, retry_after=until - time.time())
+
+            rejected_limits = set()
+            off = {}  # Members that the service itself refused as switched off, with the refusal.
+            codex_route = None
+            # Keep the Dot lock, receipt indexes and history hashes across both payers.
+            # A new binding ensures that no worker state crosses the change.
+            # A message of no conversation that Codex may have run already stays with Codex as well.
+            lone = bool(fallback and not route.codex_at and not route.intent and fallback.payer() == "codex")
+            if route.codex_at or lone or (route.intent and route.intent.codex):
+                rested = not 0 <= time.time() - route.codex_at < RETURN
+                spent = bool(fallback and not route.intent and not continuing and fallback.spent())
+                refusal = self._dot_refusal(digest(conv.scope, conv.key))
+                # Dot has to be open, or a new worker there would only take the history back and forth.
+                home = fallback and not lone and refusal is None and (rested or spent or not fallback.is_open())
+                if complete_history() and (not fallback or fallback.home or home and not continuing):
+                    route = Route(config.revision)
+                    revision_changed = True
+                elif not fallback:
+                    raise PoolError("pool_replay_required")
+                else:
+                    if spent:
+                        raise fallback.over(refusal)
+                    known = (
+                        req.model == fallback.model
+                        or route.substituted_for == req.model
+                        or any(dot_offers(m) for m in config.members)
+                    )
+                    self = fallback.select("continuation", refusal)
+                    codex_route = codex_rule(known)
 
             def check_pause(refusal):
                 # A rewritten input can be enough to start over locally but cannot prove a complete handoff.
@@ -989,11 +1233,11 @@ class DotPool:
 
             def takes(m):
                 candidate = copy.deepcopy(req)
-                if not compatible(m, candidate):
+                if not offers(m, candidate):
                     if not rule:
                         return False
                     candidate.model, candidate.effort = rule.model, rule.effort
-                    if not compatible(m, candidate):
+                    if not offers(m, candidate):
                         return False
                 return not (size := room(m, candidate)) or windows.fits(candidate, size)
 
@@ -1020,7 +1264,7 @@ class DotPool:
                         held = next(m for m in config.members if m.account == owner)
                         old = Intent(owner, route.binding, "", "", False, False, False)
                         try:
-                            leave(_attempt(held, req, seed, old), digest(conv.scope, conv.key))
+                            leave(_attempt(held, req, seed, old), visit)
                         except AuthError:
                             raise self._owner_signed_out(held) from None
                     if rewritten:
@@ -1035,7 +1279,7 @@ class DotPool:
                 return {m.profile.codex_home: auth_stamp(m.profile.codex_home) for m in incompatible}
 
             def earliest_refusal(closures):
-                share = _all_full(closures, digest(conv.scope, conv.key)) if closures else None
+                share = _all_full(closures, visit) if closures else None
                 if limited:
                     limit = self._limits.refusal(min(limited, key=lambda row: row["retry_after"]))
                     error = limit if share is None or limit.retry_after <= share.next_opening() else share
@@ -1058,7 +1302,7 @@ class DotPool:
                         limited.append(evidence)
                 return earliest_refusal([refusal, *shut] if refusal else shut)
 
-            rule = config.model_routes.get(req.model)
+            rule = codex_route if fallback and fallback.reason else config.model_routes.get(req.model)
             limited = []
             shut = []
             incompatible = set()
@@ -1140,13 +1384,13 @@ class DotPool:
                         if (
                             continuing_substitute
                             or (m.account, req.model) in rejected_models
-                            or not compatible(m, candidate)
+                            or not offers(m, candidate)
                         ):
                             if not rule or (pinned or previous) and not continuing_substitute:
                                 incompatible.add(m)
                                 continue
                             candidate.model, candidate.effort = rule.model, rule.effort
-                            if (m.account, candidate.model) in rejected_models or not compatible(m, candidate):
+                            if (m.account, candidate.model) in rejected_models or not offers(m, candidate):
                                 incompatible.add(m)
                                 continue
                             choices[m.account] = rule
@@ -1186,8 +1430,40 @@ class DotPool:
                         ready = [m for m in ready if m not in tight and small[m.account] == most]
                     else:
                         ready = [m for m in ready if m.account not in small]
+                    if not ready and fallback and fallback.fresh and not fallback.reason and portable_switch():
+                        # Every member has to be out of Dot credits. A busy place, a missing sign-in, a model that
+                        # Dot does not have or a small window is no permission to spend others.
+                        def unpaid(m):
+                            if m.account in off:
+                                return "switched_off"
+                            # A test that runs or is due proves nothing: Dot can be open and only slow to answer.
+                            limit = dot_limits.health(m.profile.codex_home)
+                            tested = limit.get("probe_owner") or limit.get("probe_due")
+                            if m.account in rejected_limits or dot_limits.blocked(limit) and not tested:
+                                return "limit"
+                            return "paused" if isinstance(self._closed_member(m), AccountPaused) else None
+
+                        reasons = {unpaid(m) for m in config.members}
+                        if None not in reasons and fallback.payer() is None and not fallback.spent():
+                            known = {dot_offers(m) for m in config.members}
+                            if known != {False}:
+                                refusal = earliest_refusal(shut) if limited or shut else next(iter(off.values()), None)
+                                self = fallback.select(",".join(sorted(reasons)), refusal or unrecorded())
+                                route = Route(config.revision)
+                                rule = codex_rule(True in known)
+                                owner = ""
+                                failover = True
+                                limited, shut = [], []
+                                # Codex can still serve an account whose Dot credits alone are switched off.
+                                for seen in (skipped, incompatible, rejected_models, crowded, off):
+                                    seen.clear()
+                                continue
                     if not ready and (limited or shut):
                         raise earliest_refusal(shut)
+                    if not ready and off:
+                        raise next(iter(off.values()))
+                    if not ready and rejected_limits:
+                        raise unrecorded()
                     if limited:
                         failover = True
                     if crowded and not ready and not shorten:
@@ -1220,7 +1496,7 @@ class DotPool:
                         callback = admit_continuation
                     if admit_incoming and not route.intent and member.account != route.account:
                         callback = admit_incoming
-                    callback(member, conversation=digest(conv.scope, conv.key))
+                    callback(member, conversation=visit)
 
                 plan = None
                 new_waiter = (
@@ -1300,7 +1576,7 @@ class DotPool:
                     if isinstance(exc, AccountPaused) and owner and owner not in skipped:
                         check_pause(exc)
                     if exc.kind != "account" and not (self.member_credits and exc.kind == "codex"):
-                        exc.conversation = digest(conv.scope, conv.key)
+                        exc.conversation = visit
                         raise
                     if owner in ("", *skipped) or not can_move or not _portable(req):
                         if owner and owner not in skipped and leave_open_call():
@@ -1322,12 +1598,16 @@ class DotPool:
                         # A changed pool or a different owner also leaves the new worker without history.
                         failover or revision_changed or (fresh and bool(route.account)),
                         bool(identity),
+                        codex=bool(fallback and fallback.reason),
                         anew=advancing or dropped or bool(plan and plan.owner and fresh),
                         substitute=choices[member.account].model if member.account in choices else "",
                         effort=choices[member.account].effort if member.account in choices else "",
+                        attempt=(continuing and route.attempt or secrets.token_hex(16)) if marks else "",
                     )
                     attempt = _attempt(member, req, seed, intent, retry_terminal=anew)
                     attempt.request.first_window = first or None
+                    if intent.codex:
+                        attempt.request.before_turn = fallback.reserve  # Also for a turn that replaces a lost one.
                     if crowded and not shorten and windows:
                         # It moves because its own window is too small. There it gets all that the account has.
                         attempt.request.first_window = windows.largest(member, req)
@@ -1336,16 +1616,35 @@ class DotPool:
                         try:
                             exchange = self._recover(reattach, attempt)
                         except _Restart as closed:
-                            self._reopen(conv, route, closed, anew, environment)
+                            keeper._reopen(conv, route, closed, anew, environment)
                         except PoolError as exc:
-                            self._still_open(conv, route, exc, anew, environment)
+                            keeper._still_open(conv, route, exc, anew, environment)
                     else:
                         conv.save(replace(route, intent=intent, open_since=0, open_clock=None), received=req.received)
                         if self._closed or (deadline is not None and time.monotonic() >= deadline):
                             conv.save(route)
                             raise PoolError()
+                        sent = None if continuing else []  # The result of a call goes to a turn that runs already.
+                        attempt.request.sent_turns = sent
+                        if marks:
+                            # Before the submission: after a lost connection or a dead gateway the message keeps its payer.
+                            try:
+                                side = ("codex" if intent.codex else "dot") if fallback else marks.side
+                                marks.submit(intent.attempt, side)
+                            except (PoolError, PayerKept):
+                                conv.save(route)
+                                raise
                         try:
-                            exchange = self._submit(submit, reattach, attempt)
+                            try:
+                                exchange = self._submit(submit, reattach, attempt)
+                            except BridgeError as exc:
+                                if marks and sent == []:
+                                    conv.save(route)  # No turn is open, so the next try is free to go anywhere.
+                                if marks and (nothing_began(exc) or sent == []):
+                                    marks.refused(intent.attempt)
+                                    if fallback:
+                                        fallback.give_back()
+                                raise
                         except HistoryTooLarge:
                             conv.save(route)
                             if plan and plan.owner and fresh:
@@ -1390,6 +1689,10 @@ class DotPool:
                                 route = replace(route, refused=True)
                             conv.save(route)
                             skipped.add(member.account)
+                            if fallback and not intent.codex and service_limit(exc) and nothing_began(exc):
+                                rejected_limits.add(member.account)
+                                if not pinned and len(skipped) == len(config.members) and portable_switch():
+                                    continue
                             if pinned or len(skipped) == len(config.members):
                                 if limited:
                                     raise self._limits.refusal(min(limited, key=lambda r: r["retry_after"])) from exc
@@ -1401,18 +1704,33 @@ class DotPool:
                             continue
                         except _Restart as closed:
                             # The reply was lost, and the member then proved that nothing runs.
-                            self._reopen(conv, replace(route, intent=intent), closed, anew, environment)
+                            keeper._reopen(conv, replace(route, intent=intent), closed, anew, environment)
                         except BridgeError as exc:
                             if exc.code == "cyber_policy":
                                 conv.save(
                                     replace(
-                                        route, account=member.account, binding=intent.binding, environment=environment
+                                        route,
+                                        account=member.account,
+                                        binding=intent.binding,
+                                        environment=environment,
+                                        codex_at=time.time() if intent.codex else 0,
                                     ),
                                     prefix=tip,
                                     completed=intent if intent.keyed else None,
                                 )
                             elif _refused(exc):
                                 conv.save(route)
+                                if (
+                                    fallback
+                                    and switched_off(exc)
+                                    and nothing_began(exc)
+                                    and not pinned
+                                    and portable_switch()
+                                ):
+                                    off[member.account] = exc
+                                    skipped.add(member.account)
+                                    failover = True
+                                    continue
                                 if isinstance(exc, AccountPaused) and closed_turn(exc) == "unsent":
                                     # The pause won after reservation but before the first submission.
                                     if route.account:
@@ -1458,6 +1776,7 @@ class DotPool:
                                 binding=intent.binding,
                                 environment=environment,
                                 intent=intent,
+                                codex_at=time.time() if intent.codex else 0,
                                 substituted_for=req.model if intent.substitute else "",
                                 placed_at=time.time() if new_waiter else route.placed_at,
                                 refused=False,
@@ -1482,8 +1801,24 @@ class DotPool:
                         placement_reason=plan.reason if plan else "",
                         _track_work=len(config.members) > 1,
                         wait_exclusions=wait_exclusions if incompatible else None,
+                        attempt_mark=intent.attempt or intent.receipt_key,
+                        forget=functools.partial(marks.forget, intent.attempt or intent.receipt_key) if marks else None,
                     )
                     return
+
+    def _dot_refusal(self, conversation):
+        """The refusal of Dot for a new request, if each member is limited or closed. None: Dot can take one."""
+        shut, limited = [], []
+        for m in self.config.members:
+            if found := self._closed_member(m):
+                shut.append(found)
+            elif self._limits.blocked(evidence := self._limits.health(m.profile.codex_home)):
+                limited.append(evidence)
+            else:
+                return None
+        if limited:
+            return self._limits.refusal(min(limited, key=lambda row: row["retry_after"]))
+        return _all_full(shut, conversation)
 
     def _owner_signed_out(self, member: Member) -> PoolError:
         position = self.config.members.index(member) + 1

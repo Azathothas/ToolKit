@@ -289,8 +289,17 @@ class MachineWorkers:
         from .hosts import checked_model
         from .model_health import selected_default
 
+        from . import credit_order
+
         gateway = machines.require_gateway(self.home)
-        if not (gateway.get("pooled") or gateway.get("dot_pool") or gateway.get("codex_models") or dot_limits.forced()):
+        orders = credit_order.parse(gateway.get("credits"), gateway.get("credits_for"), True)
+        if not (
+            orders
+            or gateway.get("pooled")
+            or gateway.get("dot_pool")
+            or gateway.get("codex_models")
+            or dot_limits.forced()
+        ):
             dot_limits.admit(self.home)
         model = args.get("model") or selected_default(self.home, agent_spec.DEFAULT_MODEL)
         effort = args.get("effort") or self.team.default_effort
@@ -300,6 +309,8 @@ class MachineWorkers:
         billing = "codex" if model in (gateway.get("codex_models") or ()) else "dot"
         if model in (gateway.get("mixed_credit_models") or ()):
             billing = "dot_or_codex"
+        if order := orders.get(model, orders.get("")):
+            billing = "dot_or_codex" if len(order) > 1 else order[0][0]
         return dict(model=model, effort=effort, preferred="model" not in args, billing=billing)
 
     def _check_spawn(self, args):
@@ -314,7 +325,7 @@ class MachineWorkers:
         if not args.get("name") or not args.get("prompt"):
             raise ValidationError("A machine worker needs its own name and prompt. Call worker_spawn once for each.")
         if args.get("backend", "dots") != "dots":
-            raise ValidationError("Machine workers use Dot credits. Omit backend.")
+            raise ValidationError("The gateway selects the credit type for machine workers. Omit backend.")
         if args.get("workspace", "off") != "off" or args.get("service_tier", "default") not in ("default", "auto"):
             raise ValidationError("Omit workspace and service_tier for a machine worker.")
         if args.get("context_window", "default") != "default":

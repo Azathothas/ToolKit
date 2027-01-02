@@ -14,7 +14,7 @@ from .windows_console import BACKGROUND
 from . import agent_spec, cli, faults, msys_paths, registry
 from .arguments import check
 from .capabilities import CAPABILITIES
-from .mcp_stdio import McpDispatcher, advertisements
+from .mcp_stdio import FILE_TOOLS, McpDispatcher, advertisements
 from .profiles import ProfileContext
 from .recipes import ARGUMENTS, OWNERS
 from .routes import ROUTES
@@ -175,9 +175,29 @@ def parse(parser, argv):
             raise ValueError("Invalid gateway credit or fallback policy")
         if (ns.if_unused and ns.action != "stop") or (ns.owner_only and ns.action != "status"):
             raise ValueError("gateway action restriction")
-        if (ns.dot_pool or ns.no_dot_pool) and ns.action != "configure":
+        if (
+            ns.dot_pool
+            or ns.no_dot_pool
+            or ns.codex_model
+            or ns.no_codex_models
+            or ns.codex_fallback_model
+            or ns.no_codex_fallback
+            or ns.codex_daily_limit is not None
+        ) and ns.action != "configure":
             raise ValueError("gateway pool settings require configure")
-        if ns.action == "configure" and ns.port is None and not (ns.dot_pool or ns.no_dot_pool):
+        if (
+            ns.action == "configure"
+            and ns.port is None
+            and not (
+                ns.dot_pool
+                or ns.no_dot_pool
+                or ns.codex_model
+                or ns.no_codex_models
+                or ns.codex_fallback_model
+                or ns.no_codex_fallback
+                or ns.codex_daily_limit is not None
+            )
+        ):
             raise ValueError("gateway configure requires port")
     if ns.command == "dot-worker" and ns.dot_worker_action == "close" and not ns.key:
         raise ValueError("dot-worker close requires key")
@@ -365,13 +385,22 @@ def example_arguments(name, args):
 def tools():
     owners = {k: n for n, item in OWNERS.items() for k in item["tools"]}
     result = {}
-    for mode, listing in listings():
+    rows = list(listings())
+    # A server that moves no files marks its file tools. The manual says what they do where they work.
+    working = {
+        (mode.split(" ")[0], ad["name"]): ad["description"]
+        for mode, listing in rows
+        for ad in listing
+        if ad["name"] in FILE_TOOLS and " +root" in mode
+    }
+    for mode, listing in rows:
         if not listing:
             raise ValueError(f"Empty tools/list {mode}")
         for ad in listing:
             name = ad["name"]
             if name not in owners:
                 raise ValueError(f"tools/list: missing skill for {name}")
+            ad = {**ad, "description": working.get((mode.split(" ")[0], name), ad["description"])}
             tool = result.setdefault(name, Tool(name, owners[name], {}, ARGUMENTS.get(name, {})))
             check(example_arguments(name, tool.example), ad["inputSchema"])
             serialized = json.dumps(ad, sort_keys=True, ensure_ascii=False, separators=(",", ":"))

@@ -76,13 +76,13 @@ def test_retarget_verified_022_transaction(pending, monkeypatch):
     old_id = json.loads((stage / "plan.json").read_bytes())["new"]
     old_prefix = bootstrap.generation(root, old_id) / "tools/dot-bridge"
     monkeypatch.setattr(bootstrap, "install_candidate", lambda uv, src, p, b, **kw: install(p, b, src))
-    monkeypatch.setattr(bootstrap, "bind_candidate", lambda *a: "0.2.6")
+    monkeypatch.setattr(bootstrap, "bind_candidate", lambda *a: "0.2.7")
     with pytest.raises(bootstrap.PublicationDeferred):
-        bootstrap.main("uv", root.parent, bins, "0.2.6", data, "dot-bridge-v0.2.6")
+        bootstrap.main("uv", root.parent, bins, "0.2.7", data, "dot-bridge-v0.2.7")
     plan = json.loads((stage / "plan.json").read_bytes())
     assert plan["new"] != old_id
     assert (bins / "dot_bridge.exe").read_text() == "original"
-    assert (bins / "dot-bridge.exe").read_text() == "0.2.6"
+    assert (bins / "dot-bridge.exe").read_text() == "0.2.7"
     for prefix in (root, old_prefix):
         assert (prefix / "Lib/site-packages/_dot_bridge_publication.py").read_text() == Path(
             bootstrap.__file__
@@ -90,7 +90,7 @@ def test_retarget_verified_022_transaction(pending, monkeypatch):
     held.clear()
     bootstrap.resume_publication(root, bins, plan["new"])
     assert not stage.exists()
-    assert all((bins / n).read_text() == "0.2.6" for n in bootstrap.NAMES)
+    assert all((bins / n).read_text() == "0.2.7" for n in bootstrap.NAMES)
     monkeypatch.setattr(bootstrap, "folder_busy", lambda folder, _: [42] if folder == old_prefix.parents[1] else [])
     bootstrap.retire(root, bins, uninstall=True)
     assert old_prefix.is_dir()
@@ -110,11 +110,46 @@ def test_preview_reports_live_holders_and_selection(pending, monkeypatch):
     rows = '"ProcessId","ParentProcessId","Name"\n"21","42","dot_bridge.exe"\n"22","42","dot_bridge.exe"\n"42","0","editor.exe"'
     monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess([], 0, rows))
     before = {p: p.read_bytes() for p in stage.iterdir() if p.is_file()}
-    report = updater.publication_preview(updater.pending_launchers(prefix), bins, "dot-bridge-v0.2.6", install=True)
+    report = updater.publication_preview(updater.pending_launchers(prefix), bins, "dot-bridge-v0.2.7", install=True)
     assert report["launchers"] == {"dot_bridge.exe": {"editor.exe": 1}}
-    assert "dot-bridge-v0.2.6" in report["message"] and "editor.exe (1)" in report["message"]
+    assert "dot-bridge-v0.2.7" in report["message"] and "editor.exe (1)" in report["message"]
     assert "install" in report["message"].lower() and "select" in report["message"].lower()
     assert before == {p: p.read_bytes() for p in before}
+
+
+@pytest.mark.parametrize("held", [["dot_bridge.exe"], []])
+@pytest.mark.parametrize("refusal", [ValueError("The release API is at its hourly limit."), TimeoutError("no answer")])
+def test_preview_names_the_holders_without_an_answer_of_the_release_site(tmp_path, monkeypatch, capsys, held, refusal):
+    from types import SimpleNamespace
+    from dot_bridge import updater
+
+    bins = tmp_path / "bin"
+    receipt = {"tool": {"requirements": [{"name": "dot-bridge"}]}}
+    entry = json.dumps({"install-path": str(bins / "dot_bridge.exe"), "name": "dot_bridge"}).replace('": ', '" = ')
+    (tmp_path / "uv-receipt.toml").write_text(
+        f'[tool]\nrequirements = [{{ name = "{receipt["tool"]["requirements"][0]["name"]}" }}]\nentrypoints = [{entry}]\n'
+    )
+    asked = []
+
+    def release(pin):
+        asked.append(pin)
+        raise refusal
+
+    monkeypatch.setattr(updater, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+    monkeypatch.setattr("dot_bridge.release_layout.os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+    monkeypatch.setattr(updater, "settled_root", lambda retry: tmp_path)
+    monkeypatch.setattr(updater, "pending_launchers", lambda root: asked.append("look") or held)
+    monkeypatch.setattr(updater, "release", release)
+    monkeypatch.setattr("dot_bridge.upgrade_install.holders", lambda target: asked.append("search") or [21, 22])
+    monkeypatch.setattr("dot_bridge.upgrade_install.owner_counts", lambda pids: {"editor.exe": len(pids)})
+    report = updater.update_release(SimpleNamespace(to=None, dry_run=True, keep_gateways=False, unattended=False))
+    # Only a refusal needs this look. With an answer the preview looks later, and a second search takes seconds.
+    assert asked == [None, "look", *["search" for _ in held]] and str(refusal) in report["error"]
+    if held:
+        assert report["publication"]["launchers"] == {"dot_bridge.exe": {"editor.exe": 2}}
+        assert "editor.exe (2)" in report["publication"]["message"]
+    else:
+        assert "publication" not in report
 
 
 @pytest.mark.parametrize("intent", [True, False])
@@ -170,7 +205,7 @@ def test_a_version_query_knows_each_state_of_a_publication(pending, monkeypatch,
     names = [json.loads(plan.read_bytes())["new"]]
     if state == "retargeted by this version":
         with pytest.raises(bootstrap.PublicationDeferred):
-            bootstrap.replace(root, bins, lambda p, b: install(p, b, "0.2.6"), lambda p, b: None, finish=True)
+            bootstrap.replace(root, bins, lambda p, b: install(p, b, "0.2.7"), lambda p, b: None, finish=True)
         names.append(json.loads(plan.read_bytes())["new"])
         assert names[0] != names[1]
     elif state == "without its marker":
@@ -262,7 +297,7 @@ def test_running_base_follows_the_pending_selection_for_a_rollback(pending):
     base = bootstrap.generation(root, name) / "tools/dot-bridge"
     versions = base / VERSIONS
     versions.mkdir()
-    for tag in ("dot-bridge-v0.2.6", "dot-bridge-v0.2.2"):
+    for tag in ("dot-bridge-v0.2.7", "dot-bridge-v0.2.2"):
         (versions / tag).mkdir()
         point(versions, tag)
         assert selected(newest_build(root) / VERSIONS) == tag
@@ -279,7 +314,7 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
         bootstrap.replace(
             root,
             bins,
-            lambda p, b: install_candidate(p, b, "0.2.6"),
+            lambda p, b: install_candidate(p, b, "0.2.7"),
             lambda p, b: bootstrap.install_guard(p, root, bins),
             finish=True,
         )
@@ -294,8 +329,8 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
     monkeypatch.setattr(sys, "prefix", str(base))
     monkeypatch.setattr(distribution.sysconfig, "get_path", lambda key: str(base / "Scripts"))
     monkeypatch.setattr(distribution, "build_commit", lambda: None)
-    monkeypatch.setattr(updater, "__version__", "0.2.6")
-    monkeypatch.setattr(updater, "release", lambda pin: pin or "dot-bridge-v0.2.7")
+    monkeypatch.setattr(updater, "__version__", "0.2.7")
+    monkeypatch.setattr(updater, "release", lambda pin: pin or "dot-bridge-v0.2.8")
     monkeypatch.setattr(updater, "find_uv", lambda: "uv")
     monkeypatch.setattr(updater, "path_launcher", lambda: launcher)
     monkeypatch.setattr(updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=[]))
@@ -337,7 +372,7 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
     contenders = []
 
     def install(folder, command, tree):
-        if not args.dry_run and folder.name == "dot-bridge-v0.2.7":
+        if not args.dry_run and folder.name == "dot-bridge-v0.2.8":
             from concurrent.futures import ThreadPoolExecutor
 
             other = SimpleNamespace(**(vars(args) | {"to": "dot-bridge-v0.2.4"}))
@@ -374,10 +409,10 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
     assert not versions.exists()
     args.dry_run = False
     for pin, expected in (
-        (None, "0.2.7"),
+        (None, "0.2.8"),
         ("dot-bridge-v0.2.4", "0.2.4"),
         ("dot-bridge-v0.2.2", "0.2.2"),
-        ("dot-bridge-v0.2.6", "0.2.6"),
+        ("dot-bridge-v0.2.7", "0.2.7"),
     ):
         args.to = pin
         report = updater.update_release(args)
@@ -430,7 +465,7 @@ def test_pin_keeps_the_publication_aware_updater(pending, monkeypatch):
     target.mkdir(parents=True)
     (target.parent / "current").write_text(target.name)
     (target / "lease").touch()
-    monkeypatch.setattr(dot_bridge, "__version__", "0.2.6")
+    monkeypatch.setattr(dot_bridge, "__version__", "0.2.7")
     monkeypatch.setattr(release_layout, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(release_layout, "has_module", lambda *_: True)
     monkeypatch.setattr(sys, "prefix", str(base))

@@ -68,6 +68,8 @@ class Intent:
     anew: bool = False
     substitute: str = ""
     effort: str = ""
+    codex: bool = False  # A Dot pool went on with Codex credits.
+    attempt: str = ""  # The line of this submission among those that may have run the message.
 
 
 @dataclass(frozen=True)
@@ -85,11 +87,24 @@ class Route:
     open_since: float = 0
     open_clock: dict | None = None
     substituted_for: str = ""
+    attempt: str = ""  # The submission whose turn waits for the results of its calls.
+    codex_at: float = 0  # Last use of Codex credits by a conversation of a Dot pool. 0: it is on Dot.
     placed_at: float = 0  # Last successful finish of a conversation placed from an all-account wait.
 
 
 # 0.1.17 cannot read a row with a field that it does not know. Such a field is stored only when it says something.
-_LATER_FIELDS = {"anew", "open_since", "open_clock", "substitute", "effort", "substituted_for", "placed_at"}
+_LATER_FIELDS = {
+    "codex",
+    "codex_at",
+    "attempt",
+    "anew",
+    "open_since",
+    "open_clock",
+    "substitute",
+    "effort",
+    "substituted_for",
+    "placed_at",
+}
 
 
 def _dump(record: Intent | Route | Health) -> str:
@@ -344,6 +359,8 @@ class Affinity:
                 CREATE INDEX IF NOT EXISTS previous ON routes(scope, response);
                 CREATE INDEX IF NOT EXISTS history ON routes(scope, prefix);
                 CREATE INDEX IF NOT EXISTS expiry ON routes(expires);
+                CREATE INDEX IF NOT EXISTS request_intents ON routes(scope,json_extract(data,'$.intent.fingerprint'))
+                    WHERE json_extract(data,'$.intent.fingerprint') IS NOT NULL;
                 CREATE TABLE IF NOT EXISTS arrivals(
                     scope TEXT, conversation TEXT, received REAL, PRIMARY KEY(scope, conversation));
                 CREATE TABLE IF NOT EXISTS completed(
@@ -405,6 +422,14 @@ class Affinity:
         finally:
             self._writer.release()
 
+    def lookup(self, query, parameters):
+        """A single indexed read on the other payer does not reserve its writer."""
+        try:
+            with closing(sqlite3.connect(self.path, timeout=2)) as db:
+                return db.execute(query, parameters).fetchone()
+        except sqlite3.Error as exc:
+            raise PoolError() from exc
+
     def remember_members(self, members) -> None:
         """A later start needs the account of each home, also if somebody signs it out in between."""
         rows = [(_home(m.profile.codex_home), m.account, m.workspace) for m in members]
@@ -454,6 +479,28 @@ class Affinity:
             new = Health(old.success, until, limits, old.failures + 1)
         db.execute("INSERT OR REPLACE INTO health VALUES (?,?)", (account, _dump(new)))
 
+    @staticmethod
+    def tool_conversation(db, scope, explicit, prefixes, outputs, whole):
+        owner = None
+        # A changed or abbreviated transcript cannot make a live tool pause portable.
+        for start in range(0, len(outputs), 500):
+            chunk = outputs[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                "SELECT DISTINCT conversation,prefix FROM pending JOIN routes USING(scope,conversation) "
+                f"WHERE scope=? AND call IN ({marks})",
+                (scope, *chunk),
+            ).fetchall()
+            if whole:
+                # Each result comes with its call. Under another thread ID, or with an edited history, this is
+                # separate work, and the original pause stays with its owner.
+                rows = [r for r in rows if r[0] == explicit or (not explicit and r[1] in prefixes)]
+            if rows:
+                if len(rows) != 1 or (explicit and explicit != rows[0][0]):
+                    raise PoolError("pool_replay_required")
+                owner = explicit = rows[0][0]
+        return owner
+
     def _resolve(
         self,
         scope: str,
@@ -476,23 +523,7 @@ class Affinity:
                 (now, now - PENDING_TTL_S, IDLE_TTL_S, ENVIRONMENT_IDLE_TTL_S),
             )
             db.commit()
-            # A changed or abbreviated transcript cannot make a live tool pause portable.
-            for start in range(0, len(outputs), 500):
-                chunk = outputs[start : start + 500]
-                marks = ",".join("?" for _ in chunk)
-                rows = db.execute(
-                    "SELECT DISTINCT conversation,prefix FROM pending JOIN routes USING(scope,conversation) "
-                    f"WHERE scope=? AND call IN ({marks})",
-                    (scope, *chunk),
-                ).fetchall()
-                if whole:
-                    # Each result comes with its call. Under another thread ID, or with an edited history, this is
-                    # separate work, and the original pause stays with its owner.
-                    rows = [r for r in rows if r[0] == explicit or (not explicit and r[1] in prefixes)]
-                if rows:
-                    if len(rows) != 1 or (explicit and explicit != rows[0][0]):
-                        raise PoolError("pool_replay_required")
-                    explicit = rows[0][0]
+            explicit = self.tool_conversation(db, scope, explicit, prefixes, outputs, whole) or explicit
             if previous:
                 rows = db.execute(
                     "SELECT conversation FROM routes WHERE scope=? AND response=? LIMIT 2", (scope, previous)

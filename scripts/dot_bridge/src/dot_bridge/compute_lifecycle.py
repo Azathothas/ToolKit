@@ -15,6 +15,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from . import wire
 from . import compute_machine, compute_switch
 from .compute_draft import (
     check_row,
@@ -47,6 +48,7 @@ from .compute_errors import (
     told,
 )
 from .compute_fleet_mark import spare
+from . import compute_record
 from .compute_record import NOTE, clock_text, describe, holder, quiet_deadline, soon_text, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvExpiredError, redact_text
@@ -63,6 +65,10 @@ FAILURES = (Exception,)
 
 class RenewalPrecondition(BridgeError):
     """A local deadline guard prevented renewal."""
+
+
+class RenewalPaused(RenewalPrecondition):
+    """A local rehearsal blocked the service request."""
 
 
 def result(home, worker=None, *, state="observed", reason="lease_observed", launcher=None, profile=None):
@@ -132,12 +138,13 @@ def input_failure(argv, exc):
         out = result(Path.cwd(), state="refused", reason=exc.code)
         out.update(profile=None, next_argv=[launcher_command(), "compute", "--help"])
     out.update(
+        code=exc.code,
         error=redact_text(str(exc)),
         detail=redact_text(str(exc)),
         error_class=classify_failure(exc).value,
         **{
             key: exc.details[key]
-            for key in ("argument", "expected", "pre_admission", "rejected_value")
+            for key in ("argument", "expected", "pre_admission", "rejected_value", "next")
             if key in exc.details
         },
     )
@@ -207,7 +214,17 @@ def lifetime(allocated, ttl, grant, now, *, requested=None):
 def machine_spec(manager, row):
     """The service's specification of this machine. It holds the installer that the machine was made with."""
     env = row["environment_id"]
-    reply = manager.asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
+    observer = getattr(manager, "contract_monitor", None)
+    try:
+        reply = manager.asb.unary(
+            wire.table("asb.methods")["READ_ENVIRONMENT_SPEC"], {"environment_id": env}, timeout=20
+        )
+    except AsbRpcError as exc:
+        if observer:
+            observer.sample(row, failure=exc)
+        raise
+    if observer:
+        observer.sample(row, reply)
     spec = field(reply, "spec")
     # The request names the environment. The reply carries no environment id in the sampled responses
     # (MEASURED 2026-12-18); if one is present it must match. A draft's spec names its own source config and
@@ -222,8 +239,14 @@ def machine_spec(manager, row):
     return spec
 
 
+def spec_grant(spec):
+    for part in wire.value("asb.lease_end_path").split("."):
+        spec = field(spec, re.sub(r"(?<!^)(?=[A-Z])", "_", part).lower())
+    return timestamp(spec)
+
+
 def grant_deadline(manager, row):
-    return timestamp(field(machine_spec(manager, row), "lease_expires_at"))
+    return spec_grant(machine_spec(manager, row))
 
 
 def checkpoint_margin(row):
@@ -677,9 +700,17 @@ def passes(exc, grant):
 def ask_to_renew(manager, row, grant):
     """The request itself, right after the proof that the machine is ours. So a refusal that names neither the account
     nor the machine is one of the moment (RenewalRefused): the lease goes on, and the next try decides."""
+    from .compute_maintenance import paused
+
+    if paused(manager.home, row["compute"].get("generation")):
+        raise RenewalPaused(
+            "An away test paused renewal on this PC. Check the grant with compute back.", code="lease_busy"
+        )
     try:
         manager.asb.unary(
-            "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
+            wire.table("asb.methods")["RESUME_MANAGED_ENVIRONMENT"],
+            {"environment_id": row["environment_id"]},
+            timeout=20,
         )
     except AsbRpcError as exc:
         rpc = str(exc.rpc_code or "").upper()
@@ -759,6 +790,14 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
     from . import compute_revive, lease_space
     from .compute_admission import FAILURES, authority_check, unavailable
 
+    from .compute_maintenance import paused
+
+    if paused(manager.home, worker):
+        if automatic_ahead is not None:
+            return grant
+        raise RenewalPaused(
+            "An away test paused renewal on this PC. Check the grant with compute back.", code="lease_busy"
+        )
     member = row["compute"]
     wall = time.time()
     attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
@@ -825,6 +864,8 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
                 observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
+        if isinstance(exc, RenewalPaused):
+            attempt["dispatched"] = False
         member["renewal"] = {**attempt, "failure_type": type(exc).__name__, "unanswered": unavailable(exc)}
         if passes(exc, grant):
             member["renewal"]["passing"] = True
@@ -1107,7 +1148,7 @@ def parse_until(value):
         return moment.timestamp()
     except (ValueError, OverflowError, OSError) as exc:
         raise BridgeError(
-            "Use a time such as 2026-12-31T18:00 (local time) or 2026-12-31T18:00Z.", code="invalid_input"
+            "Use a time such as 2030-12-31T18:00 (local time) or 2030-12-31T18:00Z (UTC).", code="invalid_input"
         ) from exc
 
 
@@ -1483,7 +1524,7 @@ def maintain(manager, worker, row, *, now=None):
     clock_override = now
     now = time.time() if now is None else now
     member = row["compute"]
-    from .compute_admission import FAILURES, AdmissionEvidence, awaiting_commit, record_failure
+    from .compute_admission import FAILURES, AdmissionEvidence, awaiting_commit, early_route, record_failure
 
     clock = time.time if clock_override is None else lambda: clock_override
     cached = member.get("grant") if "guest_options" in member else None
@@ -1505,6 +1546,20 @@ def maintain(manager, worker, row, *, now=None):
         now = clock()
     away = False
     if "admission" in member:
+        completed = member.get("checks_completed_at") or 0
+        if (
+            member.get("usable_at")
+            and member.get("usable_revision") == member.get("admission_revision", 0)
+            and not member.get("admitted_at")
+            and member.get("admission") == "certifying"
+            and not member.get("replaced")
+            and not member.get("restart")
+            and not member.get("guest_stopped")
+            and (completed < member["usable_at"] or not 0 <= now - completed < KEEP_PASS_S)
+            and time_for_repair()
+        ):
+            # The foreground process ended mid-pass or the completed checks expired. A timer visit owns the same exclusive operation lock.
+            readmit(manager, worker, row)
         if repeats_guest_admission(manager, member, now):
             member["guest_repair_pending"] = True
         elif waits_for_admission(member) and proof_due(member, now):
@@ -1526,6 +1581,7 @@ def maintain(manager, worker, row, *, now=None):
             and member.get("guest_retry", {}).get("at", 0) <= now  # A start that found no network waits.
             and (
                 proof_due(member, now, getattr(manager, "look_closely", False) is True)
+                or (member.get("guest_repair_pending") and early_route(member))  # Logins go on. The checks begin now.
                 or (member.get("relay_due") and not member.get("guest_stopped"))
                 or (member.get("restart") and "guest_options" not in member)
             )
@@ -1542,14 +1598,17 @@ def maintain(manager, worker, row, *, now=None):
 
                 # Authenticate the allocation independently of the supervisor before asking it to repair.
                 try:
-                    proof(manager, worker, row, running=True)
-                    with long_work():  # A guest that is down boots in this call.
-                        observed = compute_guest.seen(manager, worker, row, "up")
-                    previous_route = member.get("guest_route")
-                    compute_guest.record_network(member, observed)
-                    if previous_route != member.get("guest_route"):
-                        manager._store(worker, row)
-                    listener = member.get("ssh") or {}
+                    # The command that restarted it has just proven both, and the admission below asks them again.
+                    proven = member.get("guest_repair_pending") and early_route(member)
+                    listener = observed = member.get("ssh") or {}
+                    if not proven:
+                        proof(manager, worker, row, running=True)
+                        with long_work():  # A guest that is down boots in this call.
+                            observed = compute_guest.seen(manager, worker, row, "up")
+                        previous_route = member.get("guest_route")
+                        compute_guest.record_network(member, observed)
+                        if previous_route != member.get("guest_route"):
+                            manager._store(worker, row)
                     if not member.get("guest_repair_pending") and compute_guest.router_only(listener, observed):
                         compute_guest.follow(member, observed)
                         listener = member["ssh"]
@@ -1718,7 +1777,15 @@ def commit_recovery(manager, worker, row):
     from .compute_session import Restarted
 
     member = row["compute"]
-    if not member.get("recovery_certifying") and not unfinished(row, worker, alone=True):
+    first_pass = (
+        member.get("usable_at")
+        and member.get("usable_revision") == member.get("admission_revision", 0)
+        and member.get("checks_completed_at", 0) >= member["usable_at"]
+        and member.get("admission") == "certifying"
+        and not member.get("admitted_at")
+        and (member.get("refusal") or {}).get("at", 0) < member["checks_completed_at"]
+    )
+    if not first_pass and not member.get("recovery_certifying") and not unfinished(row, worker, alone=True):
         return
     if not 0 <= time.time() - member.get("checks_completed_at", 0) < KEEP_PASS_S:
         # The timer ended right after the pass, for example with the PC. The next visit starts another pass.
@@ -1726,7 +1793,11 @@ def commit_recovery(manager, worker, row):
             manager._store(worker, row)
         return
     try:
-        commit(manager, worker, row)
+        admitted = commit(manager, worker, row)
+        if admitted["compute"].get("admission") == "admitted":
+            from .compute_hooks import run
+
+            run(manager, "after_up", worker, wait=False)
     except FAILURES as exc:
         # A machine that is down or restarted again needs another pass, and that one starts it.
         down = isinstance(exc, Restarted) or reason_of(exc) == "guest_unavailable"
@@ -1803,6 +1874,7 @@ def projection(
     waiting=None,
     folder=None,
     off=None,
+    clone_lookup=None,
 ):
     """One lease for a report. What is the same for all leases of the home can be given: a list reads it once.
 
@@ -1835,6 +1907,13 @@ def projection(
     out["tls"] = compute_tls.report(member)
     if route := member.get("guest_route"):
         out["guest_route"] = {**route, "since": utc(route["since"])}
+    if member.get("usable_at"):
+        start = row.get("create_at") or row.get("created") or member["usable_at"]
+        out["usable_seconds"] = max(0, round(member["usable_at"] - start, 2))
+        out["ready_seconds"] = max(0, round(member["ready_at"] - start, 2)) if member.get("ready_at") else None
+        out["usable_at"] = utc(member["usable_at"])
+        if member.get("ready_at"):
+            out["ready_at"] = utc(member["ready_at"])
     out["guest_name"] = (member.get("uml_identity") or {}).get("name") if "guest_options" in member else None
     if "guest_options" in member:
         out["ssh_target"] = "guest"
@@ -1931,6 +2010,10 @@ def projection(
         out["warning"] = " ".join(filter(None, (str(replaced_error(member)), out.get("warning"))))
     if compute_switch.is_off(home) if off is None else off:
         out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
+    from .compute_replace_plan import clone_notice
+
+    if message := clone_notice(home / ".dot_bridge" / "env", member, clone_lookup):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), message)))
     if row.get("state") == "running" and (message := publication_notice(row, waiting=waiting or waiting_launcher)):
         out["timer_publication"] = message
         out["warning"] = " ".join(filter(None, (out.get("warning"), message)))
@@ -1949,6 +2032,11 @@ def projection(
 
         out.update(old_status(member))
         out["warning"] = " ".join(filter(None, (out.get("warning"), out["old_notice"])))
+    if member.get("pc_hooks"):
+        from .compute_hooks import warnings
+
+        if notes := warnings(member):
+            out["warning"] = " ".join(filter(None, (out.get("warning"), *notes)))
     out["checkpoint"] = member.get("checkpoint")
     if (
         row["compute"].get("replaced")
@@ -2088,7 +2176,8 @@ STATUS_TIMES = (
 
 
 def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=False, saved_source=None):
-    report, code = _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
+    observed_spec = []
+    report, code = _command(manager, action, worker, dry_run, visible, skip_copy, saved_source, observed_spec)
     if action == "status":
         # Not in `projection`: `compute top` reads it for each lease and loads nothing of the guest.
         from .compute_guest import ANOTHER_VERSION, of_another_version
@@ -2108,6 +2197,11 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             if row := manager.record(handle):
                 report.update(pause_window(manager.home, handle, row, grant, time.time()))
             report.update(pause_summary([report], report.get("name") or worker))
+        if observed_spec:
+            from .compute_spec import differs
+
+            saved = observed_spec[0]
+            report["machine_spec"] = dict(source=saved["source"], sha256=saved["sha256"], differs=differs(saved))
         for key in STATUS_TIMES:
             value = report.get(key)
             if isinstance(value, str) and value.endswith("Z"):
@@ -2117,7 +2211,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
     return report, code
 
 
-def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source):
+def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source, observed_spec=None):
     from .compute_session import GUEST_NAME, SUFFIX, resolve_handle, valid_alias
 
     if isinstance(worker, str) and (
@@ -2186,6 +2280,8 @@ def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
             return out, int(action == "checkpoint")
         check_row(manager, worker, row)
         out = projection(manager.home, worker, row)
+        if action == "status" and observed_spec is not None and (saved := row["compute"].get("machine_spec")):
+            observed_spec.append(saved)
         if action == "status" and out.get("quiet_until"):
             out["reason"] = "lease_quiet"
             return out, 0
@@ -2193,7 +2289,16 @@ def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
             if action == "down":
                 # Said first: a repair or copy that runs now sees it at its next step and gives the lease free.
                 request_retirement(manager, worker, skip_copy, saved_source=saved_source)
-            with warn_during_command(manager, worker), operation(manager, worker, action=ACTION_WORK[action]):
+            work = operation(manager, worker, action=ACTION_WORK[action])
+            if action == "down":
+                from .compute_draft import side_lock
+
+                work = compute_record.before_the_timer(
+                    work,
+                    side_lock(manager, worker, "first", 0),
+                    lambda text: print(f"dot_bridge compute down: {text}", file=sys.stderr, flush=True),
+                )
+            with warn_during_command(manager, worker), work:
                 row = manager.record(worker)
                 if row is None:
                     out.update(state="refused" if action == "checkpoint" else "released", reason=NO_ACTIVE_RECORD)

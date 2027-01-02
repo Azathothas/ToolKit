@@ -11,7 +11,20 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from test_limit_wait import CAP, PATH, clients, clock, completed, h, held, person, pooled, until, waits  # noqa: F401
+from test_limit_wait import (  # noqa: F401
+    CAP,
+    PATH,
+    clients,
+    clock,
+    completed,
+    h,
+    held,
+    never_idle,
+    person,
+    pooled,
+    until,
+    waits,
+)
 from test_provider_bridge import EXEC_INPUT, follow_up
 from test_worker_plane import tool_req
 
@@ -58,6 +71,7 @@ def test_a_new_request_does_not_test_a_closed_account(h, clock, monkeypatch, tmp
 
 @pytest.mark.parametrize("managed", [False, True])
 def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path, managed):  # noqa: F811
+    never_idle(monkeypatch)
     from provider_harness import TOKEN
     from dot_bridge import gateway
 
@@ -261,6 +275,7 @@ def test_the_old_turn_ends_when_its_tool_result_moves(h, clock, monkeypatch, tmp
 
 def test_who_waits_longest_gets_the_next_place(h, clock, monkeypatch, tmp_path):  # noqa: F811
     """A waiting request lost three places in a row to clients that came later."""
+    never_idle(monkeypatch)
     from dot_bridge import gateway_share
 
     clock.return_value = time.time()
@@ -291,6 +306,7 @@ def test_who_waits_longest_gets_the_next_place(h, clock, monkeypatch, tmp_path):
 
 
 def test_a_client_that_left_holds_nobody_up(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    never_idle(monkeypatch)
     import httpx
     from provider_harness import TOKEN
 
@@ -563,6 +579,7 @@ def test_picker_fetches_from_open_members_only(h, clock, monkeypatch, tmp_path):
 
 
 def test_raised_account_cap_wakes_the_queue_before_the_old_recheck(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    never_idle(monkeypatch)
     clock.return_value = time.time()
     monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 60)
     _, served = pooled(h, monkeypatch, tmp_path)

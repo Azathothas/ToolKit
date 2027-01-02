@@ -10,16 +10,21 @@ from unittest.mock import Mock
 
 import pytest
 from provider_harness import ANSWER_S
-from test_limit_wait import PATH, clock, h, pooled, until  # noqa: F401
+from test_limit_wait import PATH, clock, h, never_idle, pooled, until  # noqa: F401
 from test_worker_plane import done, notif, tool_req
 
 from dot_bridge import cli, codex_limits, gateway, replay
-from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
+from dot_bridge.asb import RPC_METHODS
 from dot_bridge.errors import BridgeError
 from dot_bridge.gateway_share import CODEX, Shares
 from dot_bridge.machine_link import read_json
 
 CODEX_MODEL, DOT_MODEL = "gpt-6.3-astra", "gpt-6.2-sol"
+
+
+def quota_end(thread, turn):
+    error = {"codexErrorInfo": {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"}, "message": "limit"}
+    return [notif("turnCompleted", threadId=thread, turn={"id": turn, "status": "TURN_STATUS_FAILED", "error": error})]
 
 
 @pytest.fixture
@@ -55,8 +60,7 @@ def reserve(h, clock, monkeypatch, tmp_path):  # noqa: F811
         credits = "codex" if thread in started else "dot"
         turns.append((names[thread], credits))
         if credits == "codex" and names[thread] in full or credits == "dot" and limited[names[thread]]:
-            info = {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"}
-            return [_unwrap_asb_error(RPC_METHODS["ATTACH"], None, {"codexErrorInfo": info, "message": "limit"})]
+            return quota_end(thread, turn)
         return [
             notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="OK", itemId="m"),
             done(thread, turn),
@@ -73,7 +77,7 @@ def reserve(h, clock, monkeypatch, tmp_path):  # noqa: F811
             for t in items
         ]
         body = dict(model=model, input=rows, **({"tools": tools} if tools else {}))
-        return h.post(PATH, body, {"thread-id": thread})
+        return h.post(PATH, body, {"thread-id": thread, "x-dot-bridge-limit-wait": "0"})
 
     return SimpleNamespace(h=h, ask=ask, turns=turns, full=full, limited=limited, shares=Shares(h.home))
 
@@ -136,7 +140,8 @@ def test_the_reply_to_the_first_request_gets_lost(reserve, monkeypatch, taken):
     assert seen[-1][0] in (200, 409), seen
 
 
-def test_three_conversations_at_a_time_over_all_accounts(reserve):
+def test_three_conversations_at_a_time_over_all_accounts(reserve, monkeypatch):
+    never_idle(monkeypatch)
     reserve.shares.set(*CODEX, 3, None)
     replies = [reserve.ask(f"worker {n}") for n in range(4)]
     assert [r.status_code for r in replies] == [200, 200, 200, 429]
@@ -149,11 +154,16 @@ def test_three_conversations_at_a_time_over_all_accounts(reserve):
     assert reserve.ask("worker 0", items=("hello", replies[0].json()["output"][-1], "go on")).status_code == 200
 
 
-@pytest.mark.parametrize("runs", [True, False], ids=["a command runs", "it has answered"])
-def test_a_place_is_free_a_minute_after_the_answer(reserve, monkeypatch, runs):
-    """Five workers shared three places. Two waited a quarter of an hour for places of workers that had finished."""
+@pytest.mark.parametrize("state", ["a command runs", "it has answered", "nobody knows"])
+def test_a_place_is_free_after_the_answer(reserve, monkeypatch, state):
+    """Five workers shared three places. Two waited a quarter of an hour for places of workers that had finished.
+
+    Without a proof of the end the place is free a minute later. With one it is free as soon as somebody needs it."""
     from dot_bridge import gateway_share
 
+    runs = state == "a command runs"
+    if state == "nobody knows":
+        never_idle(monkeypatch)
     reserve.shares.set(*CODEX, 1, None)
     if runs:
         answer = reserve.h.asb.script
@@ -169,6 +179,9 @@ def test_a_place_is_free_a_minute_after_the_answer(reserve, monkeypatch, runs):
     if not runs:
         ended(reserve.shares)
     refused = reserve.ask("second")
+    if state == "it has answered":
+        assert refused.status_code == 200
+        return
     # The client waits as long as it is told, and the place can be free much earlier.
     assert refused.status_code == 429 and 0 < int(refused.headers["retry-after"]) <= 60
     # A command can run for hours. Its turn is open all the time.
@@ -200,6 +213,7 @@ def test_a_clock_that_goes_back_keeps_no_place_for_ever(reserve, monkeypatch, ba
     """A finished conversation kept its place for as long as the clock had gone back."""
     from dot_bridge import gateway_share
 
+    never_idle(monkeypatch)
     wall = Clock(monkeypatch)
     reserve.shares.set(*CODEX, 1, None)
     assert reserve.ask("first").status_code == 200
@@ -253,7 +267,11 @@ def test_a_turn_holds_its_place_as_long_as_it_runs(reserve, monkeypatch, left):
 
     def ask(number, patience):
         body = dict(model=CODEX_MODEL, stream=True, input=[dict(type="message", role="user", content="hello")])
-        headers = {"Authorization": f"Bearer {TOKEN}", "thread-id": f"worker {number}"}
+        headers = {
+            "Authorization": f"Bearer {TOKEN}",
+            "thread-id": f"worker {number}",
+            "x-dot-bridge-limit-wait": "0",
+        }
         try:
             with httpx.stream("POST", reserve.h.base + PATH, json=body, headers=headers, timeout=patience) as reply:
                 end = time.monotonic() + patience
@@ -326,8 +344,9 @@ def test_the_place_of_a_dead_gateway_ends_after_one_period(tmp_path):
     assert not list((tmp_path / ".dot_bridge").glob("gateway-run-*"))
 
 
-def test_a_conversation_that_changes_its_model_changes_who_pays(reserve):
+def test_a_conversation_that_changes_its_model_changes_who_pays(reserve, monkeypatch):
     """Each request pays for itself, by the model that it names. The history goes to a new worker."""
+    never_idle(monkeypatch)
     dot = reserve.ask("one", DOT_MODEL)
     assert dot.status_code == 200 and dot.headers["x-dot-bridge-billing"] != "codex"
     history = ("hello", dot.json()["output"][-1], "go on")
@@ -448,6 +467,7 @@ def machine_stream(reserve, name):
 
 
 def test_machine_stream_waits_in_order(reserve, monkeypatch):
+    never_idle(monkeypatch)
     from test_limit_wait import clients, held
     from test_provider_bridge import completed
 
@@ -481,6 +501,7 @@ def test_a_wait_for_the_client_share_is_no_wait_for_all_accounts(reserve, monkey
     from test_provider_bridge import completed
     from dot_bridge.http_server import load_token_file
 
+    never_idle(monkeypatch)
     token = tmp_path / "first.token"
     token.write_text(TOKEN)
     monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.25)
@@ -516,7 +537,8 @@ def test_machine_stream_does_not_wait_for_closed_codex_places(reserve, until):
     assert reply.headers["x-codex-promo-message"] == error["message"].rstrip(".")
 
 
-def test_machine_stream_deadline_and_disconnect(reserve):
+def test_machine_stream_deadline_and_disconnect(reserve, monkeypatch):
+    never_idle(monkeypatch)
     import httpx
     from provider_harness import TOKEN, sse_events
     from test_limit_wait import waits
@@ -535,7 +557,7 @@ def test_machine_stream_deadline_and_disconnect(reserve):
         "POST", reserve.h.base + PATH, headers=headers, json=dict(model=CODEX_MODEL, input="hello", stream=True)
     ) as stream:
         assert stream.status_code == 200
-        assert waits(reserve.h)
+        until(lambda: waits(reserve.h))
 
     def departed():
         with reserve.shares.transaction() as db:
@@ -871,7 +893,7 @@ def test_woken_stream_keeps_waiting_when_pool_slots_are_taken(reserve, tmp_path,
         held(reserve.h, stream)
         with router._condition:
             for load in router._load.values():
-                load.running = router._capacity
+                load.running = router._slots(None)
         for row in codex_limits.refusals():
             codex_limits.clear(row["ref"], True)
         until(lambda: stream.done() or any(w.attempts for w in reserve.h.server.state.limit_waits._waiting))

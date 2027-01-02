@@ -67,6 +67,7 @@ from .exec_store import (
     get_command_output,
     summarize_agents,
 )
+from .mcp_message import drop_output, refusal, valid_id
 from .profiles import ProfileContext
 from .redaction import protect_tool, tool_error
 from .registry import failure_for
@@ -85,6 +86,7 @@ from .ws import DotsWsClient, wait_for_dot_reply
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+MAX_RESULT_CHARS = 100_000
 STDIO_WORKERS = 16
 STDIO_WAIT_WORKERS = 8
 
@@ -110,6 +112,7 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "compute_job",
         "compute_push",
         "compute_pull",
+        "compute_away",
         "compute_extend",
         "compute_down",
         "compute_checkpoint",
@@ -118,6 +121,15 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "env_pull",
     }
 )
+# They move files of the computer that runs the server, and only below one folder of it.
+FILE_TOOLS = frozenset({"dot_upload_file", "dot_download_file", "compute_push", "compute_pull", "env_push", "env_pull"})
+
+
+def files_off(http: bool) -> str:
+    """The option that decides. Over stdio the folder is the working directory unless they are disabled."""
+    return "no --allowed-file-root" if http else "--disable-file-tools"
+
+
 # worker_close and worker_send(interrupt) act only on the caller's own workers (ownership is enforced), so a
 # remote client can always clean up after itself; they are not gated.
 
@@ -438,6 +450,8 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
         if spec.name == "dot_supervise" and not supervise:
             continue
         description = spec.description
+        if not workspace and spec.name in FILE_TOOLS:
+            description = f"Disabled ({files_off(http)})."
         properties = spec.properties
         if http and spec.name in ("worker_spawn", "dot_project_run", "dot_project_fanout"):
             properties = dict(properties)
@@ -522,7 +536,10 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                     return {**field, "properties": {k: compact(v) for k, v in field["properties"].items()}}
                 return field
 
+            full = properties
             properties = {name: compact(field) for name, field in properties.items()}
+            if spec.name == "worker_wait":  # An empty list waits for nothing, and nobody guesses the end.
+                properties["names"].update({k: full["names"][k] for k in ("minItems", "maxItems")})
         tools.append(
             {
                 "name": spec.name,
@@ -597,8 +614,12 @@ class McpDispatcher:
         codex_default_effort: str | None = None,
         fork_seed: str | None = None,
     ) -> None:
-        if not 1 <= max_wait_seconds <= agent_spec.WAIT_CAP_LIMIT_S or not 1 <= max_result_chars <= 100000:
-            raise ValidationError("Expected max_wait_seconds 1..120 and max_result_chars 1..100000.")
+        for option, value, most in (
+            ("--max-wait-seconds", max_wait_seconds, agent_spec.WAIT_CAP_LIMIT_S),
+            ("--max-result-chars", max_result_chars, MAX_RESULT_CHARS),
+        ):
+            if not 1 <= value <= most:
+                raise ValidationError(f"{option} must be from 1 to {most}, not {value}.")
         route_context = profile_ctx
         self.profiles = profiles or {}
         self._max_wait = min(max_wait_seconds, agent_spec.DEFAULT_WAIT_S)
@@ -884,8 +905,10 @@ class McpDispatcher:
 
     @staticmethod
     def _request_key(request_id: Any, scope: str) -> str:
-        if type(request_id) not in (str, int):
+        if not valid_id(request_id):
             raise ValidationError("Request ID must be a string or integer.")
+        if isinstance(request_id, float):
+            request_id = int(request_id)
         if not scope and isinstance(request_id, int):
             return str(request_id)
         return json.dumps([scope, request_id], separators=(",", ":"))
@@ -895,7 +918,7 @@ class McpDispatcher:
     ) -> int | None:
         """Return None for no live call, zero on cancellation or the rate-limit delay."""
         # IDs can be reused once an RPC returns. Never look up detached jobs by RPC ID.
-        if type(request_id) not in (int, str):
+        if not valid_id(request_id):
             return None
         key = self._request_key(request_id, scope)
         with self._inflight_lock:
@@ -1001,6 +1024,8 @@ class McpDispatcher:
         method = msg.get("method")
         has_id = "id" in msg
         req_id = msg.get("id")
+        if has_id and (refused := refusal(msg)):
+            return _rpc_error(*refused)
         if not isinstance(method, str) or not method:
             if has_id:
                 return _rpc_error(req_id, -32600, "Invalid Request: missing string method.")
@@ -1065,7 +1090,9 @@ class McpDispatcher:
                 finally:
                     self.finish_tool(request)
             else:
-                return _rpc_error(req_id, -32601, f"Method not found: {method}")
+                return _rpc_error(
+                    req_id, -32601, f"Method not found: {method}. This server has tools/list and tools/call."
+                )
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
         except CancelledError:
             return _rpc_error(req_id, -32800, "Request cancelled by client.")
@@ -1150,7 +1177,9 @@ class McpDispatcher:
         name = params.get("name")
         if name == "dot_supervise" and not self._supervise_enabled(profile_override):
             raise ValidationError("Unknown tool: 'dot_supervise'. Check tools/list.")
-        if not isinstance(name, str) or name not in self._tools:
+        if not isinstance(name, str) or not name:
+            raise ValidationError("tools/call needs the name of a tool as a string. tools/list has the names.")
+        if name not in self._tools:
             from .new_names import tool_hint
 
             raise ValidationError(f"Unknown tool: {name!r}." + (tool_hint(name) or " Check tools/list."))
@@ -1185,10 +1214,6 @@ class McpDispatcher:
                 raise ValidationError("Invalid arguments for dot_supervise.")
 
         spec = self._tools[name]
-        for req_field in spec.required:
-            if req_field not in arguments or arguments[req_field] is None:
-                raise ValidationError(f"Missing required argument {req_field!r} for tool {name}.")
-
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
         progress_token = meta.get("progressToken")
         if type(progress_token) not in (str, int, float):
@@ -1223,6 +1248,11 @@ class McpDispatcher:
         )
 
         try:
+            # An answer of the tool, like every other wrong argument: a model reads that and can repair its call, and
+            # clients may keep a protocol error from it (MCP 2025-11-25, tools, "Error Handling").
+            for req_field in spec.required:
+                if req_field not in arguments or arguments[req_field] is None:
+                    raise ValidationError(f"Missing required argument {req_field!r} for tool {name}.")
             if name == "worker_wait" and "timeout_s" in arguments:
                 arguments = dict(arguments)
                 seconds = arguments.pop("timeout_s")
@@ -1257,7 +1287,11 @@ class McpDispatcher:
             if name == "worker_result":
                 # The result reader checks bounds against the selected turn and reports its length.
                 properties = {**properties, "offset": {"type": "integer"}, "limit": {"type": "integer"}}
-            check(arguments, {"type": "object", "properties": properties, "additionalProperties": False})
+            if name.startswith("env_") and "target" in properties:
+                _env_limits.allow(arguments.get("target"), name.removeprefix("env_"))
+            # The listing leaves this one out (advertisements), so a refusal does not offer it.
+            hidden = ("workspace_root",) if http_client is not None and self.allowed_file_root is None else ()
+            check(arguments, {"type": "object", "properties": properties, "additionalProperties": False}, hidden=hidden)
             if name == "dot_delegate" and arguments.get("mode", "room") == "subagent" and "dot" in arguments:
                 raise ValidationError("dot applies only to room mode.")
             if name == "dot_delegate" and arguments.get("mode", "room") == "room" and "ephemeral" in arguments:
@@ -1468,12 +1502,30 @@ class McpDispatcher:
                 "isError": _reports_failure(name, err_payload),
             }
 
-    def _require_file_root(self, tool_name: str) -> Path:
-        if self.allowed_file_root is None:
+    def _require_file_root(self, tool_name: str, ctx: CallContext) -> Path:
+        http = ctx.http_client is not None
+        state = self._file_tools(http)
+        if state["state"] == "off":
+            recovery = (
+                "Ask the gateway operator to start it with --allowed-file-root DIR."
+                if http
+                else "Name an existing folder there."
+                if self.allowed_file_root
+                else "Start it without that option."
+            )
             raise ValidationError(
-                f"File tool {tool_name!r} is disabled (no --allowed-file-root configured on this server)."
+                f"{tool_name} is disabled on this server ({state['reason']}). {recovery}", code="file_tools_disabled"
             )
         return self.allowed_file_root
+
+    def _file_tools(self, http: bool) -> dict[str, str]:
+        """Where a path of an upload has to be. A client of a gateway gets no path of that computer."""
+        if self.allowed_file_root is None:
+            return {"state": "off", "reason": files_off(http)}
+        root = {} if http else {"root": str(self.allowed_file_root)}
+        if not self.allowed_file_root.is_dir():
+            return {"state": "off", "reason": "--allowed-file-root names no folder", **root}
+        return {"state": "on", **root}
 
     def _env_tools(self, ro: dict[str, Any], destructive: dict[str, Any]) -> list[ToolSpec]:
         from dataclasses import replace
@@ -1502,6 +1554,8 @@ class McpDispatcher:
                 from .mcp_compute import scope_capability_holders
 
                 scope_capability_holders(self, ctx, result)
+                if "dot_upload_file" in self._tools and not args.get("slot_only"):
+                    result["file_tools"] = self._file_tools(ctx.http_client is not None)
             return result
 
         named = (
@@ -1611,7 +1665,7 @@ class McpDispatcher:
             return b.backend.mark_read(dot_name=args.get("dot"), last_read_at=args.get("last_read_at"))
 
         def h_dot_upload_file(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
-            root = self._require_file_root("dot_upload_file")
+            root = self._require_file_root("dot_upload_file", ctx)
             b = _bundle(args, ctx)
             return b.backend.upload_file(
                 str(args["path"]),
@@ -1621,7 +1675,7 @@ class McpDispatcher:
             )
 
         def h_dot_download_file(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
-            root = self._require_file_root("dot_download_file")
+            root = self._require_file_root("dot_download_file", ctx)
             b = _bundle(args, ctx)
             max_bytes = _as_int(
                 args.get("max_bytes"),
@@ -2199,7 +2253,7 @@ class McpDispatcher:
             ToolSpec(
                 "dot_upload_file",
                 "Upload a local file (within server allowed root) to a Dot room.",
-                {"path": {"type": "string"}, "dot": DOT_PROP, "profile": PROFILE_PROP},
+                {"path": {"type": "string", "minLength": 1}, "dot": DOT_PROP, "profile": PROFILE_PROP},
                 ("path",),
                 write_safe,
                 h_dot_upload_file,
@@ -2646,7 +2700,8 @@ ENV_TARGET_PROPS: dict[str, Any] = {
     "target": {
         "type": "string",
         "enum": ["dot-workspace", "pc"],
-        "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.",
+        # env_access.PC_VERBS. The value stays in every schema: it is an old one, and the refusal says why.
+        "description": "dot-workspace: the Dot's cloud workspace (opt-in). pc: env_status, env_info only.",
     },
 }
 ENV_CAP_PROP = {
@@ -2661,6 +2716,11 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
     from .env_access import _HANDLE, open_target
 
     worker = args.get("worker")
+    if bool(worker) == bool(args.get("target")):
+        raise ValidationError(
+            "Give worker or target, exactly one of them. worker is a lease handle or the name of a worker. "
+            "tools/list shows the values of target for this tool."
+        )
     if worker and not args.get("target") and _HANDLE.fullmatch(worker):
         lease = dispatcher._owned_lease(ctx, worker)
         manager = lease.manager
@@ -3535,6 +3595,7 @@ def run_stdio_server(
             pass
 
     close_reason = None
+    reader_gone = False
     write_lock = threading.Lock()
     # Keep observers runnable even when every general worker is in a slow backend.
     workers = ThreadPoolExecutor(STDIO_WORKERS, thread_name_prefix="mcp-tool")
@@ -3546,7 +3607,7 @@ def run_stdio_server(
     roots_ready.set()
 
     def _send(obj: dict[str, Any]) -> None:
-        nonlocal close_reason
+        nonlocal close_reason, reader_gone
         line = _wire_json(obj) + "\n"
         with write_lock:
             try:
@@ -3555,7 +3616,7 @@ def run_stdio_server(
                     raise OSError("Incomplete MCP response write.")
                 out_stream.flush()
             except (OSError, ValueError) as exc:
-                close_reason = f"standard output failed ({type(exc).__name__})"
+                close_reason, reader_gone = f"standard output failed ({type(exc).__name__})", True
                 raise
 
     def _run_async(parsed: dict[str, Any], request: _ToolRequest) -> None:
@@ -3632,6 +3693,7 @@ def run_stdio_server(
                 and parsed.get("method") == "tools/call"
                 and parsed.get("jsonrpc") in (None, "2.0")
                 and isinstance(parsed.get("params", {}), dict)
+                and valid_id(parsed["id"])
             ):
                 params = parsed.get("params", {})
                 pool = waiters if params.get("name") == "worker_wait" else workers
@@ -3676,11 +3738,13 @@ def run_stdio_server(
         dispatcher._supervise_root = previous_supervise_root
         dispatcher._tools = previous_tools
         dispatcher.close()
+        if reader_gone and stdout is None:  # Only for the stream of this process, never for one of a caller.
+            drop_output(out_stream)
         if sys.stderr is not None:
             try:
                 print(
                     f"MCP server closed: {close_reason or 'standard input reached EOF'}.", file=sys.stderr, flush=True
                 )
             except (OSError, ValueError):
-                pass
+                drop_output(sys.stderr)
     return int(close_reason is not None)

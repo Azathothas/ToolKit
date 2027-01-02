@@ -720,7 +720,7 @@ def member_evidence(home):
     return _state(home, key, WORKER, time.time()) | {"member": key[:16]} if key else {}
 
 
-def admit(home, *, claim=False, dispatch=False):
+def admit(home, *, claim=False, dispatch=False, test_due=None):
     """Reserve a due probe on acquisition and consume it once at turn dispatch."""
     key = scope(home)
     if not key or forced():
@@ -730,6 +730,9 @@ def admit(home, *, claim=False, dispatch=False):
     data = _state(home, key, WORKER, now, row=observed)
     if not blocked(data) and not data.get("probe_due"):
         return
+    if test_due and (data.get("probe_due") or data.get("probe_owner")):
+        test_due()
+        return admit(home)
     token = (_REQUEST.get() or (False, None))[1]
     dispatch_id = secrets.token_hex(16) if dispatch else None
     if dispatch and not token:
@@ -772,6 +775,12 @@ def finish_probe(home, key, dispatch_id):
             return {**row, "probe_finished": True, "probe_until": 0}
 
         _update(home, WORKER, key, finish)
+
+
+def remember_daily_worker(home):
+    """A typed daily refusal ended a worker turn. Test this member before returning to it."""
+    if key := scope(home):
+        _record(home, WORKER, key, time.time(), source="server_notice")
 
 
 def remember_worker(home, error, *, turn=None, key=None):
@@ -1062,6 +1071,9 @@ def snapshot(home, *, now=None, records=None, scope=None, redact_members=False):
 WORKER_PLANES = ("worker", "dot_worker", "dot_worker_shared")
 WINDOW_SECONDS = 86400
 FALLBACK_TOKENS = 500_000_000
+FALLBACK_BASIS = "500M fallback"
+# The smallest window that the service ever served was 65 times as large. Less before a refusal was none.
+FEW_TOKENS = FALLBACK_TOKENS // 100
 # What an estimate and the pairing of its rows look at. Whole rows take about four times the memory of the file.
 ESTIMATE_FIELDS = (
     "ts",
@@ -1226,12 +1238,18 @@ class WorkerUsage:
         if self.start is not None and now >= self.start + WINDOW_SECONDS:
             self.through = max(self.through, self.start + WINDOW_SECONDS)
             self.reset()
-        level = round(statistics.median(self.samples)) if self.samples else FALLBACK_TOKENS
-        percent = 100 * self.tokens / level if self.start is not None else None
+        # The service names no size. It refused two accounts between 437 and 585 million tokens, and each of them once
+        # after many more. So the usual full window counts. A few tokens before a refusal were no window.
+        full = [n for n in self.samples if n >= max(FEW_TOKENS, max(self.samples) / 4)]
+        level = round(statistics.median(full)) if full else FALLBACK_TOKENS
+        beyond = self.start is not None and self.tokens >= level and not self.refused
+        percent = None
+        if self.start is not None:
+            percent = 100.0 if self.refused else min(100.0, 100 * self.tokens / level)
         end = self.start + WINDOW_SECONDS if self.start is not None else None
         empty = None
-        if self.start is not None and self.tokens >= level:
-            empty = now
+        if self.refused or beyond:
+            pass  # It is full, or already larger than usual. Then no pace tells its end.
         elif self.recent:
             eta = now + (level - self.tokens) * 3600 / self.recent
             if eta <= end:
@@ -1247,15 +1265,55 @@ class WorkerUsage:
             estimated_at=_stamp(now),
             tokens_at_refusals=self.samples,
             estimated_limit_tokens=level,
-            limit_basis="profile refusal median" if self.samples else "500M fallback",
+            limit_basis="median of full windows" if full else FALLBACK_BASIS,
             estimated_end_at=_stamp(end),
             estimated_empty_at=_stamp(empty),
+            limit_met=self.refused,
+            beyond_usual_window=beyond,
             last_hour_tokens=self.recent,
             estimated_percent=round(percent, 1) if percent is not None else None,
             warning=threshold is not None,
             warning_threshold=threshold,
             coverage="retained local worker traffic",
         )
+
+
+def clock_text(at):
+    """A moment in UTC, and beside it the time on the clock of this computer if that is another one."""
+    when = datetime.fromtimestamp(at, UTC)
+    here = when.astimezone()
+    text = f"{when:%H:%M} UTC on {when:%Y-%m-%d}"
+    if here.utcoffset():
+        text += f" ({here:%H:%M} here{f' on {here:%Y-%m-%d}' if here.date() != when.date() else ''})"
+    return text
+
+
+def pace_text(usage):
+    """When this window is full at the present pace, in words that nobody takes for a promise."""
+    if usage["limit_met"]:
+        return "The service refused, so this window is full."
+    if usage["beyond_usual_window"]:
+        return "No estimate: this window is already larger than usual and can be full at any time."
+    if at := usage["estimated_empty_at"]:
+        at = datetime.fromisoformat(at).timestamp()
+        return f"Estimate: at the pace of the last hour full at {clock_text(at)}."
+    if usage["last_hour_tokens"]:
+        return "Estimate: at the pace of the last hour this window ends before it is full."
+    return "No estimate: no measured use in the last hour."
+
+
+def pool_full_at(homes):
+    """When the last of these accounts is full at its present pace. None if one of them has no such time."""
+    times = []
+    for home in homes:
+        if blocked(health(home)):
+            times.append(time.time())
+            continue
+        at = repeated_estimate(home)["estimated_empty_at"]
+        if not at:
+            return None
+        times.append(datetime.fromisoformat(at).timestamp())
+    return max(times, default=None)
 
 
 def new_warnings(home, usage, surface):

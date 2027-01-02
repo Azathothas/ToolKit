@@ -278,6 +278,9 @@ def test_only_local_path_options_are_converted():
     out = msys_paths.convert_argv(["--codex-home=/c/h", "install", "--dest", "/c/bin", "--dry-run"], parser)
     assert out == ["--codex-home=C:\\h", "install", "--dest", "C:\\bin", "--dry-run"]
     assert msys_paths.convert_argv(["dot", "upload", "/c/f.txt"], parser) == ["dot", "upload", "C:\\f.txt"]
+    for words in (["compute", "up", "n", "--spec"], ["compute", "apply", "n", "--spec"], ["compute", "spec", "check"]):
+        assert msys_paths.convert_argv([*words, "/c/m.toml"], parser) == [*words, "C:\\m.toml"]
+        assert msys_paths.convert_argv([*words, "named"], parser) == [*words, "named"]
     assert msys_paths.convert_argv(["--no-such-flag", "/c/x"], parser) == ["--no-such-flag", "/c/x"]
     with pytest.raises(ValidationError):
         msys_paths.convert_argv(["--codex-home", "/home/user/.codex", "profiles"], parser)
@@ -294,6 +297,7 @@ def test_every_path_like_option_is_classified():
         "root_only",
         "data_dir",
         "path",
+        "file",  # compute spec show --file has no value
     }  # remote paths, ids, flags; `path` is per command
     found: set[str] = set()
 

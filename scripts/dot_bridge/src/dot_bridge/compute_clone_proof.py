@@ -47,11 +47,26 @@ def compare(source, copied, fresh, destination, other):
         "machine identity excluded",
         TRANSFER_REASON,
         "secret excluded",
+        "empty container storage excluded",
+        "container images already on destination",
         "private clone staging excluded",
         "destination login preserved",
     }
+    baselines = {
+        engine: store["graph"]
+        for engine, store in source["containers"].items()
+        if engine in ("podman", "podman_root")
+        and store.get("graph")
+        and not store["containers"]
+        and not store["volumes"]
+        and set(store["images"]) <= set(other["containers"].get(engine, {}).get("images", []))
+    }
     for row in source["files"]:
         name = row["path"]
+        if row["reason"] == "container storage needs an application backup" and any(
+            (name + "/").startswith(graph + "/") for graph in baselines.values()
+        ):
+            row = dict(row, reason="container images already on destination")
         examined.add(name)
         account = name in ACCOUNTS
         if account or row["reason"] in planned:
@@ -94,7 +109,7 @@ def compare(source, copied, fresh, destination, other):
         if any(record not in other[field] for record in source[field]):
             differences.append(field)
     for engine, store in source["containers"].items():
-        if any(store.values()):
+        if any(store.values()) and engine not in baselines:
             differences.append(engine + " container data needs verification")
     unknown = sorted(set(source["unknown"]) | set(other["unknown"]))
     state = "unverified" if differ or missing or missing_packages or differences or unknown else "verified"

@@ -9,6 +9,7 @@ An update replaces the program while the timer runs. The timer notices that, end
 starts the new program. If that one does not come, the old one goes on.
 """
 
+import math
 import os
 import re
 import subprocess
@@ -21,7 +22,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from .windows_console import NO_WINDOW
-from . import __version__, compute_record
+from . import __version__, compute_notify, compute_record
 from .auth import AuthManager
 from .compute_record import HandedOver, clock_text, describe, holder, leaving, noted
 from .diagnostic_state import auth_stamp, revoked_sign_in
@@ -57,6 +58,52 @@ HAND_OVER_AGAIN_S = 300
 _in_timer = False
 
 
+MARK_S = 60  # The mark of the last pass goes to the disk at most so often while nothing changes.
+
+
+def pause_path(home):
+    return home / ".dot_bridge/env/away-test.json"
+
+
+def pause_mark(home):
+    """A dead client, a changed PC clock or a broken mark must never disable renewal indefinitely."""
+    import json
+    from .fileio import read_shared
+
+    if home is None:
+        return None
+    try:
+        path = pause_path(home)
+        if not path.is_file():
+            return None
+        from .codex_limits import _boot
+        from .podssh_pool import alive as owner_alive
+
+        mark = json.loads(read_shared(path))
+        start, tick, end = mark["start"], mark["tick"], mark["end"]
+        if (
+            math.isfinite(start)
+            and math.isfinite(end)
+            and start <= time.time() < end
+            and 0 <= time.monotonic() - tick < end - start
+            and isinstance(mark["handles"], list)
+            and type(mark["pid"]) is int
+            and 0 < mark["pid"] < 2**32
+            and type(mark["birth"]) in (int, float)
+            and mark["boot"] == _boot()
+            and owner_alive((mark["pid"], mark["birth"]))
+        ):
+            return mark
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        pass
+    return None
+
+
+def paused(home, worker):
+    mark = pause_mark(home)
+    return mark is not None and worker in mark["handles"]
+
+
 def timer_lock(home):
     return compute_record.LeaseFileLock(
         str(home.resolve() / ".dot_bridge/env/compute-timer.lock"), timeout=0, mode=0o600
@@ -72,6 +119,24 @@ def alive(home):
             return False
     except Timeout:
         return True
+
+
+def looked_after(manager, row):
+    """A live timer visits this lease, so the unasked check of a server adds nothing but a taken lock and a changed
+    record. The visit of the timer is the same one (_check_lease) and can do more. A timer that hangs, or one of an
+    older build that cannot look, does not tick. A lease that retires is everybody's work, as before."""
+    from .compute_admission import timer_check, timer_leases
+    from .compute_draft import other_build
+
+    member = row.get("compute")
+    if row.get("state") != "running" or not isinstance(member, dict) or "admission" not in member or other_build(row):
+        return False
+    try:
+        # Whether the tick came after the last checks matters for an admission (R8), not here.
+        seen = {**member, "checks_completed_at": 0}
+        return alive(manager.home) and timer_check(seen, row, leases=timer_leases(manager))["ok"]
+    except (BridgeError, OSError, KeyError, TypeError, ValueError, Timeout):
+        return False
 
 
 def living(home, check=None):
@@ -140,6 +205,13 @@ def publication_notice(row, check=None, *, waiting=waiting_launcher):
     return f"The update is waiting to replace the launcher. {effect} {action}"
 
 
+def last_visit(row):
+    member = row["compute"]
+    timer = member.get("timer") or {}
+    marks = (timer.get("last_tick"), timer.get("noted_at"), member.get("checks_completed_at"), row.get("create_at"))
+    return max((m for m in marks if isinstance(m, (int, float))), default=0)
+
+
 def held(home, row, name):
     """Why nobody looks after this machine although a timer runs, and what helps. Or None.
 
@@ -148,10 +220,7 @@ def held(home, row, name):
     from .compute_admission import R8_WAIT_S
     from .compute_draft import SCHEMA
 
-    member = row["compute"]
-    timer = member.get("timer") or {}
-    marks = (timer.get("last_tick"), timer.get("noted_at"), member.get("checks_completed_at"), row.get("create_at"))
-    last = max(mark or 0 for mark in marks)
+    last = last_visit(row)
     if row.get("state") != "running" or not last or time.time() - last < R8_WAIT_S or not alive(home):
         return None
     note = holder(timer_lock(home).lock_file)
@@ -183,6 +252,20 @@ def lock_holder(home):
     return f"Process {note['pid']} holds compute-timer.lock since {clock_text(note['since'])} and has not visited this lease yet"
 
 
+def visit_mark(row, now):
+    """When the timer last worked on this lease itself. A renewal or an overdue note is no such proof: both can arrive
+    while the visit is stuck. A failed check or a busy work lock is one."""
+    timer = row["compute"].get("timer")
+    if not isinstance(timer, dict):
+        return None
+    marks = [timer.get("last_tick")]
+    for key, field, value in (("failed", "step", "check"), ("skipped", "reason", "lease_busy")):
+        note = timer.get(key)
+        if isinstance(note, dict) and note.get(field) == value:
+            marks.append(note.get("at"))
+    return max((m for m in marks if isinstance(m, (int, float)) and m <= now), default=None)
+
+
 def silent(home, rows, *, progress=None):
     """Return the live timer and generations for which it has no recent evidence of a visit."""
     from .compute_draft import service_time
@@ -200,15 +283,7 @@ def silent(home, rows, *, progress=None):
             continue
         if (quiet := compute_record.quiet_deadline(member)) and quiet > service_time(now):
             continue
-        marks = [row.get("create_at"), row.get("created"), member.get("checks_completed_at")]
-        # A failed check or a busy work lock is evidence of a visit. A renewal or overdue
-        # note is not: both can arrive while this generation's visit is stuck.
-        timer = timer if isinstance(timer, dict) else {}
-        failed, skipped = timer.get("failed"), timer.get("skipped")
-        if isinstance(failed, dict) and failed.get("step") == "check":
-            marks.append(failed.get("at"))
-        if isinstance(skipped, dict) and skipped.get("reason") == "lease_busy":
-            marks.append(skipped.get("at"))
+        marks = (row.get("create_at"), row.get("created"), member.get("checks_completed_at"), visit_mark(row, now))
         if not any(isinstance(t, (int, float)) and 0 <= now - t <= STALE_S for t in marks):
             missing.append(worker)
     if not missing:
@@ -440,6 +515,10 @@ def before_our_kit(owner):
     """This timer is of a release that does not know the kit of our guests, so it refuses each of them. Any other one
     looks after them, also that of a newer release or of another installation."""
     from .compute_guest import KIT_SINCE
+    from .distribution import running_build
+
+    if owner.get("build") == running_build():
+        return False  # A development build can carry the next kit before the release number changes.
 
     version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(owner.get("version")))
     return bool(version) and tuple(map(int, version.groups())) < KIT_SINCE
@@ -451,7 +530,7 @@ def in_the_way(home, name):
     from .install_mcp import launcher_command
 
     owner = holder(timer_lock(home).lock_file)
-    if not owner or owner.get("action") != "lease timer" or not before_our_kit(owner):
+    if not owner or owner.get("action") != "lease timer" or may_look_after(owner, home) or not before_our_kit(owner):
         return None
     argv = [launcher_command(), "--codex-home", str(home.resolve()), "compute", "autostart", "stop"]
     return (
@@ -681,7 +760,15 @@ def note(manager, worker, **fields):
             if row.get("state") == "starting":
                 return False  # Its creator owns the whole record until the allocation is confirmed.
             timer = row["compute"].get("timer")
-            row["compute"]["timer"] = {**(timer if isinstance(timer, dict) else {}), **fields, "noted_at": time.time()}
+            row["compute"]["timer"] = {
+                **(timer if isinstance(timer, dict) else {}),
+                **fields,
+                **(
+                    {}
+                    if fields.get("skipped", {}).get("reason") == "lease_visit_overdue"
+                    else {"noted_at": time.time()}
+                ),
+            }
             manager._store(worker, row)
             return True
     except (BridgeError, OSError, ValueError):
@@ -747,23 +834,71 @@ class Renewal(threading.Thread):
             left = grant - service_time() if isinstance(grant, (int, float)) else 0
             self.retry_at = time.time() + next_try(delay, left)
             note(manager, self.worker, failed=self.failed)
+            if monitor := getattr(manager, "contract_monitor", None):
+                monitor.failed.set()
 
 
 class Visits:
     """The visits of one timer process. `manager` makes a fresh lease manager for each thread."""
 
-    def __init__(self, manager):
-        self.manager = manager
+    def __init__(self, manager, monitor=None):
+        self.manager, self.monitor = manager, monitor
         self.threads, self.started, self.due, self.failures = {}, {}, {}, {}
         self.renewals, self.calm_at = {}, 0
         self.ended = {}  # The looks at machines whose lease ended (compute_revive).
         self.progress = {}
+        self.last_look = self.written_look = None  # See mark_look.
         self.home = None  # Known since the first look at the leases.
         self.looked = {}
         self.asked = set()  # Leases whose connection ended just now (look_soon).
         self.next_comparison = 0.0
         self.outage = None  # Since when the service restarts machines of this home, one after the other.
         self.signed_out = {}  # Leases that wait for a new sign-in: the auth.json that the service refused.
+
+    def mark_look(self, leases, now):
+        """Keep the last view before a gap, also if the timer runs again before `compute back`.
+
+        Written when the leases or a grant changed or a gap begins, and otherwise once in MARK_S, because each write
+        goes to the disk. This process knows its own last pass, and a later one only what was written."""
+        import json
+        from .compute_draft import service_time
+        from .compute_session import alias_of
+        from .fileio import atomic_write_text, read_shared
+
+        if not leases or not self.home:
+            return
+        path = self.home / ".dot_bridge/env/last-look.json"
+        if not path.parent.is_dir():
+            return
+        if self.last_look is None:
+            self.last_look = {}
+            with suppress(OSError, ValueError, RecursionError):
+                saved = json.loads(read_shared(path))
+                if isinstance(saved, dict) and type(saved.get("local")) in (int, float):
+                    self.last_look = dict(saved, within=MARK_S + PASS_S)
+        previous = self.last_look
+        machines = {}
+        for handle, row in leases.items():
+            member = row["compute"]
+            if row.get("state") == "running":
+                machines[handle] = dict(name=alias_of(member) or handle, grant=member.get("grant"))
+        mark = dict(local=now, at=service_time(now), machines=machines, within=PASS_S)
+        if previous:
+            # Allow a delayed pass. A timer that missed three turns may have slept.
+            if now - previous["local"] > previous["within"] + 2 * PASS_S or now < previous["local"]:
+                mark["before"] = {k: v for k, v in previous.items() if k != "before"}
+            elif "before" in previous:
+                mark["before"] = previous["before"]
+        self.last_look = mark
+        written = self.written_look
+        if (
+            written
+            and 0 <= now - written["local"] < MARK_S
+            and all(written.get(key) == mark.get(key) for key in ("machines", "before"))
+        ):
+            return
+        atomic_write_text(path, json.dumps(mark, separators=(",", ":")), private=True)
+        self.written_look = mark
 
     def leases(self, records=None):
         from .compute_draft import other_build
@@ -794,6 +929,9 @@ class Visits:
     def begin_renewals(self, leases, now):
         """Begin the ones whose turn it is. All of them are due already, hours before the end of their grants."""
         from .compute_draft import service_time
+
+        if mark := pause_mark(self.home):
+            leases = {k: v for k, v in leases.items() if k not in mark["handles"]}
 
         def left(row):
             grant = row["compute"].get("grant")
@@ -899,6 +1037,8 @@ class Visits:
         self.requests(leases)
         # Renewals come before the work slots, also those of leases under repair.
         self.begin_renewals(leases, now)
+        if self.monitor:
+            self.monitor.tick(leases)
         with suppress(AttributeError, KeyError, TypeError, ValueError, OSError, BridgeError):
             self.tell_outage(leases, now)
         if elapsed >= self.next_comparison:
@@ -968,6 +1108,9 @@ class Visits:
                     self.progress,
                 ):
                     record.pop(worker, None)
+        # A full volume or a damaged record must never stop renewal.
+        with suppress(OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            self.mark_look(leases, now)
         return self.look_at_ended(now) or bool(leases) or self.active()
 
     def requests(self, leases):
@@ -1062,6 +1205,7 @@ class Visits:
                             raise
                         from .compute_machine import observe
 
+                        note(manager, worker, skipped=dict(at=time.time(), reason="lease_busy", holder="saving work"))
                         current = manager.record(worker)
                         if current and current.get("compute"):
                             observe(manager, worker, current, read_only=True)
@@ -1277,6 +1421,7 @@ def prepare_handover(manager):
                     changed = True
             if changed:
                 manager._save(rows)
+            return rows, manager.path.stat()
     except (OSError, Timeout, BridgeError):
         # A busy or full journal must not prevent this timer's urgent renewal.
         return
@@ -1302,8 +1447,17 @@ def run(home):
         predecessor = holder(lock.lock_file)
         own = noted(lock.lock_file, "lease timer", schema=SCHEMA, version=__version__, build=running_build())
         with own, DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
-            visits = Visits(lambda: Environments(home, backend, asb))
-            prepare_handover(visits.manager())
+            from .service_drift import Monitor
+
+            monitor = Monitor(home, asb)
+
+            def manager():
+                envs = Environments(home, backend, asb)
+                envs.contract_monitor = monitor
+                return envs
+
+            visits = Visits(manager, monitor)
+            snapshot = prepare_handover(visits.manager())
             readable, empty = time.monotonic(), 0
             files, program = Home(lock), Program(predecessor)
             while not files.gone():
@@ -1318,6 +1472,14 @@ def run(home):
                     files, program.again = Home(lock), time.monotonic() + HAND_OVER_AGAIN_S
                 try:
                     empty = 0 if visits.look() else empty + 1
+                    if snapshot:
+                        from .compute_history import seed_existing
+
+                        threading.Thread(
+                            target=seed_existing, args=(visits.manager(), *snapshot), daemon=True, name="lease-history"
+                        ).start()
+                        snapshot = None
+                    compute_notify.poll(home, visits)
                     if empty >= EMPTY_LOOKS:
                         from .compute_autostart import settle_quietly
 

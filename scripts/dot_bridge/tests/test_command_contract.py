@@ -427,3 +427,13 @@ def test_job_wait_counts_the_cli_timer_preflight(run, monkeypatch):
     monkeypatch.setattr(compute_calls, "_connect", lambda *args: pytest.fail("deadline restarted after preflight"))
     result, code = run("compute", "job", "wait", "dev", "run", "--timeout", "1s")
     assert (result["reason"], code, now[0]) == ("wait_timeout", compute_job.STILL_RUNS, 11.0)
+
+
+def test_replace_rejects_empty_setup_timeout_before_selection(run, monkeypatch, tmp_path):
+    from dot_bridge import compute_replace
+
+    script = tmp_path / "setup.sh"
+    script.write_bytes(b"exit 0")
+    monkeypatch.setattr(compute_replace, "snapshot", lambda *a: pytest.fail("ignored explicit timeout"))
+    out, code = run("compute", "replace", "dev", "--setup", str(script), "--setup-timeout=", "--yes")
+    assert code and "duration" in str(out)

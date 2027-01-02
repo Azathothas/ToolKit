@@ -277,3 +277,33 @@ def test_delayed_sampler_still_measures_an_acknowledged_block(monkeypatch):
 
     assert routes.measure(lambda _: nullcontext(SimpleNamespace(request=request)), "direct", 1, 5) > 0
     assert len(probes) == 2  # Warmup and at least one timed block.
+
+
+def test_wire_root_bytes_independent_of_controller():
+    from pathlib import PureWindowsPath
+    from dot_bridge.compute_clone_wire import program
+
+    assert program({}, root=PureWindowsPath("/")) == program({})
+
+
+def test_probe_cut_and_safe_diagnosis(tmp_path, monkeypatch):
+    source = tmp_path / "archive"
+    source.write_bytes(b"data")
+    monkeypatch.setattr(routes.time, "sleep", lambda _: None)
+    bad = [sys.executable, "-c", "import sys;print('token private: Connection refused',file=sys.stderr)"]
+    with pytest.raises(routes.TransportError, match="relay.*probe.*Connection refused") as why:
+        routes.transfer(source, {"relay": bad}, streams=(1,))
+    assert "private" not in str(why.value)
+
+
+def test_probe_falls_back_to_individual_relay_when_pool_fails(tmp_path, monkeypatch):
+    source = tmp_path / "payload"
+    source.write_bytes(b"resume on an available pair")
+    sink = tmp_path / "sink"
+    sink.mkdir(mode=0o700)
+    closed = [sys.executable, "-IS", "-c", "pass"]
+    ready = [sys.executable, "-IB", routes.__file__, "receive", str(sink)]
+    roads = {"relay": closed, "relay-1": closed, "relay-2": closed, "relay-3": ready}
+    monkeypatch.setattr(routes.time, "sleep", lambda _: None)
+    receipt = routes.transfer(source, roads, streams=(1,), sample_seconds=0.001)
+    assert (sink / receipt["sha256"] / "archive").read_bytes() == source.read_bytes()

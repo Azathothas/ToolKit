@@ -676,7 +676,7 @@ def test_update_guide_describes_saved_home_coverage(owner):
 
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands()), owner).split("### update\n")[1].split("### ")[0]
     assert "oldest is from 0.1.20. The newest is from 0.2.1." in section
-    assert "update --to dot-bridge-v0.2.5`" in section
+    assert "update --to dot-bridge-v0.2.6`" in section
 
 
 def test_quota_reference_names_recovery_fields():
@@ -772,7 +772,7 @@ def test_quiet_window_guide_has_a_clean_paragraph_break():
 @pytest.mark.parametrize(
     ("command", "terms"),
     [
-        ("serve", ("machine worker", "--limit-wait")),
+        ("serve", ("wait in arrival order", "--limit-wait")),
         ("compute save", ("unnamed blobs", "--include-credentials", "setting values")),
         ("compute down", ("counts ignored files", "rebuildable", "With `--skip-copy`")),
         ("update", ("settings link", "regular file", "owned")),

@@ -125,6 +125,7 @@ def prove(manager, item, receipt):
             units=receipt["enabled_units"],
             packages=receipt["packages"]["equal"],
             digest=receipt["digest"],
+            source_settings=receipt["source_settings"],
             with_secrets=item.get("with_secrets", False),
         )
         answer = compute_clone_transport.disk_call(manager, item, handle, verb, body)

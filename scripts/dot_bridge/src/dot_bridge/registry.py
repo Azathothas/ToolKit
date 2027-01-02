@@ -316,6 +316,15 @@ ENVIRONMENT = {
     "no_proxy": Environment("rootbox", "Proxy pass-through, literal case", False),
 }
 FILES = {
+    "D/reservation-looks.json": FileFamily(
+        "D/reservation-looks.json",
+        "Workers and cloud",
+        "reservations",
+        "When compute list or doctor last asked the service about a reservation whose owner is gone.",
+    ),
+    "D/specs/{name}.toml": FileFamily(
+        "D/specs/{name}.toml", "Workers and cloud", "compute_spec", "Named machine file for compute up and apply."
+    ),
     "D/hedge-refusals/{hash}": FileFamily(
         "D/hedge-refusals/{hash}",
         "Gateway",
@@ -761,7 +770,7 @@ FILES = {
         "D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp",
         "Local changes",
         "events",
-        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. events-route.jsonl and events-route.1 record route changes, revived leases and lease journal failures. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
+        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. events-contract.jsonl and events-contract.1 record renewal contract changes and recoveries, with service.contract_*.stamp for duplicate suppression. events-route.jsonl and events-route.1 record route changes, revived leases and lease journal failures. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
     ),
     "D/fitness-outbox/{prepare.json,*.ready,sender.lock}": FileFamily(
         "D/fitness-outbox/{prepare.json,*.ready,sender.lock}",
@@ -1134,6 +1143,12 @@ FILES = {
         "compute_configurations",
         "Reserve a configuration by name from publication through the first start",
     ),
+    "~/.dot_bridge/compute/{account}/service-contract.json[.lock]": FileFamily(
+        "~/.dot_bridge/compute/{account}/service-contract.json[.lock]",
+        "Workers and cloud",
+        "service_drift",
+        "Read-only probe budget, pending observations and confirmed renewal contract changes",
+    ),
     "~/.dot_bridge/compute/{account}/draft.lock": FileFamily(
         "~/.dot_bridge/compute/{account}/draft.lock",
         "Workers and cloud",
@@ -1216,6 +1231,12 @@ FILES = {
         "env_access",
         "Short lease mutexes for logins",
     ),
+    "D/env/env-{handle}.{first|cut}.lock": FileFamily(
+        "D/env/env-{handle}.{first|cut}.lock",
+        "Workers and cloud",
+        "compute_record",
+        "Held by a command of the user while it waits for the lease timer. cut also ends a copy of the outputs",
+    ),
     "D/env/attachment.json": FileFamily(
         "D/env/attachment.json", "Workers and cloud", "env_access", "Short-lived inventory verification digests"
     ),
@@ -1224,6 +1245,39 @@ FILES = {
         "Workers and cloud",
         "env_access",
         "Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.",
+    ),
+    "D/env/compute-timer.restart": FileFamily(
+        "D/env/compute-timer.restart",
+        "Workers and cloud",
+        "compute_maintenance",
+        "Restart request addressed to one timer incarnation and its affected generations.",
+    ),
+    "D/env/fault-{transitions|delivery}.lock": FileFamily(
+        "D/env/fault-{transitions|delivery}.lock",
+        "Workers and cloud",
+        "compute_notify",
+        "Serialize fault observations and delivery across timer restarts.",
+    ),
+    "D/env/fault-transitions.json": FileFamily(
+        "D/env/fault-transitions.json",
+        "Workers and cloud",
+        "compute_notify",
+        "Faults announced by this profile's timer.",
+    ),
+    "D/env/fault-scan-error.json": FileFamily(
+        "D/env/fault-scan-error.json", "Workers and cloud", "compute_notify", "Failure of the latest notification scan."
+    ),
+    "D/env/fault-program-error.json": FileFamily(
+        "D/env/fault-program-error.json",
+        "Workers and cloud",
+        "compute_notify",
+        "Last notification program failure or timeout.",
+    ),
+    "D/env/history/{digest}.json": FileFamily(
+        "D/env/history/{digest}.json",
+        "Sessions and reporting",
+        "compute_history",
+        "Private lease names, notes, assignments, resource observations and end reasons. Up to 5,000 rows.",
     ),
     "D/env/managed-usage/{digest}.json": FileFamily(
         "D/env/managed-usage/{digest}.json",
@@ -1306,6 +1360,18 @@ FILES = {
         "Workers and cloud",
         "compute_autostart",
         "The user turned the start of the lease timer off; one registration at a time",
+    ),
+    "D/env/last-look.json": FileFamily(
+        "D/env/last-look.json",
+        "Workers and cloud",
+        "compute_maintenance",
+        "Last timer pass and pre-gap grants for compute back",
+    ),
+    "D/env/away-test.json": FileFamily(
+        "D/env/away-test.json",
+        "Workers and cloud",
+        "compute_away",
+        "Temporary renewal pause with an automatic end for compute away --test",
     ),
     "D/env/compute-timer.{lock|work}": FileFamily(
         "D/env/compute-timer.{lock|work}",

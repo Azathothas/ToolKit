@@ -75,9 +75,9 @@ def ndjson_lines(response):
         response.close()
 
 
-def classify_403(response) -> str:
+def classify_403(response, data=None) -> str:
     headers = response.headers
-    data = diagnostic_bytes(response)
+    data = diagnostic_bytes(response) if data is None else data
     body = data[:8192].decode("utf-8", "replace").lower()
     if "cf-mitigated" in headers or "html" in headers.get("content-type", "").lower():
         return "edge_blocked"
@@ -167,11 +167,26 @@ def last_edge_block(home: Path) -> bool:
     return isinstance(report, dict) and report.get("code") == "edge_blocked"
 
 
+def _account_off(data):
+    """The text names the account itself as switched off. A plan, a region or a model is no such reason."""
+    words = re.sub(r"[_-]+", " ", data[:4096].decode("utf-8", "replace").lower())
+    # At the start of a sentence or value. "Model x for this account is disabled" speaks of a model.
+    return bool(
+        re.search(
+            r"(?:^|[\"'.:] ?)(?:your |this |the )?account (?:is |has been |was )?(?:disabled|deactivated|suspended)\b",
+            words,
+        )
+    )
+
+
 def check_status(auth, response) -> None:
     if response.status_code == 403:
-        code = classify_403(response)
+        data = diagnostic_bytes(response)  # Once: an open stream cannot be read again.
+        code = classify_403(response, data)
         record_failure(auth, code)
-        raise UpstreamForbidden(code)
+        error = UpstreamForbidden(code)
+        error.account_off = code != "edge_blocked" and _account_off(data)
+        raise error
     if response.status_code >= 400:
         record_failure(auth, "http_error")
 

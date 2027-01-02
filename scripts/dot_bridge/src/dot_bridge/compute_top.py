@@ -12,6 +12,7 @@ import time
 
 from . import compute_download, compute_fitness, compute_machine, compute_tls
 from .compute_draft import other_build
+from .compute_errors import with_codes
 from .compute_fleet_mark import claim, refuse_open_replacement, shown, spare
 from .compute_lifecycle import damaged_keep, expiry_warning, projection, utc
 from .compute_machine import STALE_S, amount, span
@@ -25,11 +26,12 @@ COLUMNS = (
 GONE = ("expired", "replaced", "ending", "closing")  # Nobody can act on the disk of a machine that ended.
 
 
-def homes(home):
+def homes(home, *, known=None):
     """{folder: name} of every profile on this PC, with this one first."""
     from .slot_holders import _profiles
 
-    known = _profiles() or {}
+    if known is None:
+        known = _profiles() or {}
     return {home: known.get(home) or "current", **{k: name or k.parent.name for k, name in known.items() if k != home}}
 
 
@@ -217,6 +219,9 @@ def profile_machines(place, profile, now, warnings=None):
         )
     if warnings is not None and setting and setting[1]:
         warnings.append(f"{profile}: {setting[1]}")
+    from .compute_disturbance import contract_findings
+
+    findings = contract_findings(rows)
     for handle, row in rows.items():
         if not isinstance(row.get("compute"), dict) or row["compute"].get("class") != "dot_draft":
             continue
@@ -224,6 +229,8 @@ def profile_machines(place, profile, now, warnings=None):
             count = None if workers is None else workers.get(handle, 0)
             one = machine(place, profile, handle, row, now, count, **once)
             table({"machines": [one], "errors": {}})  # A damaged value shows here and costs only this lease.
+            if finding := findings.get(row.get("account")):
+                one["service_drift"] = finding
             machines.append(one)
         except Exception as exc:  # noqa: BLE001
             unread["lease " + handle] = getattr(exc, "code", type(exc).__name__)
@@ -243,6 +250,9 @@ def look(home, *, only=False):
         errors.update(unread)
     machines.sort(key=lambda m: (m["profile"], m["name"] or "~", m["handle"]))
     out = {"schema": SCHEMA, "at": utc(now), "machines": machines, "errors": errors, **pause_summary(machines)}
+    from .compute_disturbance import contract_summary
+
+    out.update(contract_summary(machines))
     return {**out, "setting_warnings": warnings} if warnings else out
 
 
@@ -311,6 +321,7 @@ def table(answer):
     )
     if pause := answer.get("before_pause"):
         lines.append(pause)
+    lines += [item["detail"] for item in answer.get("service_drift", [])]
     lines += answer.get("setting_warnings", [])
     return "\n".join([*lines, *(f"Could not read {what}: {code}" for what, code in answer["errors"].items())])
 
@@ -322,6 +333,7 @@ def show(home, *, only=False, as_json=False, every=None, out=None):
     try:
         while True:
             answer = look(home, only=only)
+            with_codes(answer, bool(answer["errors"]), "top")
             if as_json:
                 text = json.dumps(answer, ensure_ascii=False, indent=None if every else 2)
             else:

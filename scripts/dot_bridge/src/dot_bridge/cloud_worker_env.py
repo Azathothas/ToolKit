@@ -50,6 +50,7 @@ from typing import Any
 import httpx
 from filelock import Timeout
 
+from . import wire
 from .cache import remember
 from .profile_locks import FileLock
 from .profile_paths import make_directory
@@ -102,6 +103,7 @@ RELEASE_FINGERPRINTS = {
     "dot-bridge-v0.2.4": "8d98c7cef4186930",
     "dot-bridge-v0.2.5": "8d98c7cef4186930",
     "dot-bridge-v0.2.6": "8d98c7cef4186930",
+    "dot-bridge-v0.2.7": "8d98c7cef4186930",
 }
 # A new setup cannot be used by the releases before it, so it closes the way back for each configuration that gets it.
 # Name the version that changes the setup on purpose and the reason. Otherwise test_setup_recipe.py refuses the change.
@@ -2710,9 +2712,7 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     # An occupied draft slot is reported as busy before any publication-source validation, so a caller
     # always gets the typed, retryable refusal (r17 M7). No update is dispatched either way.
     if hasattr(asb, "auth") and not pending.exists() and _slot_busy(asb, pending.parent.parent, cfg, config_id):
-        raise CloudEnvBusyError(
-            "The draft slot is occupied. Check dot_bridge env gc for the owning lease.", retry_after=120
-        )
+        raise _draft_busy(pending.parent.parent, asb, config_id)
     bound = (
         named
         or expected_upgrade is not None
@@ -2775,9 +2775,7 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
         if held and pending.exists():
             manager.check_legacy_snapshot(held, cfg, root)
         if held and (_field(cfg, "draft") or not manager.retiring(held, config_id, root)):
-            raise CloudEnvBusyError(
-                "The draft slot is occupied. Check dot_bridge env gc for the owning lease.", retry_after=120
-            )
+            raise _draft_busy(pending.parent.parent, asb, config_id)
 
         track_source = bound or source is not None
         marker = {"config": config_id, "fingerprint": spec.fingerprint}
@@ -2917,6 +2915,8 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 and not unfinished
                 and (cfg.get("draft") or (hasattr(asb, "auth") and _slot_busy(asb, home, cfg, config_id)))
             ):
+                if not cfg.get("draft"):
+                    raise _draft_busy(home, asb, config_id)
                 raise CloudEnvBusyError(
                     "The compute draft is occupied. Retry the guest bake after retirement.", retry_after=120
                 )
@@ -2937,6 +2937,8 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                         or _field(fresh, "thread_id")
                         or (hasattr(asb, "auth") and _slot_busy(asb, home, fresh, config_id))
                     ):
+                        if not (_field(fresh, "thread_id") or _field(fresh, "environment_id")):
+                            raise _draft_busy(home, asb, config_id)
                         raise CloudEnvBusyError("The compute configuration is in use.", retry_after=120)
                     cfg = service.update(config_id, spec, expected_upgrade=expected)
                 cfg = service.wait_ready(config_id, timeout_s=timeout_s)
@@ -2991,6 +2993,12 @@ def bake_recovery(home, name, record):
         blocking_cause=record.get("bake_failure") or "Snapshot bake has not published.",
         command=_display_command(argv)["action"],
     )
+
+
+def _draft_busy(home, asb, config_id):
+    from .slot_holders import draft_description
+
+    return CloudEnvBusyError("The draft slot is occupied. " + draft_description(home, asb, config_id), retry_after=120)
 
 
 def _slot_busy(asb, home, cfg, config_id):
@@ -3070,11 +3078,11 @@ def _publish(service, config_id, spec, pending, timeout_s):
         held = ContainerLock.compute(root, config_id).holder()
         if held and not Environments(home, None, service.asb).retiring(held, config_id, root):
             row = Environments(home, None, None).record(held.get("session")) or {}
-            busy = CloudEnvBusyError("The draft slot is occupied. Run dot_bridge env gc.", retry_after=120)
+            busy = _draft_busy(home, service.asb, config_id)
             if create_unknown(row):
                 # The next step of this spawn is the open request of an earlier one.
                 left = cleanup_report(row, held["session"])
-                busy = CloudEnvBusyError(f"The draft slot is occupied. {left['recovery']}", retry_after=120)
+                busy = CloudEnvBusyError(f"{busy} {left['recovery']}", retry_after=120)
                 busy.details = {**busy.details, "cleanup": dict(left, worker=held["session"], outcome="unknown")}
             raise busy
     cfg = checked()
@@ -3565,7 +3573,9 @@ def bootstrap(
     mode = "reuse" if install_script is None else "install"
     if install_script is None:
         spec = asb.unary(
-            "EnvironmentService/ReadEnvironmentSpec", {"environment_id": env_id}, timeout=min(60.0, remaining())
+            wire.table("asb.methods")["READ_ENVIRONMENT_SPEC"],
+            {"environment_id": env_id},
+            timeout=min(60.0, remaining()),
         )
         spec = _field(spec, "spec") if isinstance(_field(spec, "spec"), dict) else {}
         install_script = _field(spec, "install_script")

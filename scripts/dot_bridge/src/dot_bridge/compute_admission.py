@@ -2,8 +2,8 @@
 
 Admission states of a compute lease (row["compute"]["admission"]):
 - allocating: the draft exists; nothing is served.
-- certifying: the lease daemon runs; only compute proxy and known-host serve, for certification traffic.
-- admitted: one admission pass verified all core checks. Only now are SSH and attach offered.
+- certifying: the pass uses its own ticket. First logins may use a route with a current usable receipt.
+- admitted: one admission pass verified all core checks.
 - incomplete: an admission pass ended with a failed check. Nothing is offered; resume admission.
 A generation that was admitted once stays admitted; each session then needs a live proof (or, when the
 authority is unavailable, a recent proof bound to the same generation, portal, host key and boot).
@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager, nullcontext, suppress
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -182,7 +183,45 @@ def certify(manager, worker, row, route, wrong, prepare):
     with phase(route, "identity"):
         compute_session.identity(manager, row)
     nonce = secrets.token_hex(16)
-    until = time.monotonic() + 30
+    first_login(manager, worker, row, route, time.monotonic() + 30)
+
+    def echo(observation, timeout, **kwargs):
+        result = compute_session.ssh(
+            manager, worker, row, route, ["printf", "%s", nonce], capture_output=True, timeout=timeout, **kwargs
+        )
+        observation["returncode"] = result.returncode
+        return result
+
+    compute_record.boundary()
+    with phase(route, "nonce") as observation:
+        result = echo(observation, 100)
+        require(result.returncode == 0 and result.stdout == nonce.encode(), "SSH login failed.")
+    compute_record.boundary()
+    with phase(route, "wrong_key") as observation:
+        rejected = echo(observation, 50, identity=wrong)
+        if rejected.returncode == 0:
+            raise BridgeError(
+                "The route accepted the wrong SSH client key.",
+                code="environment_unverified",
+                details={"reason": "wrong_client_key_accepted"},
+            )
+        require(
+            rejected.returncode == 255 and b"Permission denied (publickey" in rejected.stderr and not rejected.stdout,
+            "The route did not refuse the independent wrong key.",
+        )
+    compute_record.boundary()
+    with phase(route, "positive_control") as observation:
+        probe = echo(observation, 30)
+        require(
+            probe.returncode == 0 and probe.stdout == nonce.encode(), "SSH positive control failed after rejection."
+        )
+    compute_record.boundary()
+    compute_session.transfer_probe(manager, worker, row, route)
+
+
+def first_login(manager, worker, row, route, until):
+    """One login with the lease's own key on its pinned host key, again after a fault of the moment."""
+    phase = compute_transport.route_phase
     attempt = 0
     while True:
         attempt += 1
@@ -216,35 +255,6 @@ def certify(manager, worker, row, route, wrong, prepare):
                 )
                 require(transient and time.monotonic() + 3 < until, "SSH login failed.")
         time.sleep(3)
-
-    def echo(observation, timeout, **kwargs):
-        result = compute_session.ssh(
-            manager, worker, row, route, ["printf", "%s", nonce], capture_output=True, timeout=timeout, **kwargs
-        )
-        observation["returncode"] = result.returncode
-        return result
-
-    with phase(route, "nonce") as observation:
-        result = echo(observation, 100)
-        require(result.returncode == 0 and result.stdout == nonce.encode(), "SSH login failed.")
-    with phase(route, "wrong_key") as observation:
-        rejected = echo(observation, 50, identity=wrong)
-        if rejected.returncode == 0:
-            raise BridgeError(
-                "The route accepted the wrong SSH client key.",
-                code="environment_unverified",
-                details={"reason": "wrong_client_key_accepted"},
-            )
-        require(
-            rejected.returncode == 255 and b"Permission denied (publickey" in rejected.stderr and not rejected.stdout,
-            "The route did not refuse the independent wrong key.",
-        )
-    with phase(route, "positive_control") as observation:
-        probe = echo(observation, 30)
-        require(
-            probe.returncode == 0 and probe.stdout == nonce.encode(), "SSH positive control failed after rejection."
-        )
-    compute_session.transfer_probe(manager, worker, row, route)
 
 
 # R4/R5 in one guest program, run over the certified SSH route: each tool must resolve in the session's PATH and
@@ -349,6 +359,7 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
     nonce = secrets.token_hex(16)
 
     def command(argv, **kwargs):
+        compute_record.boundary()
         return remote(manager, worker, row, route, argv, **kwargs)
 
     window = "=main:dbr-r3"
@@ -446,11 +457,22 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
             reply = command(["sh", "-c", NETWORK_PROGRAM]).split()
             require(reply[:1] == ["200"] and reply[1:2] == ["200"], "Proxy traversal unverified.")
 
-    checks = {"R3": noted(tmux)}
-    from . import rpc_log
+    from concurrent.futures import ThreadPoolExecutor
 
-    with rpc_log.private_probe(bool(tls_source and member.get("probe_urls"))):
-        inventoried = noted(inventory)
+    # Inventory and the tmux drill only read tools or create a private test window. Record any refusal
+    # on this thread, under the same admission operation, after the independent calls have returned.
+    with ThreadPoolExecutor(1) as pool:
+        from . import rpc_log
+
+        with rpc_log.private_probe(bool(tls_source and member.get("probe_urls"))):
+            scan = pool.submit(copy_context().run, inventory)
+        checks = {"R3": noted(tmux)}
+
+        @functools.wraps(inventory)
+        def read_inventory():
+            return scan.result()
+
+        inventoried = noted(read_inventory)
     if tls_source:
         checks["tls"] = compute_tls.observation(tools.pop("tls", None), time.time())
     results = {name: tool_result(name) for name in R4_TOOLS + R5_TOOLS}
@@ -618,6 +640,40 @@ def tailnet_down(member, checks):
     )
 
 
+def early_route(member):
+    route = member.get("usable_route")
+    proof = member.get("proof") or {}
+    ssh = member.get("ssh") or {}
+    bound = (
+        proof.get("live") is True
+        and proof.get("generation") == member.get("generation")
+        and proof.get("host_key") == ssh.get("host_key")
+        and proof.get("boot_id") == ssh.get("boot_id")
+    )
+    if (
+        route
+        and bound
+        and member.get("admission") == "certifying"
+        and member.get("usable_revision") == member.get("admission_revision", 0)
+        and not any(member.get(k) for k in ("replaced", "guest_stopped"))
+        # Only the command that restarted the guest opens it again before the checks (usable_again).
+        and (not member.get("restart") or member["restart"].get("requested"))
+        and member.get("routes", {}).get(route, {}).get("ok")
+    ):
+        return route
+    return None
+
+
+def session_available(member):
+    return session_admitted(member) or bool(early_route(member))
+
+
+def serves(member, route):
+    """A login that asks for this route gets in now."""
+    early = early_route(member)
+    return session_admitted(member) or bool(early) and route in ("auto", early)
+
+
 def session_admitted(member):
     if member.get("admission") != "admitted":
         return False
@@ -722,6 +778,17 @@ def derive(manager, worker, row, *, report=True):
         out["short_grant"] = False  # The timer renews a kept lease again and again; each grant is short.
     if out["remaining_seconds"] <= compute_lifecycle.checkpoint_margin(row):
         out.update(state="degraded", reason="insufficient_lifetime", next_argv=pre + ["checkpoint", worker])
+    elif (early := early_route(member)) and requested in ("auto", early):
+        called = out["name"] or worker
+        out.update(
+            state="usable",
+            reason="checks_running",
+            route_chosen=early,
+            detail="The lease is usable. Checks go on.",
+            ssh_argv=pre + ["ssh", called, "--route", early],
+            attach_argv=pre + ["attach", called, "--route", early],
+            next_argv=pre + ["status", worker],
+        )
     elif not session_admitted(member) and comes_back(member):
         out.update(state="degraded", reason="lease_restarted", next_argv=pre + ["up", "--resume", worker])
     elif not session_admitted(member):
@@ -945,7 +1012,7 @@ class AdmissionEvidence:
             if not session and current["compute"].get("replaced"):
                 return current, current["compute"].get("grant")
             if session:
-                if self.failure is None and not session_admitted(current["compute"]):
+                if self.failure is None and not session_available(current["compute"]):
                     raise not_admitted(manager, worker, current["compute"])
                 grant = self.for_session(manager, worker, current)
                 if not any_lifetime:
@@ -1006,6 +1073,7 @@ class AdmissionEvidence:
                 member["relay_due"] = True  # The relay knows the old one. The timer does not wait for an old proof.
             changed = True
         elif self.invalidates:
+            member.pop("usable_revision", None)
             if replacement:
                 member["replaced"] = {"at": time.time(), **exc.details}
             if restart:
@@ -1056,8 +1124,8 @@ def authority_check(manager, worker, row, *, locked=True):
     """Publish a failed lease-authority observation before its caller handles the exception."""
     try:
         yield
-    except DispatchAuthorityChanged:
-        raise  # local fencing is not an authority reply
+    except (DispatchAuthorityChanged, compute_lifecycle.RenewalPaused):
+        raise  # A local guard prevented dispatch.
     except FAILURES as exc:
         if "admission" in row.get("compute", {}) and getattr(exc, "admission_recorded_for", None) != worker:
             if locked:
@@ -1123,7 +1191,7 @@ def invalidate(manager, worker, exc):
 def authorize(manager, host, *, purpose):
     """The decision behind `compute proxy` and `compute known-host` (and so stock ssh, scp and rsync).
 
-    - Never before the first full admission, except for the admission pass's own certification ticket.
+    - Before full admission, require a current usable route or the certification ticket for this pass.
     - Never for a replaced lease or after the proof was invalidated.
     - A wrapper session ticket stands for the live proof `compute ssh` just made, until that proof changes.
     - A complete live proof of the last STANDING_PROOF_S stands for a new one, whoever made it (standing_proof). The
@@ -1170,6 +1238,14 @@ def lease_busy(cause=None):
 
 # What the timer, a checkpoint and other sessions store while a session decides. None of it concerns that decision.
 PARALLEL = (
+    "pc_hooks",
+    "usable_at",
+    "ready_at",
+    "failed_checks",
+    "usable_revision",
+    "usable_route",
+    "notes",  # What the user wrote about the machine.
+    "usable_before_stop",
     "timer",
     "machine",
     "tls",
@@ -1353,7 +1429,8 @@ def not_admitted(manager, worker, member, text="Lease admission incomplete."):
             details["guest_wait_s"] = remaining
         return BridgeError(text, code="lease_restarted", details=details)
     if member.get("guest_stopped"):
-        text = "A command stopped the guest. Start it with compute guest up, then run compute up --resume."
+        text = "A command stopped the guest. Start it with compute guest up"
+        text += "." if member.get("admitted_at") else ", then run compute up --resume."
         why = "guest_stopped"
     elif work and (work.get("repairing") or work["action"] == compute_lifecycle.ADMISSION_WORK):
         text, why = f"The lease is not admitted yet: {describe(work)}.", "admission_running"
@@ -1374,8 +1451,10 @@ def enough_time(row, grant):
     )
 
 
-def login_row(manager, worker, *, wait=True):
-    """Join the timer after a requested guest restart. Certification uses its own ticket and cannot wait on itself."""
+def login_row(manager, worker, route="auto", *, wait=True):
+    """Join the timer after a requested guest restart. Certification uses its own ticket and cannot wait on itself.
+
+    The command itself opens the portal (usable_again). A login that names another route waits for the checks of it."""
     end = min(current_deadline() or float("inf"), time.monotonic() + GUEST_BACK_S)
     first = True
     while True:
@@ -1384,7 +1463,7 @@ def login_row(manager, worker, *, wait=True):
         if (
             not wait
             or (row or {}).get("state") != "running"
-            or session_admitted(member)
+            or serves(member, route)
             or (remaining := min(requested_wait(member), end - time.monotonic())) <= 0
         ):
             return row
@@ -1465,7 +1544,7 @@ def _authorize(manager, host, purpose):
         return worker, current
     if entry and entry["kind"] == "certify" and member.get("admission") in ("certifying", "admitted"):
         return worker, row
-    if not session_admitted(member):
+    if not session_available(member):
         raise not_admitted(manager, worker, member)
     limit = STANDING_PROOF_S + (FRESH_LIVE_S if purpose == "known-host" else 0)
     if (entry and entry["kind"] == "session") or standing_proof(member, worker, limit):
@@ -1489,7 +1568,7 @@ def standing_proof(member, worker, limit=None):
     limit = STANDING_PROOF_S if limit is None else limit
     return (
         (member.get("proof") or {}).get("live") is True
-        and not member.get("restart")
+        and (not member.get("restart") or bool(early_route(member)))
         and 0 <= proof_age(member) <= limit
         and recent(member, worker, time.time(), time.monotonic())
     )
@@ -1502,7 +1581,7 @@ def recent(member, worker, now, monotonic):
     wall = now - proof_.get("wall", 0)
     elapsed = monotonic - proof_.get("mono", 0)
     return (
-        member.get("admission") == "admitted"
+        (member.get("admission") == "admitted" or early_route(member))
         and proof_.get("admission_revision", member.get("admission_revision", 0)) == member.get("admission_revision", 0)
         and proof_.get("generation") == worker
         and proof_.get("origin") == info.get("origin")
@@ -1643,6 +1722,7 @@ def admit(manager, worker, row):
             member["checkpoint"] = copy_outputs(manager, worker, row)
             manager._store(worker, row)
         return False
+    notice = early_notice.get()
     step("starting the lease's SSH server" if not uml else "starting the guest")
     with authority_check(manager, worker, row):
         compute_session.setup(manager, worker, row)
@@ -1651,6 +1731,8 @@ def admit(manager, worker, row):
             manager._store(worker, row)
             from . import compute_guest
 
+            # The upload probe uses the home directory. Check /workspace in this existing guest call.
+            drill = compute_guest.FOLDER_DRILL.decode() if notice and not member.get("admitted_at") else ""
             made = compute_guest.direct(
                 manager,
                 row,
@@ -1660,12 +1742,14 @@ def admit(manager, worker, row):
                     f"{compute_machine.OWN_WORKSPACE}; "
                     "{ test -w /workspace/outputs || sudo install -d -o agent -g agent /workspace/outputs; } && "
                     'mkdir -p "$HOME/$1" && { ! command -v tmux >/dev/null || tmux has-session -t =main 2>/dev/null || '
-                    "tmux new-session -d -s main || true; } && sync",
+                    "tmux new-session -d -s main || true; } && sync" + (" && " + drill if drill else ""),
                     "_",
                     f"{compute_session.LEASE_DIR}/{worker}",
                 ],
             )
             require(made.get("exit_code") == 0, "UML guest output directory unverified.")
+            if drill and not compute_guest.workspace(made.get("stdout") or "").get("ok"):
+                notice = None  # Wait for the full report, including workspace advice.
             member["checkpoint_required"] = True
             manager._store(worker, row)
     if member.get("admission") != "admitted":
@@ -1674,7 +1758,7 @@ def admit(manager, worker, row):
     # process and its OpenSSH children, and it is withdrawn when the pass ends.
     token = issue(member, "certify")
     manager._store(worker, row)
-    with compute_session.ticket(token):
+    with compute_session.ticket(token), announcing(notice):
         return certification(manager, worker, row)
 
 
@@ -1693,6 +1777,165 @@ def owner_check(manager, worker, row):
         if attempt == R1_TRIES or not unavailable(failure[0]):
             raise failure[0]
         time.sleep(R1_WAIT_S * attempt)
+
+
+early_notice = ContextVar("compute_usable_notice", default=None)
+
+
+@contextmanager
+def announcing(call):
+    token = early_notice.set(call)
+    try:
+        yield
+    finally:
+        early_notice.reset(token)
+
+
+def usable(manager, worker, row, route, verdict, owner):
+    member = row["compute"]
+    if early_notice.get() is None or member.get("admitted_at") or member.get("restart") or member.get("replaced"):
+        return
+    if member.get("route_requested", "auto") not in ("auto", route) or early_route(member):
+        return
+    local(manager, worker, row)
+    member["routes"] = {route: verdict}
+    member["checks"] = {"R1": owner, "R2": verdict}
+    manager._store(worker, row)
+    evidence = AdmissionEvidence.read(manager, worker, row)
+    grant = evidence.apply(manager, worker, row)
+    if evidence.failure:
+        raise evidence.failure
+    enough_time(row, grant)
+    member.update(usable_revision=member.get("admission_revision", 0), usable_route=route)
+    member.setdefault("usable_at", time.time())
+    manager._store(worker, row)
+    report = derive(manager, worker, row)
+    if report.get("state") == "usable":
+        early_notice.get()(report)
+
+
+# The time that a restart command may add when no login works: one login took about 6 s live (1 January 2027) and the
+# start of the relay about 2 s, and certify gives one login 20 s, too.
+BACK_AT_ONCE_S = 20
+
+
+def usable_again(manager, worker, row, seen):
+    """Let logins in again after a command of the user started the guest. `seen` is the kit's answer to that start.
+
+    It has to be the recorded guest, proven live with its portal, and one login with the lease's key has to work on the
+    pinned host key. The timer makes all other checks behind it, also the one with a wrong key, and a check that
+    decides closes the lease again. False: nothing changed, and the timer does it all."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    member = row["compute"]
+    before = member.get("ssh") or {}
+    listener = {k: seen.get(k) for k in ("port", "pid", "birth", "life")}
+    if (
+        not before.get("origin")
+        or not member.get("usable_before_stop")  # Checks that failed before the stop have to pass first.
+        or member.get("replaced")
+        or member.get("route_requested", "auto") not in ("auto", "portal")
+        or compute_draft.legacy_guest_relay(member)
+        or None in listener.values()
+        or (seen.get("machine_id"), seen.get("host_key")) != (before.get("boot_id"), before.get("host_key"))
+    ):
+        return False
+    until = time.monotonic() + BACK_AT_ONCE_S
+    admission = member.get("admission")
+    try:
+        with request_deadline(until):
+            member["ssh"] = {**before, **listener}
+            member["admission"] = "certifying"
+            token = issue(member, "certify")
+            manager._store(worker, row)
+            # Its own copy of the record: the start of the relay stores this one meanwhile.
+            sampled = manager.record(worker)
+            step("checking the first login")
+            with ThreadPoolExecutor(2) as pool:
+                proven = pool.submit(copy_context().run, AdmissionEvidence.read, manager, worker, sampled)
+                origin = pool.submit(copy_context().run, compute_session.origin, manager, sampled)
+                with compute_session.ticket(token):
+                    # The recorded portal. The service is asked beside it whether it is still this one.
+                    compute_session.start_portal(manager, worker, row, url=before["origin"])
+                    first_login(manager, worker, row, "portal", until)
+                evidence = proven.result()
+                require(origin.result() == before["origin"], "Portal changed.")
+            if evidence.failure is not None:
+                raise evidence.failure
+            local(manager, worker, row)
+            enough_time(row, evidence.apply(manager, worker, row))
+        withdraw(member, "certify")
+        member["routes"] = {"portal": {"ok": True, "reason": "verified", "at": time.time()}}
+        member.update(usable_route="portal", usable_revision=member.get("admission_revision", 0))
+        member["guest_repair_pending"] = True  # The timer begins its checks at its next look.
+        manager._store(worker, row)
+        return bool(early_route(member))
+    except FAILURES:
+        # The timer finds the same fault and records it, as after every other restart.
+        with suppress(*FAILURES):
+            local(manager, worker, row)
+            withdraw(member, "certify")
+            for key in ("routes", "usable_revision", "guest_repair_pending"):
+                member.pop(key, None)
+            member.update(ssh=before, admission=admission)
+            manager._store(worker, row)
+        return False
+
+
+def first_routes(manager, worker, row, wrong, portal, owner):
+    """If portal authentication is slow, certify the platform route independently with the same pin."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+
+    routes = {}
+    prepared = observe(portal, on_failure=lambda exc: record_failure(manager, worker, row, exc))
+
+    def check(route):
+        return certify(manager, worker, manager.record(worker), route, wrong, lambda: None)
+
+    spare = ssh_family.OptionalProbe()
+    with ThreadPoolExecutor(2) as pool:
+        tasks = {}
+        if prepared["ok"]:
+            tasks[pool.submit(copy_context().run, check, "portal")] = "portal"
+        else:
+            routes["portal"] = prepared
+
+        def alternative():
+            if not compute_platform.program_argv(manager.home) or spare.cancelled:
+                return False
+            return spare.call(check, compute_platform.ROUTE)
+
+        def finish(task):
+            route = tasks[task]
+            try:
+                if task.result() is False:
+                    return
+            except Exception as exc:
+                if isinstance(exc, compute_session.Replaced) or reason_of(exc) == "wrong_client_key_accepted":
+                    record_failure(manager, worker, row, exc)
+                    raise
+                if isinstance(exc, ssh_family.ProbeCancelled):
+                    return
+                routes[route] = observe(task.result, on_failure=lambda e: record_failure(manager, worker, row, e))
+            else:
+                if route == "portal":
+                    spare.cancel()
+                routes[route] = {"ok": True, "reason": "verified", "at": time.time()}
+                usable(manager, worker, row, route, routes[route], owner)
+
+        for task in wait(tasks, timeout=compute_platform.BESIDE_S).done:
+            finish(task)
+            del tasks[task]
+        if not routes.get("portal", {}).get("ok"):
+            token = compute_session._TICKET.get()
+            if not valid_ticket(row["compute"], token):
+                token = issue(row["compute"], "certify")
+                manager._store(worker, row)
+            with compute_session.ticket(token):
+                tasks[pool.submit(copy_context().run, alternative)] = compute_platform.ROUTE
+        for task in as_completed(tasks):
+            finish(task)
+    return routes
 
 
 def certification(manager, worker, row):
@@ -1723,7 +1966,13 @@ def certification(manager, worker, row):
         if "guest_options" in member and (member.get("guest_node") or {}).get("node_sha"):
             # The existing forward can certify independently while the portal is down.
             prepare["tailnet"] = lambda: None
+        first = early_notice.get() is not None and not member.get("admitted_at") and "guest_options" in member
+        if first:
+            step("checking the guest SSH routes")
+            routes.update(first_routes(manager, worker, row, wrong, portal, checks["R1"]))
         for route in ORDER:
+            if route in routes:
+                continue
             if route in prepare:
                 step(f"checking the {route} route")
                 routes[route] = observed_check(lambda r=route: certify(manager, worker, row, r, wrong, prepare[r]))
@@ -1732,7 +1981,13 @@ def certification(manager, worker, row):
         available = [route for route in ORDER if routes[route]["ok"]]
         complete = bool(available) if "guest_options" in member else all(route in available for route in ENABLED)
         # The key in `wrong` has to be there for this, too.
-        instead = available or compute_platform.certify_instead(manager, worker, row, wrong, routes.values())
+        instead = (
+            routes.get(compute_platform.ROUTE)
+            if first
+            else available or compute_platform.certify_instead(manager, worker, row, wrong, routes.values())
+        )
+        if instead and first and not instead.get("ok"):
+            instead = None
         if instead and not available:
             # The portal is closed. Its fault stays in `routes`, and compute up --resume checks it again.
             available, complete, routes[compute_platform.ROUTE] = [compute_platform.ROUTE], True, instead
@@ -1740,100 +1995,113 @@ def certification(manager, worker, row):
     observed_route = member.get("guest_route")
     observed_life = (member.get("ssh") or {}).get("life")
     if complete:
-        step("checking tools, network and clock")
-        checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
-        if "guest_options" in member:
-            from .compute_guest import CONTAINER_DRILL, FOLDER_DRILL, KIT, containers, wall, workspace
-            from .compute_guest_tailnet import enroll, settle
+        usable(manager, worker, row, available[0], routes[available[0]], checks["R1"])
+        # A failed route may have revoked the ticket with which this pass began.
+        token = compute_session._TICKET.get()
+        if token and not valid_ticket(member, token) and available[0] == compute_platform.ROUTE:
+            token = issue(member, "certify")
+            manager._store(worker, row)
+        with compute_session.ticket(token):
+            step("checking tools, network and clock")
+            checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
+            if "guest_options" in member:
+                from .compute_guest import CONTAINER_DRILL, FOLDER_DRILL, KIT, containers, wall, workspace
+                from .compute_guest_tailnet import enroll, settle
 
-            verified_clients, inside = [], {}
+                verified_clients, inside = [], {}
 
-            def tls():
-                # A strict guest that lost its way is still strict.
-                warp = member.get("guest_route", {}).get("way") in ("warp", "offline")
-                strict = warp and member["guest_options"].get("via") == "warp"
-                strict = strict and not member["guest_options"].get("fallback", True)
-                output = remote(
-                    manager,
-                    worker,
-                    row,
-                    available[0],
-                    [
-                        "sh",
-                        "-s",
-                        "--",
-                        member.get("guest_engine", "inproc"),
-                        member.get("guest_ca_sha256", ""),
-                        "strict" if strict else "normal",
-                    ],
-                    input=FOLDER_DRILL + CONTAINER_DRILL + (KIT / "tls_drill.sh").read_bytes(),
-                    timeout=300,
-                )
-                inside.update(guest_workspace=workspace(output), guest_containers=containers(output))
-                verified_clients.extend(
-                    line.removeprefix("compute-tls-ok ")
-                    for line in output.splitlines()
-                    if line.startswith("compute-tls-ok ")
-                )
-                bad = [name for name in ("certificate", *BASE_TLS_CLIENTS) if name not in verified_clients]
-                require(not bad, "HTTPS is not proven in the guest for: " + ", ".join(bad) + ".")
-
-            step("checking TLS clients and the tailnet")
-            checks["guest_tls"] = {**advisory(observed_check)(tls), "clients": verified_clients}
-            checks.update({name: seen for name, seen in inside.items() if seen})
-            checks["tool_tls"] = {
-                name + "_tls": {
-                    "ok": name in verified_clients,
-                    "reason": "verified" if name in verified_clients else "unverified",
-                }
-                for name in ("node", "uv")
-            }
-            # It says nothing about the lease, so its failures are not recorded there.
-            checks["guest_wall"] = advisory(observe)(
-                lambda: wall(manager, row, lambda argv: remote(manager, worker, row, available[0], argv, timeout=60))
-            )
-            checks["guest_tailnet"] = observed_check(lambda: enroll(manager, worker, row, available[0]))
-            with suppress(*FAILURES):
-                settle(manager, worker, row)
-            if (
-                checks["guest_tailnet"]["ok"]
-                and not routes["tailnet"]["ok"]
-                and (member.get("guest_node") or {}).get("node_sha")
-            ):
-                from .compute_guest_tailnet import prepare_route
-
-                with tempfile.TemporaryDirectory() as tmp:
-                    wrong = Path(tmp) / "wrong"
-                    subprocess.run(
+                def tls():
+                    # A strict guest that lost its way is still strict.
+                    warp = member.get("guest_route", {}).get("way") in ("warp", "offline")
+                    strict = warp and member["guest_options"].get("via") == "warp"
+                    strict = strict and not member["guest_options"].get("fallback", True)
+                    output = remote(
+                        manager,
+                        worker,
+                        row,
+                        available[0],
                         [
-                            compute_keys.binary("ssh-keygen"),
-                            "-q",
-                            "-t",
-                            "ed25519",
-                            "-N",
-                            "",
-                            "-C",
-                            "",
-                            "-f",
-                            str(wrong),
+                            "sh",
+                            "-s",
+                            "--",
+                            member.get("guest_engine", "inproc"),
+                            member.get("guest_ca_sha256", ""),
+                            "strict" if strict else "normal",
                         ],
-                        capture_output=True,
-                        check=True,
-                        timeout=20,
-                        **BACKGROUND,
+                        input=FOLDER_DRILL + CONTAINER_DRILL + (KIT / "tls_drill.sh").read_bytes(),
+                        timeout=300,
                     )
-                    routes["tailnet"] = observed_check(
-                        lambda: certify(
-                            manager,
-                            worker,
-                            row,
-                            "tailnet",
-                            wrong,
-                            lambda: prepare_route(manager, worker, row, available[0]),
+                    inside.update(guest_workspace=workspace(output), guest_containers=containers(output))
+                    verified_clients.extend(
+                        line.removeprefix("compute-tls-ok ")
+                        for line in output.splitlines()
+                        if line.startswith("compute-tls-ok ")
+                    )
+                    bad = [name for name in ("certificate", *BASE_TLS_CLIENTS) if name not in verified_clients]
+                    require(not bad, "HTTPS is not proven in the guest for: " + ", ".join(bad) + ".")
+
+                step("checking TLS clients and the tailnet")
+                checks["guest_tls"] = {**advisory(observed_check)(tls), "clients": verified_clients}
+                checks.update({name: seen for name, seen in inside.items() if seen})
+                checks["tool_tls"] = {
+                    name + "_tls": {
+                        "ok": name in verified_clients,
+                        "reason": "verified" if name in verified_clients else "unverified",
+                    }
+                    for name in ("node", "uv")
+                }
+                compute_record.boundary()
+                # It says nothing about the lease, so its failures are not recorded there.
+                checks["guest_wall"] = advisory(observe)(
+                    lambda: wall(
+                        manager, row, lambda argv: remote(manager, worker, row, available[0], argv, timeout=60)
+                    )
+                )
+                compute_record.boundary()
+                checks["guest_tailnet"] = observed_check(lambda: enroll(manager, worker, row, available[0]))
+                with suppress(*FAILURES):
+                    settle(manager, worker, row)
+                if (
+                    checks["guest_tailnet"]["ok"]
+                    and not routes["tailnet"]["ok"]
+                    and (member.get("guest_node") or {}).get("node_sha")
+                ):
+                    from .compute_guest_tailnet import prepare_route
+
+                    with tempfile.TemporaryDirectory() as tmp:
+                        wrong = Path(tmp) / "wrong"
+                        subprocess.run(
+                            [
+                                compute_keys.binary("ssh-keygen"),
+                                "-q",
+                                "-t",
+                                "ed25519",
+                                "-N",
+                                "",
+                                "-C",
+                                "",
+                                "-f",
+                                str(wrong),
+                            ],
+                            capture_output=True,
+                            check=True,
+                            timeout=20,
+                            **BACKGROUND,
                         )
-                    )
+                        routes["tailnet"] = observed_check(
+                            lambda: certify(
+                                manager,
+                                worker,
+                                row,
+                                "tailnet",
+                                wrong,
+                                lambda: prepare_route(manager, worker, row, available[0]),
+                            )
+                        )
     else:
         checks.update({f"R{i}": dict(ok=False, at=time.time(), reason="no_verified_route") for i in range(3, 8)})
+    if routes.get("tailnet", {}).get("ok") and member.get("route_requested") == "tailnet":
+        usable(manager, worker, row, "tailnet", routes["tailnet"], checks["R1"])
     if member.get("direct_tailnet"):
         from .direct_tailnet import observe as observe_road
 
@@ -1951,6 +2219,30 @@ def commit(manager, worker, before):
     withdraw(member, "certify")
     member["checks"] = {**checks, "R8": r8}
     member["core_checks"], member["tool_checks"] = check_groups(member, member["checks"])
+    if member.get("usable_at") or member.get("usable_route"):
+        failed = [
+            key
+            for key in (*core_names(member), *advice_names(member), "guest_tailnet")
+            if key in member["checks"]
+            and member["checks"][key].get("ok") is False
+            and member["checks"][key].get("reason") != "skipped_unconfigured"
+        ]
+        if not member["routes"].get("portal", {}).get("ok"):
+            failed.append("portal")
+        if failed:
+            member["failed_checks"] = failed
+        else:
+            member.pop("failed_checks", None)
+        requested = member.get("route_requested", "auto")
+        if (
+            member.get("usable_at")
+            and passed
+            and guest_checks_pass(member, checks)
+            and member["routes"].get("portal", {}).get("ok")
+            and (requested == "auto" or member["routes"].get(requested, {}).get("ok"))
+        ):
+            member.setdefault("ready_at", time.time())
+        member.pop("usable_revision", None)
     manager._store(worker, row)
     return row
 
@@ -2273,6 +2565,15 @@ def launch(manager, args):
     """`compute up`. The next step of its report is never the command that has just failed."""
     with compute_repeat.minutes(getattr(args, "progress", None)):
         out, code = launched(manager, args)
+    if out.get("handle") and (out.get("state") == "ready" or out.get("ssh_argv")):
+        from .compute_hooks import run
+
+        if warning := run(manager, "after_up", out["handle"], say=getattr(args, "progress", None)):
+            out.setdefault("advice", []).append(warning)
+            if warning not in (out.get("warning") or ""):
+                out["warning"] = " ".join(filter(None, (out.get("warning"), warning)))
+    out.setdefault("usable_seconds", None)
+    out.setdefault("ready_seconds", None)
     following = out.get("next_argv") or []
     again = out.get("cause") == ADMISSION_CHANGED  # The one failure after which the same command helps.
     if code and args.resume is not None and following[-3:-1] == ["up", "--resume"] and not again:
@@ -2440,6 +2741,8 @@ def launched(manager, args):
                     persistent=bool(path) and enrollment is not False,
                     enrollment_optional=optional or path is None,
                 )
+            if saved_spec := getattr(args, "machine_spec", None):
+                request["machine_spec"] = saved_spec
             if alias is not None:
                 request["alias"] = alias
                 if getattr(args, "setup_digest", None):
@@ -2576,7 +2879,22 @@ def launched(manager, args):
                 member["guest_options"].update(persistent=persistent, enrollment_optional=optional)
                 manager._store(worker, row)
             timer = spawn(manager.home)
-            with compute_repeat.telling(say):
+
+            def notice(report):
+                elapsed = int(report["usable_seconds"])
+                say(
+                    f"USABLE {worker} after {elapsed // 60} min {elapsed % 60} s over {report['route_chosen']}. Checks go on."
+                )
+                if callback := getattr(args, "on_usable", None):
+                    if (
+                        "guest_options" in row["compute"]
+                        and not row["compute"].get("tailscale_credential_file")
+                        and not row["compute"].get("guest_node")
+                    ):
+                        say("Running without a tailnet.")
+                    callback(report)
+
+            with compute_repeat.telling(say), announcing(notice):
                 checked = admit_steadily(manager, worker, row)
             before = manager.record(worker)
         if checked:
@@ -2585,7 +2903,16 @@ def launched(manager, args):
                 say("The lease timer that runs is of an older version. Waiting for it to hand over.")
             if wait_for_timer(manager, worker, timer) is None:
                 return fenced(manager, worker), 1
-            row = commit_beside_others(manager, worker, before, timer)
+            current = manager.record(worker)
+            row = (
+                current
+                if current
+                and current["compute"].get("ready_at")
+                and session_admitted(current["compute"])
+                and current["compute"].get("checks_completed_at") == before["compute"].get("checks_completed_at")
+                and current["compute"].get("admission_revision", 0) == before["compute"].get("admission_revision", 0)
+                else commit_beside_others(manager, worker, before, timer)
+            )
         else:
             row = manager.record(worker)
             if row is None:
@@ -2627,6 +2954,13 @@ def launched(manager, args):
                 out["before_dispatch"] = True
         if began:
             end_certification(manager, worker)
+            current = manager.record(worker)
+            if current and current["compute"].get("usable_at") and not current["compute"].get("admitted_at"):
+                with state(manager, worker):
+                    current = manager.record(worker)
+                    if current and not current["compute"].get("admitted_at"):
+                        current["compute"].update(admission="incomplete", failed_checks=[reason])
+                        manager._store(worker, current)
         out.update(
             reason=reason,
             error_class=classify_failure(exc).value,
@@ -2935,7 +3269,7 @@ def connect(manager, args, *, attempt=0):
         worker = compute_session.resolve_handle(manager, worker)
         if getattr(args, "ssh_target", "guest") == "container":
             return connect_host(manager, worker, args)
-        row = login_row(manager, worker)
+        row = login_row(manager, worker, getattr(args, "route", "auto"))
         if row is None:
             out.update(reason=NO_ACTIVE_RECORD, detail="No active compute lease.")
             return out, 1
@@ -2944,7 +3278,7 @@ def connect(manager, args, *, attempt=0):
         member = row["compute"]
         if member.get("replaced"):
             raise replaced_error(member)
-        if not session_admitted(member):
+        if not session_available(member):
             raise not_admitted(manager, worker, member)
         # A program gets a refusal before anything runs, with its reason in the report. In a terminal the login itself
         # finds out: its ProxyCommand proves the lease again when the portal does not take it, and says why.
@@ -2967,8 +3301,14 @@ def connect(manager, args, *, attempt=0):
                 # Somebody saw a restart or a refusal after this proof. It is no reason to let a login in any more.
                 raise LeaseRowChanged("Compute lease changed.", code="environment_unverified")
             way = selected(manager.home, args.route)
-            bulk = way in ("rendezvous", compute_platform.ROUTE)  # Not certified, and prepared on connect.
-            verification_route = "auto" if bulk else args.route
+            if early := early_route(member):
+                require(args.route in ("auto", early), "Checks are still running. Use the certified route.")
+                way = early
+            bulk = not early and way in (
+                "rendezvous",
+                compute_platform.ROUTE,
+            )  # Not certified, and prepared on connect.
+            verification_route = early or ("auto" if bulk else args.route)
             snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": verification_route}}
             derived = derive(manager, worker, snapshot, report=getattr(args, "as_json", False))
             out = derived
@@ -2999,7 +3339,7 @@ def connect(manager, args, *, attempt=0):
 
             return plan(manager, args, out)
         chosen = derived["route_chosen"]
-        if args.route == "auto" and chosen in ("portal", compute_platform.ROUTE):
+        if not early and args.route == "auto" and chosen in ("portal", compute_platform.ROUTE):
             chosen = "auto"  # The login itself takes another way if the portal is slow or fails (`race`).
         with compute_session.ticket(token):
             return attach_or_run(manager, worker, member, grant, chosen, args)
@@ -3103,7 +3443,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
         and current["compute"].get("ssh") == member["ssh"]
         and current["compute"].get("admission_revision", 0) == member.get("admission_revision", 0)
         and current["compute"].get("routes") == member["routes"]
-        and session_admitted(current["compute"])
+        and session_available(current["compute"])
         and not current["compute"].get("replaced"),
         "Compute session fenced.",
     )

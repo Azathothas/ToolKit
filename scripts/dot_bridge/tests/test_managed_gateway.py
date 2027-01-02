@@ -970,3 +970,40 @@ def test_status_keeps_pauses_placement_and_wait_deadline_together(tmp_path, monk
     assert report["last_placement"] == proof["last_placement"]
     assert report["limit_wait"] == waiting
     assert report["in_flight"] == 1
+
+
+def test_stopped_event_is_visible_when_supervisor_releases_ownership(tmp_path, monkeypatch):
+    from dot_bridge import events
+
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    marker = root / "gateway-listening.port"
+    marker.write_text("8111")
+    queued = []
+    monkeypatch.setattr(events, "_enqueue", lambda *args: queued.append(args))
+    gw._listener_ended(root)
+    assert [r["kind"] for r in events.read(tmp_path, None)] == ["gateway.stopped"]
+    assert not marker.exists()
+
+
+def test_stopped_listener_marker_can_be_retried_after_append(tmp_path, monkeypatch):
+    from dot_bridge import events
+
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    marker = root / "gateway-listening.port"
+    marker.write_text("8111")
+    unlink = Path.unlink
+
+    def busy(path, *args, **kwargs):
+        if path == marker:
+            raise PermissionError("in use")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(Path, "unlink", busy)
+        gw._listener_ended(root)
+    assert marker.exists()
+    gw._listener_ended(root)
+    assert not marker.exists()
+    assert [r["kind"] for r in events.read(tmp_path, None)] == ["gateway.stopped"]

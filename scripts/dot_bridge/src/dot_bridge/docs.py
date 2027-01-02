@@ -452,10 +452,11 @@ def cli_text(spec, owner=None):
                     "Open places across those models with `dot_bridge gateway share set --codex --max 3`. "
                     "Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new Codex admissions. "
                 )
-                + "Running turns keep their places through tool calls. A place also stays one minute after completion.\n\n"
-                "At a full cap, machine worker streams can queue. "
-                "They wait in arrival order up to `--limit-wait`. "
-                "Other requests receive HTTP 429 `gateway_share_limit`. "
+                + "Running turns keep their places through tool calls. An idle place stays reserved for 60 seconds, "
+                "but another conversation takes it at once.\n\n"
+                "If every place is at work, requests wait in arrival order up to `--limit-wait`. "
+                "`X-Dot-Bridge-Limit-Wait: N` sets a shorter wait in seconds, and 0 declines it. "
+                "After it the answer is HTTP 429 `gateway_share_limit`. "
                 "Follow `Retry-After` when present (at most 60 seconds). "
                 "\n\nA closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. "
                 "Local refusals before dispatch report `x-dot-bridge-billing: none`."
@@ -565,11 +566,11 @@ def cli_text(spec, owner=None):
                 "Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. "
                 "The checks cover worker, lease and checkpoint records. "
                 + (
-                    "Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.5`.\n\n"
+                    "Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.6`.\n\n"
                     "First add `--dry-run --json` and inspect `guest_kits` for incompatible or unconfirmed guests across configured profiles. "
                     "Accept the warning interactively or pass `--yes`. Include `--yes` in scripts and JSON mode."
                     if owner
-                    else "To select an older release, use `dot_bridge update --to dot-bridge-v0.2.5`.\n\n"
+                    else "To select an older release, use `dot_bridge update --to dot-bridge-v0.2.6`.\n\n"
                     "Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. "
                     "Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. "
                     "Run the update on the PC where the bridge is installed."
@@ -1198,8 +1199,15 @@ def mcp_text(spec, owner=None):
         "On the client, call only tools that tools/list advertises. The gateway operator sets server flags. "
         "Each example shows a tool and its JSON arguments. Check the result for errors before using its data.",
         "Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. "
-        "Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. "
+        "Over stdio, `mcp --tool-set full` adds `dot_supervise` when the variable `DOT_BRIDGE_WORKSPACE_ROOT` names an "
+        "existing folder by its absolute path. It supervises work under that folder. "
         "`DOT_BRIDGE_PODMAN=1` lets supervision run tests.",
+        "`--allowed-file-root DIR` is the folder of the tools that move files: `dot_upload_file`, `dot_download_file`, "
+        "`compute_push`, `compute_pull`, `env_push` and `env_pull`. Over stdio it is the working directory by default, "
+        "and `--disable-file-tools` disables them. A gateway has them only with the option. A server without them "
+        "lists them with the description `Disabled` and refuses a call with `file_tools_disabled`. "
+        "`bridge_capabilities` shows the folder in `file_tools`, and `compute_list` in `file_root` with the tool set "
+        "`compute`.",
         "In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. "
         "`root` means `--allowed-file-root`, which bounds workspace reads. "
         "`files` means `serve --mcp-result-root` on HTTP.",
@@ -1478,8 +1486,8 @@ def release_install(known, *, skill=False, profile=False):
         "Launchers forward immediately and finish replacement automatically when free. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
         "If the 0.2.2 guard refuses, get the verified installer. "
-        "Use version 0.2.6 or newer. "
-        "From its folder, run `.\\install.ps1 -Ref dot-bridge-v0.2.6`.\n\n"
+        "Use version 0.2.7 or newer. "
+        "From its folder, run `.\\install.ps1 -Ref dot-bridge-v0.2.7`.\n\n"
         "An update can replace the first installation in the background. "
         "On Linux and macOS, a second update waits for it. "
         "Windows updates and rollbacks continue while a launcher is busy. "

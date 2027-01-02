@@ -24,6 +24,7 @@ import re
 import shlex
 
 from . import compute_calls, compute_clone, compute_job, compute_lifecycle, compute_replace_gate
+from .compute_errors import with_codes
 from .errors import GATEWAY_SIGN_IN_TEXT, BridgeError, ValidationError
 from .redaction import without_profile
 
@@ -45,6 +46,7 @@ DESTRUCTIVE = frozenset(
         "compute_job",
         "compute_push",
         "compute_pull",
+        "compute_away",
         "compute_extend",
         "compute_down",
         "compute_checkpoint",
@@ -63,6 +65,8 @@ TOOLS = (
     "compute_job",
     "compute_push",
     "compute_pull",
+    "compute_back",
+    "compute_away",
     "compute_extend",
     "compute_down",
     "compute_checkpoint",
@@ -571,7 +575,17 @@ def _stdio_inventory(report, rows, owned):
             if row.get("holder"):
                 occupied.append(dict(state=row.get("state"), holder=row["holder"]))
         visible.append(row)
+    from .compute_disturbance import contract_summary
+
     out = dict(report)
+    if "previous_reservations" in out:
+        out["previous_reservations"] = [
+            item
+            for item in out["previous_reservations"]
+            if item["holder"]["kind"] == "worker" or item["holder"]["handle"] in owned
+        ]
+    out.pop("service_drift", None)
+    out.update(contract_summary(visible))
     if not any(r.get("service_unreachable") for r in visible):
         out.pop("disturbance", None)
     for key in ("errors", "error_classes"):
@@ -608,6 +622,9 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
             ],
             "error_count": len(report.get("errors") or {}),
         }
+        from .compute_disturbance import contract_summary
+
+        out.update(contract_summary(kept))
         if report.get("disturbance") and any(r.get("service_unreachable") for r in kept):
             out["disturbance"] = report["disturbance"]
         if report.get("sign_in"):
@@ -632,7 +649,17 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
                 {
                     **{
                         k: r[k]
-                        for k in ("kind", "name", "state", "holder", "service_unreachable")
+                        for k in (
+                            "kind",
+                            "name",
+                            "state",
+                            "holder",
+                            "service_unreachable",
+                            "acquired_at",
+                            "owner_liveness",
+                            "inspect_command",
+                            "reservation_command",
+                        )
                         if r.get(k) is not None
                     },
                     **({"managed_here": False, "reason": r["reason"]} if r.get("managed_here") is False else {}),
@@ -662,7 +689,7 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
 def _local(dispatcher, ctx, tool, path, *, create=False):
     from .workspace_path import checked_path
 
-    root = dispatcher._require_file_root(tool)
+    root = dispatcher._require_file_root(tool, ctx)
     try:
         return checked_path(root, path, create=create)
     except (OSError, ValueError, TypeError) as exc:
@@ -733,7 +760,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 http=ctx.http_client is not None,
                 operation=name in OPERATIONS,
             )
-        return report
+        return with_codes(report, code, name.removeprefix("compute_"))
 
     def h_up(args, ctx):
         m, resume = target(args, ctx, "resume")
@@ -797,12 +824,18 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                     "reason": exc.code,
                 }
             report["setup"] = {key: job[key] for key in HTTP_NESTED["setup"] if key in job}
+            if job.get("exit_code") == 0 and job.get("detail"):
+                report.setdefault("detail", job["detail"])  # It ran before, for example, and not now.
             if job.get("exit_code") != 0:
                 code = 1
                 ended = "exit_code" in job
                 detail = f"Setup exited {job['exit_code']}." if ended else "The setup result was not confirmed."
                 if job.get("state") == "not_started":
                     detail = "Setup did not start."
+                if job.get("reason") == "setup_superseded" and job.get("current_digest"):
+                    detail = (
+                        f"Setup did not start. The machine accepted a newer setup (SHA-256 {job['current_digest']})."
+                    )
                 report.update(
                     reason=job.get("reason", "job_failed"),
                     detail=detail,
@@ -828,7 +861,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         owner = http_owner(dispatcher, ctx)
         report, code = compute_calls.inventory(environments(dispatcher, ctx), offline=bool(args.get("offline")))
         owned = visible_leases(dispatcher, ctx)
-        return _listing(
+        out = _listing(
             report,
             code,
             verbose=bool(args.get("verbose")),
@@ -836,6 +869,10 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             owned=owned,
             scope_stdio=owner is None,
         )
+        if dispatcher.tool_set == "compute" and owner is None:
+            # This set has no bridge_capabilities, and compute_push needs a path below this folder.
+            out["file_root"] = str(dispatcher.allowed_file_root) if dispatcher.allowed_file_root else None
+        return out
 
     def visible_target(m, lease, owned):
         from .compute_session import resolve_handle
@@ -904,6 +941,35 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             timeout_ms=args.get("timeout_ms"),
         )
         return finish("compute_pull", args, ctx, report, code, lease)
+
+    def h_back(args, ctx):
+        from .compute_back import back
+
+        http_owner(dispatcher, ctx)
+        report = back(
+            ctx.profile_ctx, None, manager=environments(dispatcher, ctx), visible=visible_leases(dispatcher, ctx)
+        )
+        if report["exit_code"]:
+            report["error"] = "Some leases could not be checked. Call compute_list."
+        return report
+
+    def h_away(args, ctx):
+        from .compute_away import away
+
+        http = http_owner(dispatcher, ctx) is not None
+        report = away(
+            ctx.profile_ctx,
+            None,
+            args.get("until"),
+            test=args.get("test"),
+            cancel=ctx.cancel_event,
+            manager=environments(dispatcher, ctx),
+            visible=visible_leases(dispatcher, ctx),
+            http=http,
+        )
+        if report["exit_code"]:
+            report["error"] = report.get("summary", "Some leases could not be checked. Call compute_list.")
+        return report
 
     def h_extend(args, ctx):
         m, lease = target(args, ctx, use=True)
@@ -1159,6 +1225,21 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             destructive,
             draft_hint(h_pull, "env_pull"),
         ),
+        tool_spec("compute_back", "Lease changes and job exits since timer pass.", {}, (), ro, h_back),
+        tool_spec(
+            "compute_away",
+            "Renew visible leases to maximum and check work.",
+            {
+                "until": {"type": "string", "description": "ISO time."},
+                "test": {
+                    "type": "string",
+                    "description": "Pause renewals, for example 10m, and report. Leases can expire.",
+                },
+            },
+            (),
+            destructive,
+            h_away,
+        ),
         tool_spec(
             "compute_extend",
             "Extend to ttl from now, keep renewed, or grow the guest disk.",
@@ -1228,6 +1309,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 via=via,
                 yes=args.get("yes") is True,
                 cancel=args.get("cancel") is True,
+                cancel_handle=args.get("cancel_handle"),
                 scope=hashlib.sha256(owner.encode()).hexdigest() if owner else None,
                 visible=visible_leases(dispatcher, ctx) if owner and paid else None,
             )
@@ -1235,12 +1317,12 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 with dispatcher._team_lock:
                     owners = _owners(dispatcher, ctx.profile_ctx.codex_home)
                     remember_candidates(owners, owner or dispatcher._stdio_owner, report["candidates"])
-            return report
+            return report if args.get("full") is True else compute_clone.summary(report)
 
         specs.append(
             tool_spec(
                 "compute_clone",
-                "Preview, run, resume or cancel a clone. Confirmation buys four candidates.",
+                "Preview or cancel a clone. yes buys four candidates or resumes. full shows all rows.",
                 {
                     "lease": LEASE,
                     "compare_to": LEASE,
@@ -1249,6 +1331,11 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                     "yes": {"type": "boolean"},
                     "cancel": {"type": "boolean"},
                     "dry_run": {"type": "boolean"},
+                    "cancel_handle": {
+                        "type": "string",
+                        "description": "Discard this published clone including new work.",
+                    },
+                    "full": {"type": "boolean"},
                     "with_secrets": {"type": "boolean"},
                 },
                 ("lease",),

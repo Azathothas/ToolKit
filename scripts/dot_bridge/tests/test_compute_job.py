@@ -552,8 +552,13 @@ def test_a_setup_script_is_sent_runs_and_is_waited_for(lease, monkeypatch, tmp_p
     out = compute_job.setup(lease.manager, "dev", file.name, data, lambda text, dropped: shown.append(text))
     assert out == {"state": "ended", "exit_code": 3} and shown == [b"hi\n"]
     assert sent[0][0] == data and sent[0][1].endswith("/my tools.sh")
-    assert lease.asked[0] == ("setup_history", {})
+    import hashlib
+
     verb, spec = lease.asked[1]
+    assert lease.asked[0] == (
+        "setup_history",
+        {"request_id": spec["request_id"], "digest": hashlib.sha256(data).hexdigest()},
+    )
     assert spec["expected_history"] == "1" * 32
     assert verb == "start" and spec["name"] == "setup" and spec["argv"][-1] == sent[0][1]
     assert spec["argv"][0] == "sh" and (len(spec["argv"]) == 2) == (first == "set -e")
@@ -1502,19 +1507,50 @@ def test_setup_reports_the_signal_that_ended_the_script(lease, monkeypatch):
 def test_stop_after_keeper_loss_does_not_confirm_descendants_ended(machine, lease):
     from dot_bridge.job_remote import birth
 
-    machine.sh("sleep 90 & echo $! > child; while test ! -e finish; do sleep .05; done", name="tree")
+    machine.change = [("STOP_S = 10", "STOP_S = 0.3")]
+    machine.sh(
+        """setsid sh -c 'trap "" TERM; echo $$ > child; exec sleep 90' </dev/null >/dev/null 2>&1 &
+while test ! -e finish; do sleep .05; done""",
+        name="tree",
+    )
     until(lambda: (machine.home / "child").exists())
     child = int((machine.home / "child").read_text())
     meta = json.loads((machine.folder("tree") / "job.json").read_text())
     os.kill(meta["keeper"], signal.SIGKILL)
     (machine.home / "finish").touch()
     until(lambda: birth(meta["pid"]) is None)
-    lost = machine("stop", name="tree")
-    assert birth(child) and not lost.get("already")
+    assert machine.state("tree").get("still_runs")
+    with subprocess.Popen(["sleep", "60"], env={**machine.env, "DOT_BRIDGE_JOB": "tree"}) as unrelated:
+        try:
+            lost = machine("stop", name="tree")
+            assert birth(child) is None and unrelated.poll() is None
+        finally:
+            unrelated.terminate()
+    assert not lost.get("already") and not lost.get("still_runs")
     lease.answers = [lost, lost]
     report, code = lease.job("stop", "dev", "tree")
     assert code == compute_job.LOST and "descendants" in report["reason"]
     assert compute_job.tool(lease.manager, "dev", "stop", name="tree")[1] == compute_job.LOST
+
+
+@LINUX
+def test_lost_keeper_with_an_unmarked_leader_still_stops_marked_children(machine):
+    from dot_bridge.job_remote import birth
+
+    machine.change = [("STOP_S = 10", "STOP_S = 0.3")]
+    machine.sh(
+        """setsid sh -c 'trap "" TERM; echo $$ > child; exec sleep 90' </dev/null >/dev/null 2>&1 &
+exec env -u DOT_BRIDGE_JOB_RUN sh -c 'touch ready; exec sleep 90' >/dev/null 2>&1""",
+        name="tree",
+    )
+    until(lambda: (machine.home / "ready").exists() and (machine.home / "child").exists())
+    child = int((machine.home / "child").read_text())
+    meta = json.loads((machine.folder("tree") / "job.json").read_text())
+    os.kill(meta["keeper"], signal.SIGKILL)
+    until(lambda: birth(meta["keeper"]) is None)
+    lost = machine("stop", name="tree")
+    assert birth(child) is None and birth(meta["pid"]) == meta["pid_birth"]
+    assert lost["stop_unconfirmed"] and lost["still_runs"]
 
 
 @LINUX
@@ -1880,3 +1916,39 @@ def test_an_ended_job_keeps_no_pipe_in_its_folder(machine):
     machine.sh("read -r _; echo out; echo err >&2; test -p /dev/stdout", name="done")
     assert machine.ended("done")["exit_code"] == 0 and sorted(machine.text("done").split()) == ["err", "out"]
     assert not any(path.is_fifo() for path in machine.folder("done").iterdir())
+
+
+@LINUX
+def test_nested_job_keeper_has_an_independent_environment(machine):
+    inherited = "1" * 32
+    machine.env["DOT_BRIDGE_JOB_RUN"] = inherited
+    job = machine.sh("exec sleep 60", name="inner")
+    try:
+        assert job["state"] == "running"
+        meta = json.loads((machine.folder("inner") / "job.json").read_bytes())
+        environ = Path(f"/proc/{meta['keeper']}/environ").read_bytes().split(b"\0")
+        assert f"DOT_BRIDGE_JOB_RUN={inherited}".encode() not in environ
+    finally:
+        machine("stop", name="inner")
+
+
+@LINUX
+def test_marked_processes_respect_login_ownership(tmp_path, monkeypatch):
+    from dot_bridge import job_remote
+
+    token = "a" * 32
+    procs = tmp_path / "proc"
+    procs.mkdir()
+    owner = os.getuid()
+    for pid, uid in ((101, owner), (102, owner + 1)):
+        proc = procs / str(pid)
+        proc.mkdir()
+        (proc / "environ").write_bytes(b"DOT_BRIDGE_JOB_RUN=" + token.encode() + b"\0")
+        (proc / "status").write_text(f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+    sent = []
+    with monkeypatch.context() as patch:
+        patch.setattr(job_remote, "Path", lambda _: procs)
+        patch.setattr(os, "pidfd_open", lambda pid: os.open(procs / str(pid), os.O_DIRECTORY))
+        patch.setattr(signal, "pidfd_send_signal", lambda fd, sig: sent.append(Path(f"/proc/self/fd/{fd}").resolve()))
+        assert job_remote.marked_processes({"process_mark": token}, signal.SIGTERM)
+    assert sent == [procs / "101"]

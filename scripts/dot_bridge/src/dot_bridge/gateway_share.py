@@ -29,6 +29,9 @@ log = logging.getLogger("dot_bridge.gateway_share")
 # Set only after a configured bearer authenticates, for the duration of its HTTP request.
 request_client = ContextVar("gateway_client", default=None)
 
+# Set once by the process that serves: after a crash nobody knows who may pay. Then no account spends anything here.
+nobody_pays = None
+
 ACTIVE = 180
 RETURN = 900
 REST = 60
@@ -94,6 +97,18 @@ class ShareLimit(BridgeError):
         return self.retry_after or math.inf
 
 
+def slots_full(exc):
+    """Each account serves only so many at once here. Such a slot opens like a place, so a message waits for it.
+
+    It names no conversation: the queue for places is the one of all gateways, and another one can have free slots."""
+    now = time.time()
+    full = ShareLimit(*CODEX, exc.slots, None, now + 60, now)
+    full.policies = {}
+    option = getattr(exc, "option", "--pool-slots")
+    full.args = (f"Every slot for Codex credits is at work ({exc.slots}, set by {option}).",)
+    return full
+
+
 class AccountPaused(ShareLimit):
     before_dispatch = True
 
@@ -101,6 +116,31 @@ class AccountPaused(ShareLimit):
         super().__init__("account", name, 0, until, until or now, now)
         self.fields["paused"] = True
         self.args = (f"Account {name} is paused. Ask the gateway operator to resume it.",)
+
+
+class NobodyPays(AccountPaused):
+    """A crash left no good word on who pays. The text has the cause and the command that repairs it."""
+
+    def __init__(self, name=""):
+        super().__init__(name, None, time.time())
+        self.fields.update(payer="nobody")
+        self.args = (nobody_pays,)
+
+
+def require_payer():
+    if nobody_pays:
+        raise NobodyPays()
+
+
+class NoCodexConsent(AccountPaused):
+    """The consent to spend Codex credits names accounts, and this one came later."""
+
+    def __init__(self, name, now):
+        super().__init__(name, None, now)
+        self.args = (
+            f"Nobody allowed Codex credits for account {name}. Repeat `dot_bridge gateway configure` with "
+            "--allow-codex-credits to allow them for all present members.",
+        )
 
 
 # One writer per gateway. The operator freezes its mapped page under the SQLite
@@ -178,6 +218,7 @@ class Shares:
         self._guard, self._writer = threading.Lock(), threading.Lock()
         self._lease = None  # The locked file that says to every other gateway: this process lives.
         self._over = {}  # Turns that ended while the file could not be written.
+        self._placed = set()  # Turns that hold a place at a number that the operator set.
 
     @property
     def path(self):
@@ -287,6 +328,32 @@ class Shares:
         )
         db.execute("CREATE TABLE IF NOT EXISTS activity_pages (holder TEXT PRIMARY KEY)")
         db.execute("PRAGMA user_version=3")
+
+    @staticmethod
+    def _places(db):
+        """Older gateways of this home do not know these. They only keep an idle place longer."""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='doubtful'").fetchone():
+            return
+        # A turn that runs at a place, and the gateway that serves it. `running` has the ones on Codex credits.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS places (run TEXT, kind TEXT, name TEXT, conversation TEXT, holder TEXT, "
+            "PRIMARY KEY(run,kind,name))"
+        )
+        # A place whose turn provably ended. It counts only for the visit that it was written for.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS resting (kind TEXT, name TEXT, conversation TEXT, seen REAL, since REAL, "
+            "PRIMARY KEY(kind,name,conversation))"
+        )
+        # A turn of this conversation was lost and can still run. The end of another turn says nothing about it.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS doubtful (kind TEXT, name TEXT, conversation TEXT, until REAL, "
+            "PRIMARY KEY(kind,name,conversation))"
+        )
+
+    @staticmethod
+    def _doubt(db, subject, conversation, now):
+        db.execute("INSERT OR REPLACE INTO doubtful VALUES(?,?,?,?)", (*subject, conversation, now + RETURN))
+        db.execute("DELETE FROM resting WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
 
     def start(self):
         # A busy writer must not hold up server startup. Admission will retry
@@ -407,9 +474,10 @@ class Shares:
 
     def _refresh(self, db, now):
         """A place lasts as long as its turn runs, whatever the clock does. All other times count from now at the latest."""
+        self._places(db)
         ended = self._over.copy()
-        for run, rest in ended.items():
-            self._end(db, run, rest, now)
+        for run, (rest, idle) in ended.items():
+            self._end(db, run, rest, now, idle)
         db.execute(
             "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation IN (SELECT conversation FROM running)",
             (now, *CODEX),
@@ -417,12 +485,33 @@ class Shares:
         for (holder,) in db.execute("SELECT DISTINCT holder FROM running").fetchall():
             if not self._lives(holder):
                 # Nobody reads its turns now. Their clients have the usual time to come back.
+                for (name,) in db.execute("SELECT conversation FROM running WHERE holder=?", (holder,)).fetchall():
+                    self._doubt(db, CODEX, name, now)
                 db.execute("DELETE FROM running WHERE holder=?", (holder,))
+        for (holder,) in db.execute("SELECT DISTINCT holder FROM places").fetchall():
+            if not self._lives(holder):
+                for *subject, name in db.execute(
+                    "SELECT kind,name,conversation FROM places WHERE holder=?", (holder,)
+                ).fetchall():
+                    self._doubt(db, subject, name, now)
+                db.execute("DELETE FROM places WHERE holder=?", (holder,))
+        db.execute("DELETE FROM doubtful WHERE until<=?", (now,))
+        db.execute("UPDATE doubtful SET until=? WHERE until>?", (now + RETURN, now + RETURN))
         db.execute("UPDATE visits SET seen=? WHERE seen>?", (now, now))
+        db.execute("UPDATE resting SET seen=min(seen,?),since=min(since,?) WHERE seen>? OR since>?", (now,) * 4)
         return ended
 
     @staticmethod
-    def _end(db, run, rest, now):
+    def _rest(db, subject, conversation, now):
+        """This turn provably ended. Beside a doubt the row only says that no new one came. `_idle` asks for both."""
+        db.execute(
+            "INSERT OR REPLACE INTO resting SELECT kind,name,conversation,seen,? FROM visits "
+            "WHERE kind=? AND name=? AND conversation=?",
+            (now, *subject, conversation),
+        )
+
+    @classmethod
+    def _end(cls, db, run, rest, now, idle=False):
         account = db.execute("SELECT name FROM account_runs WHERE run=?", (run,)).fetchone()
         if account:
             if rest is None:
@@ -432,30 +521,56 @@ class Shares:
             db.execute("DELETE FROM account_runs WHERE run=?", (run,))
             db.execute("INSERT OR REPLACE INTO account_last VALUES(?,?)", (*account, now))
             return
+        for *subject, conversation in db.execute(
+            "SELECT kind,name,conversation FROM places WHERE run=?", (run,)
+        ).fetchall():
+            db.execute("DELETE FROM places WHERE run=? AND kind=? AND name=?", (run, *subject))
+            others = db.execute(
+                "SELECT 1 FROM places WHERE kind=? AND name=? AND conversation=?", (*subject, conversation)
+            ).fetchone()
+            if not idle:
+                cls._doubt(db, subject, conversation, now)
+            elif not others:
+                cls._rest(db, subject, conversation, now)
         row = db.execute("SELECT conversation FROM running WHERE run=?", (run,)).fetchone()
         if not row:
             return
         db.execute("DELETE FROM running WHERE run=?", (run,))
+        if not idle:
+            cls._doubt(db, CODEX, *row, now)
         if not db.execute("SELECT 1 FROM running WHERE conversation=?", row).fetchone():
-            seen = now - RETURN + REST if rest else now
+            doubt = db.execute(
+                "SELECT 1 FROM doubtful WHERE kind=? AND name=? AND conversation=? AND until>?", (*CODEX, *row, now)
+            ).fetchone()
+            seen = now - RETURN + REST if rest and not doubt else now
             db.execute("UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?", (seen, *CODEX, *row))
+            if idle:
+                cls._rest(db, CODEX, *row, now)
 
-    def end(self, run, rest):
+    def end_place(self, run, rest, idle):
+        """The turn at a place is over. `idle`: this is proven, so whoever needs the place takes it at once."""
+        if run in self._placed:
+            self._placed.discard(run)
+            self.end(run, rest, idle)
+
+    def end(self, run, rest, idle=False):
         """This turn is over. `rest`: it has answered, so its place is free a minute later without a next message."""
         if rest is not None and self._mapped and self._publish(None, previous=run, finished=time.time()):
             return
-        self._over[run] = rest
+        self._over[run] = rest, idle
         try:
             with self.transaction() as db:
+                self._places(db)
                 if self._mapped and (rest is None or self._mapped.page[0]):
                     self._drain(db, self._lease[0])
-                self._end(db, run, rest, time.time())
+                self._end(db, run, rest, time.time(), idle)
                 # Take and release the process lease under the same writer as the rows it protects.
                 if self._lease and not self._serving and self._mapped is None:
                     holder = self._lease[0]
                     if not db.execute(
-                        "SELECT 1 FROM account_runs WHERE holder=? UNION ALL SELECT 1 FROM running WHERE holder=? LIMIT 1",
-                        (holder, holder),
+                        "SELECT 1 FROM account_runs WHERE holder=? UNION ALL SELECT 1 FROM running WHERE holder=? "
+                        "UNION ALL SELECT 1 FROM places WHERE holder=? LIMIT 1",
+                        (holder, holder, holder),
                     ).fetchone():
                         self.close()
         except BridgeError:
@@ -557,6 +672,8 @@ class Shares:
             return page is not None and not page.page[0] and not (check_caps and page.zero_caps)
 
     def paused(self, name, credits="dot"):
+        if nobody_pays:
+            return NobodyPays(name)
         if self._open_accounts():
             return None
         if self.exists():
@@ -579,6 +696,8 @@ class Shares:
     def all_paused_indefinitely(self, profiles):
         from .profiles import signed_out
 
+        if nobody_pays:
+            return True
         if not profiles or not self.exists():
             return False
         with self.transaction() as db:
@@ -594,6 +713,7 @@ class Shares:
     @contextmanager
     def use(self, name, kind):
         """Serialize admission with pause. A detached worker holds its claim through the last tool result."""
+        require_payer()
         from .replay import current_receipt
 
         receipt = current_receipt.get()
@@ -794,6 +914,58 @@ class Shares:
                 )
             return result
 
+    def fallback_usage(self, limit, *, reason=None, give_back=None):
+        """Today's messages of pool requests that Codex credits answer. `reason` takes one. `give_back`: the day of one
+        that the service provably refused. `limit` None: the user set none. All gateways of this home share them."""
+        with self.transaction(preview=reason is None and give_back is None) as db:
+            now = time.time()
+            day = int(now // 86400)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS fallback(day INTEGER PRIMARY KEY, used INTEGER, since REAL, reason TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS fallback_why(day INTEGER, reason TEXT, used INTEGER, UNIQUE(day,reason))"
+            )
+            if give_back is not None:
+                db.execute("UPDATE fallback SET used=used-1 WHERE day=? AND used>0", give_back[:1])
+                db.execute("UPDATE fallback_why SET used=used-1 WHERE day=? AND reason=? AND used>0", give_back)
+            row = db.execute("SELECT used,since,reason FROM fallback WHERE day=?", (day,)).fetchone()
+            used, since, why = row or (0, None, None)
+            reserved = bool(reason and (limit is None or used < limit))
+            if reserved:
+                used += 1
+                if not since or reason not in ("continuation", why):
+                    since, why = now, reason
+                # Not only yesterday: a clock that jumps ahead and back must not begin the count of today again.
+                db.execute("DELETE FROM fallback WHERE day<?", (day - 400,))
+                db.execute("DELETE FROM fallback_why WHERE day<?", (day - 400,))
+                db.execute("INSERT OR REPLACE INTO fallback VALUES (?,?,?,?)", (day, used, since, why))
+                db.execute("INSERT OR IGNORE INTO fallback_why VALUES (?,?,0)", (day, reason))
+                db.execute("UPDATE fallback_why SET used=used+1 WHERE day=? AND reason=?", (day, reason))
+            return dict(
+                day=day,
+                limit=limit,
+                used=used,
+                left=None if limit is None else max(0, limit - used),
+                since=timestamp(since) if since else None,
+                reason=why,
+                reasons=dict(db.execute("SELECT reason,used FROM fallback_why WHERE day=? AND used>0", (day,))),
+                reset=timestamp((day + 1) * 86400),
+                **({"reserved": reserved} if reason else {}),
+            )
+
+    def places(self):
+        """The same numbers without their times, for who only counts. It reads and never waits for a writer."""
+        if not self.exists():
+            return {}
+        try:
+            with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", timeout=0.2, uri=True)) as db:
+                rows = db.execute("SELECT kind,name,maximum,until FROM limits").fetchall()
+        except sqlite3.Error as exc:
+            raise BridgeError("Cannot read gateway conversation shares.") from exc
+        now = time.time()
+        return {(kind, name): maximum for kind, name, maximum, until in rows if until is None or until > now}
+
     def policies(self):
         """The active configured maxima. Visits and queue heartbeats do not change these."""
         with self.transaction() as db:
@@ -806,6 +978,8 @@ class Shares:
 
     def closed(self, kind, name):
         """The refusal of a place count of zero, None if this one takes new conversations. A read only."""
+        if nobody_pays:
+            return NobodyPays(name)
         if kind == "account" and self._open_accounts(check_caps=True):
             return None
         if not self.exists():
@@ -861,7 +1035,7 @@ class Shares:
             db.execute("DELETE FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
 
     def admit(self, subjects, conversation, *, run=None, now=None, require_open_account=False, account=None):
-        """`run`: the turn that takes a place on Codex credits. It holds the place until `end`."""
+        """`run`: the turn that takes the places. It holds them until `end_place`."""
         try:
             self.admit_many(
                 subjects, [conversation], run=run, now=now, require_open_account=require_open_account, account=account
@@ -871,6 +1045,7 @@ class Shares:
             raise
 
     def admit_many(self, subjects, conversations, *, run=None, now=None, require_open_account=False, account=None):
+        require_payer()
         # Admission checks pauses before taking places. An iterator must supply the same subjects to both.
         subjects = tuple(subjects)
         if not self._available() and CODEX not in subjects:
@@ -892,7 +1067,15 @@ class Shares:
                 self._take(db, subjects, conversations, now, require_open_account)
                 if run:
                     [conversation] = conversations
-                    db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, self._holder()))
+                    if CODEX in subjects:
+                        db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, self._holder()))
+                        self._placed.add(run)
+                    for kind, name in self._limited(db, subjects, now):
+                        db.execute(
+                            "INSERT OR REPLACE INTO places VALUES(?,?,?,?,?)",
+                            (run, kind, name, conversation, self._holder()),
+                        )
+                        self._placed.add(run)
             except ShareLimit as exc:
                 db.execute("ROLLBACK TO places")
                 refusal = exc
@@ -902,13 +1085,64 @@ class Shares:
         if refusal:
             raise refusal
 
+    @staticmethod
+    def _limited(db, subjects, now):
+        """The subjects beside the Codex credits that have a number of places."""
+        return [
+            subject
+            for subject in subjects
+            if tuple(subject) != CODEX
+            and db.execute(
+                "SELECT 1 FROM limits WHERE kind=? AND name=? AND maximum>0 AND (until IS NULL OR until>?)",
+                (*subject, now),
+            ).fetchone()
+        ]
+
+    @staticmethod
+    def _idle(db, subject, since):
+        """The conversations that hold a place there without a turn, the longest idle first."""
+        rows = db.execute(
+            "SELECT v.conversation FROM visits v JOIN resting r USING(kind,name,conversation) "
+            "WHERE v.kind=? AND v.name=? AND v.seen>? AND v.seen=r.seen "
+            "AND NOT EXISTS(SELECT 1 FROM places p WHERE p.kind=v.kind AND p.name=v.name AND p.conversation=v.conversation) "
+            "AND NOT (v.kind=? AND v.name=? AND EXISTS(SELECT 1 FROM running u WHERE u.conversation=v.conversation)) "
+            "AND NOT EXISTS(SELECT 1 FROM doubtful d WHERE d.kind=v.kind AND d.name=v.name "
+            "AND d.conversation=v.conversation) "
+            "ORDER BY r.since,v.conversation",
+            (*subject, since, *CODEX),
+        )
+        return [name for (name,) in rows]
+
+    @staticmethod
+    def _unproven(db, subject, conversation):
+        """It holds a place, no gateway runs a turn of it, and nothing proves that the last one ended."""
+        key = (*subject, conversation)
+        seen = db.execute("SELECT seen FROM visits WHERE kind=? AND name=? AND conversation=?", key).fetchone()
+        if not seen:
+            return False
+        at_work = db.execute("SELECT 1 FROM places WHERE kind=? AND name=? AND conversation=?", key).fetchone() or (
+            tuple(subject) == CODEX
+            and db.execute("SELECT 1 FROM running WHERE conversation=?", (conversation,)).fetchone()
+        )
+        rests = db.execute(
+            "SELECT 1 FROM resting WHERE kind=? AND name=? AND conversation=? AND seen=?", (*key, *seen)
+        ).fetchone()
+        return not at_work and not rests
+
     def _take(self, db, subjects, conversations, now, require_open_account):
         db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
+        db.execute(
+            "DELETE FROM resting WHERE NOT EXISTS(SELECT 1 FROM visits v WHERE v.kind=resting.kind "
+            "AND v.name=resting.name AND v.conversation=resting.conversation)"
+        )
         conversations = tuple(dict.fromkeys(conversations))
         for subject in subjects:
             # Every return in this batch takes its place before we count room for new visits.
             new = []
             for conversation in conversations:
+                if self._unproven(db, subject, conversation):
+                    self._doubt(db, subject, conversation, now)  # Its last turn was lost, or an older gateway ran it.
+                db.execute("DELETE FROM resting WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
                 updated = db.execute(
                     "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?",
                     (now, *subject, conversation),
@@ -934,12 +1168,15 @@ class Shares:
                         "SELECT seen FROM visits WHERE kind=? AND name=? AND seen>? ORDER BY seen DESC",
                         (*subject, now - held),
                     ).fetchall()
+                    # A conversation keeps its place between two messages only as long as nobody else needs it.
+                    idle = self._idle(db, subject, now - held) if len(active) >= maximum > 0 else []
+                    working = len(active) - len(idle)
                     # A free place belongs to those who have waited longer, also in another process.
-                    ahead = self._ahead(db, subject, conversation) if len(active) < maximum else 0
-                    if maximum == 0 or len(active) + ahead >= maximum:
+                    ahead = self._ahead(db, subject, conversation) if working < maximum else 0
+                    if maximum == 0 or working + ahead >= maximum:
                         if maximum == 0 or len(conversations) > maximum:
                             retry = until or now
-                        elif len(active) >= maximum:
+                        elif working >= maximum:
                             # Earlier members of the batch already count in active. All remaining ones must fit.
                             remaining = len(new) - index
                             retry = active[maximum - remaining][0] + held
@@ -956,6 +1193,8 @@ class Shares:
                             now,
                             oversized=0 < maximum < len(conversations),
                         )
+                    for name in idle[: max(0, len(active) - maximum + 1)]:
+                        db.execute("DELETE FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, name))
                 db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
                 db.execute("DELETE FROM queue WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
         # Admission succeeded for every subject. Release reservations at alternative accounts too.

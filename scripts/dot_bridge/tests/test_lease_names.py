@@ -284,3 +284,28 @@ def test_ssh_config_name_prints_one_self_contained_host(live, capsys):  # noqa: 
         ]
         assert f'{HANDLE}.dbr/client"' in config and "Include " not in config
         assert "KnownHostsCommand " in config and "ProxyCommand " in config
+
+
+def test_list_reads_shared_clone_notice_once_per_inventory(live, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_replace_plan as plan
+    from copy import deepcopy
+
+    source = named(live)
+    dest = deepcopy(dict(source))
+    source["compute"]["replacement_source_claim"] = "op"
+    dest["compute"].update(alias="candidate", generation=OTHER, replacement_id="op", fleet="op")
+    live.m._store(HANDLE, source)
+    live.m._store(OTHER, dest)
+    item = dict(handle=HANDLE, operation="clone", stage="copy", id="op")
+    calls = []
+
+    def lookup(folder, ident):
+        calls.append(ident)
+        return {"target": "dev", "sources": [item], "finished": False}, item
+
+    monkeypatch.setattr(plan.Plan, "by_id", lookup)
+    for expected in (1, 2):
+        listing = owned_compute.inventory(live.m.home, live.backend, live.m.asb, offline=True)
+        rows = [r["compute"] for r in listing["resources"] if r["kind"] == "lease"]
+        assert len(rows) == 2 and all("compute clone dev --yes" in row["warning"] for row in rows)
+        assert calls == ["op"] * expected

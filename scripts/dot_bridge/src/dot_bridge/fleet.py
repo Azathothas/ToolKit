@@ -102,7 +102,11 @@ def provider(home):
     """Keep Codex's provider identity stable even if the selected account changes."""
     from . import gateway
 
-    gateway.require_dot_settings(gateway._saved_settings(home))
+    from .credit_order import ordered_worker
+
+    saved = gateway._saved_settings(home)
+    if not ordered_worker(saved):
+        gateway.require_dot_settings(saved)
     try:
         config = tomllib.loads(read_shared(home / "config.toml", encoding="utf-8-sig"))
         entry = config["model_providers"]["dot_bridge"]
@@ -146,7 +150,12 @@ def _verify(home, values):
     if not match or not gateway._wired(home, int(match[1])):
         raise ValidationError("Fleet needs a managed Dot provider. Run dot_bridge use dots for the selected account.")
     gateway.manage(home, "token", environ={})
-    if not gateway.verified_gateway(home, base, dot_only=True):
+    from .credit_order import ordered_worker
+
+    running = (
+        gateway._read_record(home / ".dot_bridge" / "managed.json") if gateway._active(home / ".dot_bridge") else {}
+    )
+    if not gateway.verified_gateway(home, base, dot_only=not ordered_worker(running.get("settings", {}))):
         raise ValidationError("Cannot verify the Dot listener. Run dot_bridge gateway status for the selected account.")
 
 

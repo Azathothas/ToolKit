@@ -31,7 +31,7 @@ def cg_profile() -> int:
     import json
     import subprocess
 
-    from dot_bridge.windows_console import terminal_options
+    from dot_bridge.windows_console import takeover_options
 
     from .registry import process as bridge_env
     from .release_layout import forward
@@ -51,7 +51,7 @@ def cg_profile() -> int:
         args, extra["CG_PROFILE_RUN"] = args[:at], json.dumps(args[at + 1 :])
     command = ["pwsh", "-NoProfile", "-File", str(resource("cg_profile.ps1")), *args]
     try:
-        return subprocess.call(command, env=dict(bridge_env.copy(), **extra), **terminal_options())
+        return subprocess.call(command, env=dict(bridge_env.copy(), **extra), **takeover_options())
     except FileNotFoundError:
         print("Install PowerShell 7.5+ and put pwsh on PATH.", file=sys.stderr)
         return 2
@@ -121,6 +121,7 @@ def run() -> None:
         from .cli import _build_parser, main, supervised_serve
         from .errors import ValidationError
         from .msys_paths import maybe_convert
+        from .status import cli_failure, step_after, wants_json
     except Exception:
         import traceback
         from datetime import UTC, datetime
@@ -134,7 +135,12 @@ def run() -> None:
     try:
         sys.argv[1:] = maybe_convert(sys.argv[1:], lambda: _build_parser(json_errors=True))
     except ValidationError as exc:
-        sys.stderr.write(f"dot_bridge: {exc}\n")
+        if wants_json(sys.argv[1:]):
+            import json
+
+            print(json.dumps(cli_failure(exc, next=step_after(exc, "dot_bridge"))), flush=True)
+        else:
+            sys.stderr.write(f"dot_bridge: {exc}\n")
         raise SystemExit(2) from None
     args = sys.argv[1:]
     if (
@@ -144,7 +150,7 @@ def run() -> None:
     ) and Path(sys.argv[0]).stem.lower() not in ("dot_executor", "dot-executor"):
         from .faults import entry
 
-        raise SystemExit(entry(args, _build_parser(), main))
+        raise SystemExit(entry(args, _build_parser(json_errors=wants_json(args)), main))
     with supervised_serve():
         raise SystemExit(main())
 

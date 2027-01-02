@@ -575,3 +575,12 @@ def test_new_lease_notices_leave_both_released_journals_readable(tmp_path, monke
     for fitness, older in ((False, "lease.renewed"), (True, "machine.fit")):
         events._append(tmp_path, older, "unit")
         assert [row["kind"] for row in events.read(tmp_path, None, fitness=fitness)] == [older]
+
+
+def test_credit_change_allows_reading_and_appending_the_journal(tmp_path):
+    change = dict(billing="codex", fallback_from="dot", fallback_reason="dot_worker_limit")
+    events.publish(tmp_path, "gateway.credit_change", "model", change)
+    events.publish(tmp_path, "gateway.stopped", "port")
+    rows = events.read(tmp_path, 0)
+    assert [row["kind"] for row in rows] == ["gateway.credit_change", "gateway.stopped"]
+    assert rows[0]["value"] == change

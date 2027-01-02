@@ -5,6 +5,8 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 from .cloud_env import PHASE_STOPPED
 from .compute_errors import ABSENT_RPC, ConfirmedRefusal
@@ -471,6 +473,7 @@ def retire_ended(manager, worker, row):
             member["replacement_door"].update(withdrawn=True, ended=True)
         if member.get("schema") in SOURCE_SCHEMAS:
             member["schema"] = SCHEMA
+    member["service_ended"] = True
     row["state"] = "cleanup_pending"
     manager._store(worker, row)
     publish(manager.home, "lease.ended", alias_of(row["compute"]) or worker)
@@ -666,6 +669,29 @@ def access(manager, worker, row, *, admitting=False):
     return pin
 
 
+def access_of_admitted(manager, worker, row):
+    """`access` for a command of the user on an admitted lease: its three reads run side by side, as in the live proof
+    of every login (compute_admission.live_proof). It only says yes. After any fault, and for another key of the
+    platform, `access` asks again in its own order and decides."""
+    from .compute_portal import host_key_pin
+
+    if row["compute"].get("admission") != "admitted":
+        return access(manager, worker, row)
+    with ThreadPoolExecutor(3) as pool:
+        reads = [
+            pool.submit(copy_context().run, read)
+            for read in (
+                lambda: host_key_pin(manager.service, row["environment_id"]),
+                lambda: lease_manifest(manager, row),
+                lambda: proof(manager, worker, row, running=True),
+            )
+        ]
+    if any(read.exception() for read in reads) or reads[0].result() != row["compute"].get("portal_host_key"):
+        return access(manager, worker, row)
+    local(manager, worker, row)
+    return reads[0].result()
+
+
 def record_deleted(manager, worker, row):
     from .compute_admission import record_failure
 
@@ -703,18 +729,23 @@ def guest_unreachable(exc):
     return unavailable(exc) or any(marker in str(exc) for marker in UNREACHABLE_MARKERS)
 
 
+def could_log_in(member):
+    """Protect work from the first usable login, even if the rest of admission failed."""
+    return bool(member.get("usable_at") or member.get("admitted_at") or member.get("admission") == "admitted")
+
+
 def abandon_final_copy(manager, worker, row, exc, now=None):
     """Bound the final checkpoint so an unreachable guest cannot block retirement forever (CMP-24).
 
-    A lease that never completed an admission could not run user commands, so one unreachable attempt is enough. A
-    lease that was admitted once, even if it is being certified again now, gets FINAL_COPY_ATTEMPTS attempts over at
+    A guest that never offered login gets one unreachable attempt. A guest that offered a login, even if it
+    is being certified again now, gets FINAL_COPY_ATTEMPTS attempts over at
     least FINAL_COPY_PATIENCE_S.
     Returns the recorded reason, or None to keep retrying (or to raise a refusal that is not a transport loss)."""
     if not guest_unreachable(exc):
         return None
     member = row["compute"]
     now = time.time() if now is None else now
-    if member.get("admission") != "admitted" and not member.get("admitted_at"):
+    if not could_log_in(member):
         return "never_admitted_guest_unreachable"
     attempts = member.get("final_copy_failures", 0) + 1
     first = member.setdefault("final_copy_first_failure", now)

@@ -23,6 +23,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TypeVar
 
@@ -341,6 +342,22 @@ def access_lines(path: Path, *, limit: int | None = None):
                 yield from tail.splitlines(keepends=True)
 
 
+_settled: ContextVar[bool] = ContextVar("settled_writes", default=False)
+
+
+@contextmanager
+def settled():
+    """Writes in here are on the disk with their names when they return.
+
+    A write forces only its content. Until its rename is on the disk as well, a power cut can bring back what the name
+    held before. What must be known after an outage, like a submission, needs both."""
+    token = _settled.set(True)
+    try:
+        yield
+    finally:
+        _settled.reset(token)
+
+
 def atomic_replace(
     src: Path | str,
     dst: Path | str,
@@ -348,7 +365,11 @@ def atomic_replace(
     attempts: int = REPLACE_ATTEMPTS,
     before_replace: Callable[[], None] | None = None,
 ) -> None:
-    """os.replace that rides out a Windows sharing violation, at most `attempts` tries (~3 s)."""
+    """os.replace that rides out a Windows sharing violation, at most `attempts` tries (~3 s).
+
+    Within `settled()` it returns only when the new name is on the disk.
+    """
+    settle = _settled.get()
 
     denied = []
 
@@ -356,7 +377,10 @@ def atomic_replace(
         if before_replace is not None:
             before_replace()
         try:
-            os.replace(src, dst)
+            if settle and os.name == "nt":
+                _move_through(src, dst)
+            else:
+                os.replace(src, dst)
         except OSError as exc:
             denied.append(exc)
             # The first refusal is mostly a reader that is gone a moment later.
@@ -364,6 +388,30 @@ def atomic_replace(
                 raise
 
     retry_sharing_violation(replace, attempts=attempts)
+    if settle and os.name != "nt":
+        _force_folder(Path(dst).parent)
+
+
+def _move_through(src, dst):
+    """MoveFileExW with MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH: it "does not return until the file is
+    actually moved on the disk" (Microsoft). `os.replace` does not ask for that."""
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not kernel.MoveFileExW(ctypes.c_wchar_p(str(src)), ctypes.c_wchar_p(str(dst)), 0x1 | 0x8):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _force_folder(folder: Path) -> None:
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        # Some file systems cannot force a folder, and say so with one of these. They keep working as before.
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EBADF):
+            raise
+    finally:
+        os.close(fd)
 
 
 def atomic_write_bytes(

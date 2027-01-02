@@ -1055,7 +1055,9 @@ def start_turn(root, folder, request):
                 with contextlib.suppress(Refusal):
                     if settle(folder, turn if fresh else None) and fresh:
                         launch(root, folder, program)
-                return dict(replayed=True, worker=snapshot(folder, wanted))
+                # The answer with these names can be the one that was lost.
+                beside = read_json(path / "request.json").get("beside") or []
+                return dict(replayed=True, worker=snapshot(folder, wanted), beside=beside)
         if (folder / "fenced" / turn).exists():
             raise Refusal("not_submitted", "This submission was given up before it reached the machine.")
         if (folder / "closed").exists():
@@ -1101,13 +1103,16 @@ def start_turn(root, folder, request):
         write(staged / "prompt.md", request["prompt"])
         keys = ("model", "effort", "timeout", "client", "force", "preferred", "by")
         kept = {key: request.get(key) for key in keys}
-        write(staged / "request.json", json.dumps(dict(kept, workdir=str(workdir), umask=UMASK)))
+        kept.update(workdir=str(workdir), umask=UMASK)
+        write(staged / "request.json", json.dumps(kept))
         with locked(root, "names.lock"):
             try:
                 beside = company(root, folder, request, str(workdir))
             except Refusal:
                 shutil.rmtree(staged, ignore_errors=True)
                 raise
+            if beside:
+                write(staged / "request.json", json.dumps(dict(kept, beside=beside)))
             if not (folder / "worker.json").exists():
                 claim(root, folder, request)
             if request.get("crew"):
@@ -1591,7 +1596,8 @@ def pressure():
     memory = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", tail("/proc/meminfo", 65536), re.M))
     known = memory.get("MemTotal") and "MemAvailable" in memory and int(memory["MemTotal"])
     used = 100 * (1 - int(memory["MemAvailable"]) / int(memory["MemTotal"])) if known else None
-    return dict(load_1m=os.getloadavg()[0], memory_used_percent=used, cpus=os.cpu_count())
+    # The ones that its workers may use, not all of the host.
+    return dict(load_1m=os.getloadavg()[0], memory_used_percent=used, cpus=len(os.sched_getaffinity(0)))
 
 
 def space(root):

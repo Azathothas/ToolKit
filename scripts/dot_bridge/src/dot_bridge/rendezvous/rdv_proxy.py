@@ -387,6 +387,11 @@ def run(detached: bool, env=None, portal=()) -> int:
         return subprocess.call(
             [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", home, "compute", "proxy", handle],
             env=clean,
+            # By name: on Windows a program without a window of its own does not get the pipes of ssh otherwise. Other
+            # programs that speak for us take windows_console.takeover_options().
+            stdin=0,
+            stdout=1,
+            stderr=2,
             **BACKGROUND,
         )
     except Exception as exc:  # noqa: BLE001

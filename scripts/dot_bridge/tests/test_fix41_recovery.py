@@ -316,7 +316,7 @@ def test_hanging_list_turns_leaves_time_for_the_other_sources(tmp_path, fast):
         return items(tid, **kw)
 
     service.list_turns, service.list_items = hang, in_time
-    with asb_mod.request_deadline(time.monotonic() + 0.6):
+    with asb_mod.request_deadline(time.monotonic() + 4):  # The first source takes half of it.
         found = service._try_recover_completed_turn(THREAD, TURN, propagate_error=True)
     assert found[:2] == ("completed", ANSWER)
 

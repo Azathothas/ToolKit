@@ -215,13 +215,21 @@ def restore_names(rows, item):
     return True
 
 
-def cancel(manager, item, save):
+def cancel(manager, item, save, cancel_handle=None):
     from . import compute_replace_end as end, compute_replace_tailnet as tailnet, compute_session
 
+    published = committed(manager, item)
+    if published:
+        winner = replace.work.candidate(item)
+        if cancel_handle != winner:
+            raise BridgeError(
+                f"The published clone {winner} may contain new work. To discard it, repeat --cancel with --cancel-handle {winner}.",
+                code="conflict",
+            )
     item["cancelling"] = True
     save()
     # A registry commit and its acknowledgement can be separated by a crash.
-    if committed(manager, item):
+    if published:
         with end.exclusion(manager, item):
             if item.get("tailnet") and not item.get("destination"):
                 tailnet.undo_clone(manager, item, source=False)
@@ -264,7 +272,13 @@ def cancel(manager, item, save):
                     "The original disk is gone. The candidate may hold the last copy. Inspect it with compute status.",
                     code="source_gone",
                 )
-            discard(manager, item, name, handle)
+            if name == item.get("winner") and item.get("copy_attempted"):
+                from .compute_clone_transport import confirmed_source
+
+                with confirmed_source(manager, item):
+                    discard(manager, item, name, handle)
+            else:
+                discard(manager, item, name, handle)
         candidates.mark_gone(manager, item, slot)
         if not slot.get("ended"):
             raise BridgeError(
@@ -333,7 +347,9 @@ def preview_cost(manager, target, destination, scope):
     )
 
 
-def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, scope, visible, say):
+def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, scope, visible, say, cancel_handle=None):
+    from contextlib import ExitStack
+    import time
     from filelock import Timeout
     from . import (
         compute_clone,
@@ -399,15 +415,31 @@ def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, sc
                     )
                 if item["stage"] != "complete":
                     if cancelling or item.get("cancelling"):
-                        cancel(manager, item, save)
+                        cancel(manager, item, save, cancel_handle)
                     else:
                         reserve_batch(manager, item, save, say)
                         if item["stage"] in ("copy", "handover") and not committed(manager, item):
                             item.update(stage="copy", copy_attempted=True)
                             save()
-                            with end.exclusion(manager, item):
-                                replace.work.workspace_idle(manager, item)
-                                report = compute_clone_transport.stage(manager, item)
+                            with ExitStack() as held:
+                                began = time.monotonic()
+
+                                check_pause = None
+
+                                def final():
+                                    nonlocal check_pause
+                                    seconds = max(1, round(time.monotonic() - began))
+                                    held.enter_context(end.exclusion(manager, item, clone_seconds=seconds))
+                                    row = manager.record(item["handle"])
+                                    if row["compute"].get("job_generation", 0) != item.get("job_generation", 0):
+                                        end.holdings(manager, row, None)
+                                    item["writers"], check_pause = held.enter_context(
+                                        compute_clone_transport.pause_writers(manager, item)
+                                    )
+                                    save()
+                                    say(f"Clone in its last pass, about {seconds} s.")
+
+                                report = compute_clone_transport.stage(manager, item, final)
                                 item["copy"] = report
                                 save()
                                 item["activation"] = compute_clone_services.prove(manager, item, report)
@@ -423,6 +455,8 @@ def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, sc
                                 )
                                 item["stage"] = "handover"
                                 save()
+                                if check_pause:
+                                    check_pause()
                                 end.handover(manager, item)
                         publish(manager, item, save)
                 if item.get("outcome") and item["outcome"] != "cancelled":
@@ -465,7 +499,7 @@ def execute(manager, old, *, name, with_secrets, compare_to, via, cancelling, sc
                 detail=detail,
                 exit_code=code,
             )
-            for field in ("copy", "activation", "winner", "unverified_observations"):
+            for field in ("writers", "copy", "activation", "winner", "unverified_observations"):
                 if field in item:
                     report[field] = item[field]
             if item.get("winner"):

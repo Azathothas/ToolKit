@@ -138,6 +138,7 @@ def test_the_systemd_check_does_not_end_the_timer_that_it_started(desk, monkeypa
 def test_no_autostart_holds_for_good(desk, capsys):
     compute_autostart.register(desk.home, desk.say)
     assert compute_autostart.register(desk.home, desk.say, off=True) == "off" and not desk.entries
+    assert "whole profile" in desk.said[-1] and "its 1 machine until" in desk.said[-1]
     said = len(desk.said)
     for _ in range(2):
         assert compute_autostart.register(desk.home, desk.say) == "off"

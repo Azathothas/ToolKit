@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=e76aa7731a6f7cd13636d1ea14195d89b4ed44592dafa30f8b7a366a8e7bfba6 -->
+<!-- bridge-sha256: PinnedSha256=bef168905a95ded3bab83769feaab1d4a0fc34f2dac21c5532e486981805f96c -->
 
 # dot-bridge-compute
 
@@ -11,11 +11,11 @@ Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose
 
 Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.6#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script. From its folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.6`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
+For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.7#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script. From its folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.7`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
 
 Upgrading from 0.2.2 requires Git or the verified `install.ps1`. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
 
-For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.6/scripts/dot_bridge/README.md#install).
+For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.7/scripts/dot_bridge/README.md#install).
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -157,6 +157,8 @@ Verify removal.
 If leave is unverified, check the node separately before retrying. Review the reap count before deleting anything.
 
 
+Check a machine file with `dot_bridge compute spec check build.toml`, then use `dot_bridge compute up dev --spec build.toml` and `dot_bridge compute apply dev`.
+
 ## Compute only with native subagents
 
 Run Claude Code or Codex CLI on your PC. Use its own model provider, also for its native subagents.
@@ -180,7 +182,8 @@ If enrollment returns HTTP 403, ask the operator. The operator checks tag owners
 R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH steps.
 
 1. Check `dot_bridge compute list --json`. On an occupied slot, read `holder.handle`, `holder.profile` and
-   `holder.kind`. Leave an unverified holder alone.
+   `holder.kind`. Leave an unverified holder alone. Check `acquired_at` and `owner_liveness` before using the
+   reported `inspect_command`. To review a previous sign-in, run `dot_bridge compute reservations` in the holder's profile.
    - Use a separate lease per subagent when draft slots permit.
    - Otherwise the subagents share one guest. Give each a separate tmux window and output directory.
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
@@ -196,7 +199,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Read the proposed action before running it. In PowerShell, with the parsed receipt in `$receipt`,
      use `$exe, $arguments = $receipt.next_argv` then `& $exe @arguments`. This preserves the selected
      profile and paths containing spaces.
-3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
+3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. The MCP tool for it is `compute_exec`.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
      A profile path can contain a dollar sign or an ampersand. Git's SSH can misread it. On Windows, use Windows OpenSSH then.
@@ -372,7 +375,7 @@ Since 0.2.0 this holds for every `env_*` tool too; sessionless HTTP requests get
 A session reaches only the leases it created, and replies list only its own leases and audit rows.
 A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
 under its own lifetime; the compute CLI on the gateway host still reaches it.
-HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_checkpoint`, `compute_down`, `compute_exec`, `compute_extend`, `compute_job`, `compute_pull`, `compute_push`, `compute_reap`, `compute_replace`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
+HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_away`, `compute_checkpoint`, `compute_down`, `compute_exec`, `compute_extend`, `compute_job`, `compute_pull`, `compute_push`, `compute_reap`, `compute_replace`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
 The other tools of the set only read.
 
 
@@ -417,6 +420,11 @@ After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The serv
 
 
 Doctor checks approved drafts at 30-second intervals. Explicit garbage collection can check sooner.
+After a change of sign-in, `dot_bridge compute list` and doctor name the reservations left behind under `previous_reservations`. The new sign-in cannot verify them.
+When admission finds a dead worker or session, it checks for a deleted container. Process exit and elapsed time alone never return a durable slot.
+`dot_bridge compute list`, doctor and the deletion of a configuration return a reservation when the service confirms deletion. Offline views leave it alone. `compute list` and doctor ask once an hour about the same reservation. `dot_bridge compute reservations`, a start that needs the slot and the deletion of a configuration ask at once.
+If the service cannot confirm its state, run `dot_bridge compute reservations`, then `dot_bridge compute reservations --release REF`. Check the holder and verify the container is gone before repeating with `--yes`. This releases only that local claim. A lease record that cannot be read keeps its slot and is named under `errors`.
+Run `dot_bridge compute list --json` to see the verified holder, profile, acquisition time and owner liveness. Unknown means the evidence is missing or ambiguous.
 Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspection alone cannot release it.
 
 ### Docker and packages in a managed container
@@ -671,13 +679,14 @@ dot_bridge compute up dev --ttl 2h --json
 | `--name NAME` | `optional` | `The same as NAME.` |
 | `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image, usually 6 to 10 minutes. Bridge limit (fixed): 30 minutes. Several names make theirs side by side. A configuration stays until you delete it with dot_bridge configuration delete.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
-| `--via {warp,out}` | `optional` | `New guest route. Default out uses the platform proxy.` |
+| `--via {warp,out}` | `optional` | `New guest route. Default out uses the platform proxy. warp: that proxy cannot read headers or body. Everyday work is as fast as with out, large downloads are three to four times slower.` |
 | `--no-fallback` | `optional` | `Keep only the selected guest route. If it fails the guest loses network access.` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
 | `--persistent-tailnet` | `at most one in group 1` | `Require persistent tagged UML enrollment.` |
 | `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `--usable` | `optional` | `Return when a verified guest SSH route is usable. Remaining checks continue on this PC.` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--direct-tailnet` | `optional` | `Let the container reach your tailnet over direct UDP, through a node that the service runs beside it. Faster than its own Tailscale, but the whole internet of the container then depends on that node.` |
 | `--ttl TTL` | `optional, default 2h` | `Lifetime to ask the service for, from allocation, for example 90m. The timer renews the service grant up to then. The lease ends with the last grant, which can be later.` |
@@ -694,13 +703,83 @@ dot_bridge compute up dev --ttl 2h --json
 | `--tools A,B` | `optional` | `With --count: the programs that the check asks for.` |
 | `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
 | `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
-| `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
+| `--no-autostart` | `optional` | `For all machines of this profile, until compute autostart enable: never let the scheduler of this PC start the lease timer after a sign-in or a crash.` |
+| `--spec FILE` | `optional` | `Allocate and configure from a machine file or saved name.` |
+| `--dry-run` | `optional` | `Show machine-file parts before allocation.` |
 | `--download-url HTTPS_URL` | `optional` | `Measure the first 1 MB of an HTTPS object. On up, use with --count.` |
 | `--probe-url HTTPS_URL` | `optional, repeatable` | `Choose an HTTPS endpoint without credentials, query or fragment. Repeat for up to four endpoints. On up, use with --count.` |
 
 A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. 
 
 The outcome can be unknown. Then inspect the lease. Do this before you change the script for a new run.
+
+### compute apply
+
+`Check and apply a lease's machine file.`
+
+```sh
+dot_bridge compute apply dev --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `handle` |
+| `--spec FILE` | `optional` | `Use a different machine file.` |
+| `--only PART` | `optional` | `Select a part or a group such as repo.` |
+| `--dry-run` | `optional` | `Inspect the lease without applying changes.` |
+
+### compute spec
+
+`Inspect machine files.`
+
+```sh
+dot_bridge compute spec list
+```
+
+### compute spec check
+
+`Validate a machine file and its local inputs.`
+
+```sh
+dot_bridge compute spec check build.toml
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `FILE\|NAME` | `required` | `Machine file or saved name.` |
+
+### compute spec list
+
+`List named machine files in this profile.`
+
+```sh
+dot_bridge compute spec list
+```
+
+### compute spec show
+
+`Show the lease's saved machine file and whether its source differs.`
+
+```sh
+dot_bridge compute spec show dev
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--file` | `optional` | `Print a reusable machine file with its saved inputs.` |
+| `NAME` | `required` | `The name or the handle of a compute lease.` |
+
+### compute spec from
+
+`Export a running lease as TOML.`
+
+```sh
+dot_bridge compute spec from dev
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `The name or the handle of a compute lease.` |
 
 ### compute replace
 
@@ -715,6 +794,8 @@ dot_bridge compute replace dev --json
 | `--dry-run` | `optional` | `Preview name transfers, group notifications and access blockers.` |
 | `--yes` | `optional` | `Authorize paid candidates and the reviewed handover.` |
 | `--end-old` | `optional` | `End the old lease after final checks. A file saved in the last seconds can be lost.` |
+| `--setup FILE` | `optional` | `Run this script on the copied candidate before moving the name.` |
+| `--setup-timeout DURATION` | `optional` | `Limit replacement setup, for example 10m.` |
 | `[NAME]` | `choose one in group 1` | `The name or the handle of a compute lease.` |
 | `--unfit` | `choose one in group 1` | `Replace the leases currently measured as unfit.` |
 | `--trial PROGRAM` | `optional` | `Run this workspace-relative executable on the candidate and require exit zero.` |
@@ -827,7 +908,7 @@ dot_bridge compute ssh-config
 | --- | --- | --- |
 | `[NAME]` | `optional` | `Print only this lease's SSH stanza.` |
 | `--all-profiles` | `optional` | `Write one Host block per running lease across profiles. Repeat after changing leases.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Way of the connections. A file cannot use tailnet: connect with compute ssh LEASE --route tailnet.` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
 ### compute list
@@ -847,6 +928,19 @@ A lease list can answer `busy`. Another command may be storing the first lease t
 This profile inventory reads local journals and checks live bindings. Offline coverage skips configurations and live checks. Expect partial status even when local reads succeed.
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
+
+### compute reservations
+
+`Inspect local reservations and release one whose container cannot be checked.`
+
+```sh
+dot_bridge compute reservations --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--release REF` | `optional` | `Show this exact reservation and how to confirm release.` |
+| `--yes` | `optional` | `Confirm the container is gone and return only its local slot.` |
 
 ### compute assign
 
@@ -992,6 +1086,59 @@ dot_bridge compute job stop dev check
 | --- | --- | --- |
 | `LEASE` | `required` | `The name or the handle of a compute lease.` |
 | `JOB` | `required` | `Name of the job, as compute job list shows it.` |
+
+### compute history
+
+`Show the recorded history of compute leases.`
+
+```sh
+dot_bridge compute history --since 30d --markdown
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[NAME]` | `optional` | `name` |
+| `--markdown` | `optional` | `markdown` |
+| `--since DURATION` | `optional` | `since` |
+| `--show-ids` | `optional` | `show ids` |
+
+### compute find
+
+`Find living and ended machines across profiles.`
+
+```sh
+dot_bridge compute find builds --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `WORD ...` | `required` | `words` |
+| `--show-ids` | `optional` | `show ids` |
+
+### compute note
+
+`Read or set a machine's purpose, rules and guide.`
+
+```sh
+dot_bridge compute note LEASE --purpose "nightly builds"
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `name` |
+| `[TEXT]` | `optional` | `text` |
+| `--machine` | `optional` | `machine` |
+| `--purpose PURPOSE` | `optional` | `purpose` |
+| `--rules RULES` | `optional` | `rules` |
+| `--guide GUIDE` | `optional` | `guide` |
+
+### compute health
+
+`Report faults from every profile on this PC.`
+
+```sh
+dot_bridge compute health --json
+```
 
 ### compute top
 
@@ -1197,6 +1344,27 @@ dot_bridge compute autostart status --json
 | `{enable,disable,status,check,stop}` | `required` | `stop ends this home's running timer. check starts it again when leases need it.` |
 | `--dry-run` | `optional` | `Show what would change and change nothing.` |
 
+### compute back
+
+`Read lease changes and completed jobs since the timer last ran.`
+
+```sh
+dot_bridge compute back --json
+```
+
+### compute away
+
+`Renew running leases across profiles and check work before switching off.`
+
+```sh
+dot_bridge compute away --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--test DURATION` | `at most one in group 1` | `Pause renewal for this long, then report changes. Leases can expire.` |
+| `--until TIME` | `at most one in group 1` | `Check whether every grant reaches this ISO time.` |
+
 ### compute quiet
 
 `Pause machine visits and keep renewing the lease until TIME.`
@@ -1224,7 +1392,7 @@ dot_bridge compute keep LEASE --for 48h --json
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--renew-below DURATION` | `optional` | `Renew this lease with 30m to 330m left (default: 3h).` |
 | `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
-| `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
+| `--until TIME` | `at most one in group 1` | `Keep it until a time such as 2030-12-31T18:00 (local) or 2030-12-31T18:00Z (UTC).` |
 | `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
 
 ### env
@@ -1770,13 +1938,35 @@ Replace HANDLE with the worker value from env_start and LEASE with a lease from 
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` adds `dot_supervise` when the variable `DOT_BRIDGE_WORKSPACE_ROOT` names an existing folder by its absolute path. It supervises work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+
+`--allowed-file-root DIR` is the folder of the tools that move files: `dot_upload_file`, `dot_download_file`, `compute_push`, `compute_pull`, `env_push` and `env_pull`. Over stdio it is the working directory by default, and `--disable-file-tools` disables them. A gateway has them only with the option. A server without them lists them with the description `Disabled` and refuses a call with `file_tools_disabled`. `bridge_capabilities` shows the folder in `file_tools`, and `compute_list` in `file_root` with the tool set `compute`.
 
 In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 
 Without a result root, HTTP uses inline files. Destructive operations can require separate permission even when listed.
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
+
+### compute_away
+
+`Renew visible leases to maximum and check work.`
+
+`compute_away({})`
+
+Required inputs are `none`.
+
+Check availability for `profile, test, until`.
+
+### compute_back
+
+`Lease changes and job exits since timer pass.`
+
+`compute_back({})`
+
+Required inputs are `none`.
+
+Check availability for `profile`.
 
 ### compute_checkpoint
 

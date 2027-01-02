@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 import shlex
+import sys
 import time
 import zlib
 from contextlib import contextmanager
@@ -13,10 +14,10 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from .compute_exchange import host_command
-from . import compute_keys
+from . import compute_keys, compute_record
 from .cloud_env import check_command
-from .cloud_worker_env import require_compute_config
-from .compute_draft import local, operation, require
+from .cloud_worker_env import COMPUTE_CONFIG_NAME, require_compute_config
+from .compute_draft import local, operation, require, side_lock
 from .compute_errors import stderr_detail
 from .compute_machine import OLD_BUILDS, OLD_KERNELS, old_kernel, old_kernel_lines, old_router  # noqa: F401
 from .compute_session import after_mark, handle_of
@@ -41,12 +42,13 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "3bce217c29c7297335ec2acd9f9666de4d72f804740841bf73d1bbf3c4b45ee0"  # PinnedSha256
+KIT_DIGEST = "6d7d274eeb4b1ee227deba914b1fb8e64dd90d18abf5cf8c9d214e4c8b16eeff"  # PinnedSha256
 STAGE_DIGEST = "7f484187ca42eb156b988a63a54c2b76aaf879d7c25a014fc3dc166aa3e1d5b3"  # PinnedSha256
 # The first release whose programs know this kit. After a change of the kit it is the next one.
-KIT_SINCE = (0, 2, 5)
+KIT_SINCE = (0, 2, 7)
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "3bce217c29c7297335ec2acd9f9666de4d72f804740841bf73d1bbf3c4b45ee0",  # PinnedSha256, release 0.2.5 and 0.2.6
     "e7e809b42c2ed4e9238e701c53076323b67e49f83e482ea3e52bafaceaa8f194",  # PinnedSha256, e3b40b21
     "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314",  # PinnedSha256, release 0.2.3 and 0.2.4
     "4b9af05e97e9911565961117e510f26c14e855bc369eae6c15de346f8db588d1",  # PinnedSha256, 1c8386aa
@@ -202,7 +204,7 @@ def known_kits(member):
 
 
 def of_another_version(member):
-    """A program of this PC put a kit on this lease that this one does not know. Versions since 0.2.0 write its digest
+    """A program of this PC put a kit on this lease that this one does not know. Versions since 0.2.3 write its digest
     into the record, and each version knows the kits before it, so that program is newer. It looks after the guest."""
     kit, refusal = member.get("guest_kit"), member.get("refusal") or {}
     changed = refusal.get("reason") == "guest_kit_changed"  # The guest was asked, and it has another one.
@@ -241,6 +243,8 @@ def execute(manager, row, argv, timeout, **kwargs):
         # The kit reports its stage, program, exit status and a scrubbed stderr tail (CMP-17). The timer starts a guest
         # that does not run or answer, and asks again after any other failure.
         detail = stderr_detail(reply.get("stderr"), child=True, limit=800)
+        if OTHER_IMAGE.search(detail):
+            detail = other_image_text(row["compute"])
         require(
             False,
             "Guest kit operation failed. " + (detail or "Check the private installer log."),
@@ -260,6 +264,23 @@ def execute(manager, row, argv, timeout, **kwargs):
 def kit_pins(files):
     lines = (line.split()[0] for line in files["pins.env"].decode().splitlines() if line.startswith("PIN_"))
     return dict(line.split("=", 1) for line in lines)
+
+
+# stage.py found a file in the image that no pin of this program names. podnet is not in the list: a start fetches it.
+OTHER_IMAGE = re.compile(r"\bincorrect guest artifact: (?:setup\.sh|kit\.pin|resize2fs|debugfs|e2fsck)\b")
+
+
+def image_command(member):
+    """The command that makes the image of this lease's configuration again."""
+    name = (member.get("publication") or {}).get("name") or COMPUTE_CONFIG_NAME
+    return f'dot_bridge configuration update --compute-configuration "{name}"'
+
+
+def other_image_text(member):
+    return (
+        "The image of this configuration was made by a newer version of dot_bridge. Use that "
+        f"version, or make the image again with {image_command(member)}."
+    )
 
 
 def input_digests(files):
@@ -568,10 +589,17 @@ def router_status(root,digest,birth):
     networks=ready.get("networks")
     if not isinstance(networks,list):
         return {}
-    return {"networks":[
+    seen={"networks":[
         {k:n[k] for k in ("name","fallback","fallback_in_use") if k in n}
         for n in networks if isinstance(n,dict) and n.get("name") in ("warp","out")
     ]}
+    # Since beta.34 the router says the way of the guest itself. An older one leaves the networks to tell it.
+    guests=ready.get("guests")
+    for guest in guests if isinstance(guests,list) else ():
+        way=guest.get("way") if isinstance(guest,dict) and guest.get("name")=="vm" else None
+        if isinstance(way,dict):
+            seen["way"]={k:way[k] for k in ("asked","now","fallback_in_use","refused","since","reason") if k in way}
+    return seen
 """
 ROUTER_ONLY = (
     READ_ROUTER
@@ -826,7 +854,8 @@ def record_network(member, data):
         offline = data.get("offline")
         if way != "offline":
             member.pop("guest_retry", None)
-        compute_tls.record(member, way, data.get("fallback", []), cause=offline, running=bool(offline))
+        told = {} if offline else compute_tls.told_by_router(data.get("route_status"), way)
+        compute_tls.record(member, way, data.get("fallback", []), **{"cause": offline, **told}, running=bool(offline))
 
 
 def refresh_route(manager, worker, row):
@@ -851,17 +880,29 @@ def refresh_route(manager, worker, row):
     except Exception:  # A missed status leaves the verified receipt in force until the next visit.
         return
     if way and way != member.get("guest_route", {}).get("way"):
-        compute_tls.record(member, way)
+        compute_tls.record(member, way, **compute_tls.told_by_router(status, way))
         manager._store(worker, row)
 
 
 def command(manager, args):
     from .compute_draft import compute_receipt
-    from .compute_lifecycle import warn_during_command
+    from .compute_lifecycle import quiet_notice, warn_during_command
     from .compute_session import require_same_disk, resolve_handle
 
+    began = time.monotonic()
     worker = resolve_handle(manager, args.handle)
-    work = operation(manager, worker, action="guest " + args.guest_action)
+    action = "guest " + args.guest_action
+    work = operation(manager, worker, action=action)
+    if args.guest_action not in ("status", "ident"):
+        work = compute_record.before_the_timer(
+            work,
+            side_lock(manager, worker, "first", 0),
+            lambda text: print(f"dot_bridge compute {action}: {text}", file=sys.stderr, flush=True),
+            # The outputs stay on the disk of the guest, and the timer copies them after the next login. After a stop
+            # nobody may be able to read them.
+            side_lock(manager, worker, "cut", 0) if args.guest_action in ("restart", "kill") else None,
+        )
+    usable = False
     with warn_during_command(manager, worker), work:
         row = manager.record(worker)
         require(row and row.get("state") == "running", "Compute lease is unavailable.")
@@ -872,19 +913,24 @@ def command(manager, args):
             f"This lease runs in plain container mode. Connect with dot_bridge compute ssh {worker}.",
         )
         require_same_disk(member)  # `up` would put a new guest there, as if nothing had happened.
-        from .compute_admission import authority_check, record_failure
-        from .compute_draft import access
+        from .compute_admission import authority_check, record_failure, session_available
+        from .compute_draft import access_of_admitted
         from .compute_errors import ConfirmedRefusal
 
         with authority_check(manager, worker, row):
-            access(manager, worker, row)
+            access_of_admitted(manager, worker, row)
             opts = []
 
             def mark_stopped():
+                if not member.get("guest_stopped"):
+                    # A previous early login also counts until the timer decides, even across repeated restarts.
+                    member["usable_before_stop"] = (
+                        session_available(member) and (member.get("routes") or {}).get("portal", {}).get("ok") is True
+                    )
                 record_failure(manager, worker, row, ConfirmedRefusal("Guest listener is being stopped."))
                 member["guest_stopped"] = True
                 member["admission"] = "incomplete"
-                for key in ("routes", "checks", "relay_due", "guest_retry"):
+                for key in ("routes", "checks", "relay_due", "guest_retry", "guest_repair_pending"):
                     member.pop(key, None)
                 manager._store(worker, row)
 
@@ -892,6 +938,17 @@ def command(manager, args):
             if args.guest_action == "restart" and member.get("guest_kit") != KIT_DIGEST:
                 fetch_before_stop(manager, worker, row)  # Until here the guest and its record stay as they are.
             if args.guest_action in ("stop", "kill", "restart"):
+                if args.guest_action != "stop" and (member.get("copy_progress") or {}).pop("interrupted", False):
+                    when = (
+                        f"after you run compute guest up {worker}"
+                        if args.guest_action == "kill"
+                        else "after the restart"
+                    )
+                    print(
+                        f"The output copy was cut, the last complete copy is kept, and the timer starts the next copy {when}.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                 mark_stopped()
             if args.guest_action == "up":
                 requested_net = args.net or member["guest_options"]["net"]
@@ -942,16 +999,35 @@ def command(manager, args):
                     if args.guest_action == "restart" or member.get("guest_stopped"):
                         member.pop("tls", None)
                     member["guest_stopped"] = False
-                if args.guest_action == "restart" and member.get("admitted_at"):
+                started = args.guest_action == "restart" or args.guest_action == "up" and stopped_before
+                if started and member.get("admitted_at"):
                     member["restart"] = {"at": time.time(), "reason": "restarted", "requested": True}
                 record_network(member, data)
                 manager._store(worker, row)
+                if started and member.get("admitted_at"):
+                    from .compute_admission import usable_again
+
+                    usable = usable_again(manager, worker, row, data)
                 data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
                 data["host_fingerprint"] = compute_keys.fingerprint(observed["host_key"])
         out = {"handle": worker, **data}
         if args.guest_action == "status":
             out |= older_programs(worker, row)
-        if args.guest_action == "restart" and (member.get("restart") or {}).get("requested"):
+        if args.guest_action in ("up", "restart") and (member.get("restart") or {}).get("requested"):
+            from .compute_maintenance import ensure_for_leases
+
+            ensure_for_leases(manager)  # The answer below counts on it.
+        if usable:
+            took = round(time.monotonic() - began)
+            out["detail"] = (
+                f"The guest {'restarted' if args.guest_action == 'restart' else 'started'}, and a login works after "
+                f"{took} s."
+            )
+            if quiet := quiet_notice(row):
+                out["detail"] += f" {quiet} The lease timer resumes checks then, including the login with a wrong key."
+            else:
+                out["detail"] += " The lease timer goes on with the other checks."
+        elif args.guest_action in ("up", "restart") and (member.get("restart") or {}).get("requested"):
             from .compute_admission import GUEST_RESTARTS
 
             out["detail"] = GUEST_RESTARTS
@@ -1183,6 +1259,8 @@ def guest_end(end):
 
 
 def setup(manager, worker, row, platform_key):
+    from .compute_admission import early_route
+
     member = row["compute"]
     cfg = member["guest_options"]
     prepared = _STAGED.get()
@@ -1190,6 +1268,9 @@ def setup(manager, worker, row, platform_key):
         _STAGED.set(None)
         # Access just proved the current allocation, publication and platform key. Select its live proxy CA now.
         cert = lease_proxy_ca(manager, worker, row, prepared[1])
+    elif early_route(member) and member.get("guest_kit") == KIT_DIGEST and member.get("guest_ca_sha256"):
+        # The guest started with these files a moment ago. VERIFY compares each of them again in the call below.
+        cert = member["guest_ca_sha256"]
     else:
         cert = prepare(manager, worker, row, cfg["net"])
     reserve_allocation(manager, worker, row, cfg["net"], cfg["ram_percent"], cfg.get("size"))
@@ -1202,6 +1283,7 @@ def setup(manager, worker, row, platform_key):
     from .direct_tailnet import names
 
     road = {"DOT_BRIDGE_GUEST_ROAD": suffix} if (suffix := names(row)) else {}
+    compute_record.boundary()
     data = seen(manager, worker, row, "up", *opts, DOT_BRIDGE_GUEST_TAILNET=wish, **road)
     require(data["host_fingerprint"] != platform_key, "Guest host key matches the container.")
     check = seen(manager, worker, row)

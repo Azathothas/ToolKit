@@ -509,6 +509,10 @@ def serve_echo(args: Any) -> int:
         print(
             f"dot_bridge offline echo listening on loopback port {server.server_port} (billing none)", file=sys.stderr
         )
+        if args.as_json:
+            from .cli import tell_listening
+
+            tell_listening(config.host, server.server_port, route="echo", billing="none")
         try:
             server.serve_forever()
         except KeyboardInterrupt:

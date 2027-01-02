@@ -2,6 +2,7 @@
 """Numbered configurations: update their setup, delete them, name one for a draft. A stop is never lost (issue 192)."""
 
 import json
+import os
 import time
 from contextlib import nullcontext
 from dataclasses import replace
@@ -953,3 +954,117 @@ def test_delete_forgets_only_the_deleted_publication(pool):
     assert slots.delete(asb, home, ["dot-bridge compute 2"], yes=True)[1] == 0
     del publications["asenvcfg_compute2"]
     assert json.loads(path.read_text()) == record
+
+
+def test_delete_rechecks_managed_container(pool, monkeypatch):
+    from test_reservation_recovery import registered
+
+    home, asb = pool
+    slot, held, _ = registered(home, asb)
+    monkeypatch.setattr(env.EnvService, "status", lambda *a, **kw: {"phase": "deleted"})
+    assert slots.delete(asb, home, [f"{POOL} 2"], yes=True)[1] == 0
+    assert not slot.holder()
+
+
+# A reservation that its own worker cannot end any more ---
+
+HELD = dict(session="v2-" + "5" * 48, worker="c" * 64)
+
+
+@pytest.fixture
+def stranded(pool, tmp_path, monkeypatch):
+    """A worker of another profile holds the container of this account since a week, and its profile has another
+    sign-in now. `answer` is what the service says about the container."""
+    home, asb = pool
+    other = tmp_path / "other"
+    root = compute_root(home, asb)
+    slot = ContainerLock.compute(root)
+    slot.clock = lambda: time.time() - 7 * 86400
+    slot.acquire(client="managed", **HELD)
+    for cfg in asb.configs:
+        if (record := cloud.made_here(asb, home, cfg["id"])).exists():
+            os.utime(record, (time.time() - 30 * 86400,) * 2)
+    row = dict(status="idle", compute_owner=HELD["session"], compute_account=root.name, stop_environment_id="env-gone")
+    f = SimpleNamespace(home=home, asb=asb, other=other, root=root, slot=slot, row=row, asked=[])
+    f.answer = AsbRpcError("environment not found", rpc_code="5", status_code=404)
+    f.store = lambda: slots.WorkerRegistry(other / ".dot_bridge/workers").update(HELD["worker"], lambda old: f.row)
+    f.store()
+    monkeypatch.setattr("dot_bridge.slot_holders._profiles", lambda: {home: "mine", other: "second"})
+    unary = asb.unary
+
+    def asks(method, request=None, **options):
+        if not method.endswith("/ReadEnvironmentSpec"):
+            return unary(method, request, **options)
+        f.asked.append(request)
+        if isinstance(f.answer, Exception):
+            raise f.answer
+        return f.answer
+
+    asb.unary = asks
+    f.delete = lambda **options: slots.delete(asb, home, [f"{POOL} 2"], **{"yes": True, **options})
+    return f
+
+
+DELETED = {"spec": {"environment_id": "env-gone", "phase": "PHASE_DELETED"}}
+
+
+@pytest.mark.parametrize("answer", ["not found", DELETED])
+def test_another_profiles_deleted_worker_is_recovered(stranded, answer):
+    f = stranded
+    if answer != "not found":
+        f.answer = answer
+    report, code = f.delete()
+    assert code == 0 and report["deleted"] == 1 and f.slot.holder() is None
+    assert f.asked == [{"environment_id": "env-gone"}]
+
+
+LOST = AsbRpcError("no answer", method="ReadEnvironmentSpec")
+REFUSED = AsbRpcError("not yours", rpc_code="7", status_code=403)
+RUNNING = {"spec": {"environment_id": "env-gone", "phase": "PHASE_RUNNING"}}
+ANOTHER = {"spec": {"environment_id": "env-else", "phase": "PHASE_DELETED"}}
+
+
+@pytest.mark.parametrize("answer", [LOST, REFUSED, RUNNING, ANOTHER, {"spec": {}}, {}, None, httpx.ReadError("lost")])
+def test_any_other_answer_keeps_the_reservation_and_names_its_holder(stranded, answer):
+    f = stranded
+    f.answer = answer
+    report, code = f.delete()
+    reason = report["configurations"][0]["reason"]
+    assert code == 1 and f.slot.holder() and not f.asb.deleted and len(f.asked) == 1 and "released" not in report
+    assert HELD["worker"][:12] in reason
+
+
+@pytest.mark.parametrize("answer, code", [("not found", 1), (DELETED, 0)])
+def test_not_found_is_no_proof_while_another_member_shares_the_reservation(stranded, answer, code):
+    """The service can hide the container of another member behind "not found"."""
+    f = stranded
+    (f.root.parent / "members" / ("a" * 64) / f.root.name).mkdir(parents=True)
+    if answer != "not found":
+        f.answer = answer
+    assert f.delete()[1] == code and bool(f.slot.holder()) == bool(code)
+
+
+def test_a_reservation_that_changes_during_the_question_stays(stranded, monkeypatch):
+    f = stranded
+    gone = slots._container_gone
+
+    def changed(*args):
+        f.row = {**f.row, "stop_environment_id": "env-next"}
+        f.store()
+        return gone(*args)
+
+    monkeypatch.setattr(slots, "_container_gone", changed)
+    assert f.delete()[1] == 1 and f.slot.holder()
+
+
+@pytest.mark.parametrize("after", [-60, 60, 3660])
+def test_the_time_of_a_configuration_proves_nothing_about_its_use(stranded, after):
+    """A start makes the configuration of its container after it took the reservation, and nobody measured how long
+    after. So no time frees it. `compute reservations` names the way out."""
+    f = stranded
+    f.answer = RUNNING
+    taken = f.slot.holder()["since"]
+    os.utime(cloud.made_here(f.asb, f.home, "asenvcfg_two"), (taken + after,) * 2)
+    f.slot.release(**HELD, stopped=False)  # The time of this change is not the start.
+    report, found = f.delete()
+    assert found == 1 and f.slot.holder() and not f.asb.deleted and "compute" in str(report)

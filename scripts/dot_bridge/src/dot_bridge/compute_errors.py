@@ -168,6 +168,61 @@ def reason_of(exc):
     return reason if isinstance(reason, str) else None
 
 
+# One code for a list whose parts ended in different ways. Each part has its own.
+PARTIAL = "partial_result"
+_NAME_OF_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+_LISTS = ("machines", "results", "receivers")
+
+
+def with_codes(report, exit_code, verb="compute"):
+    """`code` beside the words of each refusal and partial answer, for a caller that reads no words.
+
+    It is the `reason` of the same object, as the MCP tools have it. Every other field stays as it is. A command of the
+    user that ended badly on a machine was not refused: it has its own exit code and gets no `code` here."""
+    if not isinstance(report, dict):
+        return report
+    codes = []
+    # A preview that went well says "pending", too.
+    refused = ("refused", "pending") if exit_code else ("refused",)
+
+    def mark(part):
+        if "code" not in part:
+            reason = part.get("reason")
+            part["code"] = reason if isinstance(reason, str) and _NAME_OF_CODE.fullmatch(reason) else f"{verb}_failed"
+        codes.append(part["code"])
+
+    parts = [part for key in _LISTS if isinstance(report.get(key), list) for part in report[key]]
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        end = part.get("end")
+        if isinstance(end, dict) and end.get("state") in refused:
+            mark(end)
+        if part.get("code"):
+            codes.append(part["code"])
+        elif part.get("state") in refused or part.get("reason") and part.get("exit_code", "schema" not in part):
+            mark(part)
+    errors = report.get("errors")
+    if isinstance(errors, dict):
+        codes += [v if isinstance(v, str) and _NAME_OF_CODE.fullmatch(v) else PARTIAL for v in errors.values()]
+    setup = report.get("setup")
+    if exit_code and report.get("state") == "ready" and isinstance(setup, dict):
+        codes.append(setup.get("reason") or "setup_failed")  # The lease itself is well, and its reason says so.
+    if "code" in report or not exit_code and report.get("state") not in refused:
+        return report
+    if report.get("reason") and (report.get("state") in refused or not codes):
+        mark(report)
+    elif codes:
+        report["code"] = codes[0] if len(set(codes)) == 1 else PARTIAL
+    elif report.get("state") in refused:
+        mark(report)
+    elif report.get("state") in ("failed", "partial"):
+        report["code"] = f"{verb}_{report['state']}"
+    elif any("exit_code" not in part for part in parts if isinstance(part, dict)):
+        report["code"] = PARTIAL  # Else only commands of the user ended badly, and nothing was refused.
+    return report
+
+
 class Outcome(Enum):
     REFUSED = "definitive_refusal"
     TRANSIENT = "transient"

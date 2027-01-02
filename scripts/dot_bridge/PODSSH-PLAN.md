@@ -1,70 +1,44 @@
-# Move lease logins to podssh
+# Move the logins of leased machines to podssh
 
-Bundle a pinned client on the operator PC. Make it the default only after lease revocation, tool compatibility and latency pass on Linux and Windows. One profile setting, `ssh_backend = "openssh"` under `[dot_bridge.compute]`, selects the existing path throughout. This setting is proposed.
+State of 1 January 2027. The bridge pins podssh `v1.1.0-beta.5` and checks its digest before use. `ssh_backend = "podssh"` under `[dot_bridge.compute]` switches it on for single commands. The default is `openssh`, and it stays the way back.
 
-**Evidence.** READ means inspected code, manual or issue report. ASSUME means a proposed integration or an upstream capability requiring a release test. Bridge line numbers refer to `96b5aa889414`, under `src/dot_bridge/` unless indicated. Upstream references are the [main manual](https://github.com/PodUtils/podssh/blob/2d66b8a188a1/docs/cli.md), [main SSH options](https://github.com/PodUtils/podssh/blob/2d66b8a188a1/crates/podssh-cli/src/ssh/options.rs#L265) and [PR 464 at the inspected head](https://github.com/PodUtils/podssh/tree/e2f7306a5b8e/crates/podssh-cli/src).
+MEASURED means a run that somebody made, READ means looked up in the code, OPEN means not tried.
 
-| Today | File and lines | podssh evidence | What can go when verified |
+## What works today
+
+| Use | State | Since |
+|---|---|---|
+| `compute ssh LEASE -- COMMAND` | MEASURED on Windows: 1.10 s for a further command, 4.30 s with OpenSSH. 0.79 s of it is the start of Python. | 0.2.2, opt-in |
+| Many machines in one process | MEASURED: 33 machines, one process of 36 MB. Their dial programs need far more. | the scripts of the build work |
+| Standing tunnels | MEASURED: back 1.3 to 1.6 s after a killed way, eight times. | the scripts of the build work |
+| Hours without a byte | MEASURED: the first command after 1, 3 and 6 hours took 385, 346 and 325 ms. | one night |
+
+## What goes from the bridge, step by step
+
+Each step is useful alone, has its own release and keeps the way back. "Needs" names what podssh has to publish first.
+
+| Step | Needs | What goes | What stays |
 |---|---|---|---|
-| Fresh SSH per command or PTY. Alias include, strict pin, KnownHostsCommand and ProxyCommand authorize stock tools. | `compute_session.py:1333-1440,1462-1560`; README 7276-7286 | READ main accepts its own proxy. PR adds command-line `exec:` and keyed mux. | Fresh process/login per managed command. Keep generated Host blocks for external callers. |
-| Owner portal authenticates a WebSocket, detects stalls during blocked writes and pumps bytes. Guest and plain container launch and supervise pinned podportal or legacy dbrelay. | `compute_transport.py:48-88`; `compute_socket.py:75-248`; `guest_kit/portal.py:156-211,257-395,427-533` | READ PR consumes a helper's duplex stream. ASSUME a native portal dialer could match it later. | Repeated upgrades on warm sessions. Retire the pump only after header, redirect, stall and legacy-peer parity. Keep the remote listener. |
-| Platform tunnel, staggered route race and cooldown. Enrolled guest offers inbound tailnet. Direct-tailnet helper separately routes outbound SSH and HTTPS. | `compute_platform.py:74-185,421-592`; `direct_tailnet.py:70-205,246-375`; README 7919-7935 | READ PR accepts one exec road. | Repeated tunnel setup. Bridge keeps policy, enrollment, cleanup and `dbr-dial run`. |
-| The disabled open-ahead helper was removed in 0.2.5. OpenSSH still uses binary stdio. | `compute_ask.py` | READ main mux reuses authenticated SSH. | Preserve common binary stdio. |
-| Group members get revocable doors and managed SSH includes. Shares export separate keys and pins. | `group_door.py:130-208,246-352,370-460`; `share_folder.py:171-220` | ASSUME equivalent membership and receiver isolation would need independent proof. | Only redundant owner-side login setup. Keep group and receiver access independent of the PC mux. |
-| Copy uses SSH for setup/progress, peer TLS over podnet for payload, rendezvous or explicit PC forwarding, with verified resume. | `compute_copy.py:337-469,514-646`; `copy_peer.py:134-161,213-315,386-425`; `relay_copy.py:70-99,202-283,385-426` | READ main documents file copy. ASSUME parity with bridge resume and cleanup requires testing. | Per-transfer lease login. Keep verified data path and outside hosts' own SSH configuration. |
+| 1. The supervisor of machines holds all tunnels in one podssh home | nothing, beta.5 has it | one `ssh -R` and one dial process for each machine, the reading of stderr texts in `machine_link.py` | the records, `machine list`, the choice of the way |
+| 2. The wrapper around podssh gets thin | `remove --drain`, `start --lock-file`, `exec --no-start`, the promise of `sent: false`, pid and start of the guard, a hash of the settings | most of `podssh_pool.py` with its watcher, the reading of `registry.json` and `guard.json` | the pinned download, one home for each profile |
+| 3. Terminals and saved SSH configurations | `exec -t` in a home on Windows, `KnownHostsCommand`, `mux connect` that starts the mux, a proxy that delivers its last bytes | about 750 lines of `compute_session.py`, `ssh_keeper.py`, `ssh_guard.py`, `ssh_family.py`, `msys_paths.py` | the proof that a lease is ours before each login |
+| 4. The platform's way without stock ssh | a jump after an `exec:` way, login `none` for the carrier, variables for the dial program, two targets over one carrier | the OpenSSH below `compute_platform.py`, `cmd.exe` and its console for each machine | the order of the ways and their pauses |
+| 5. The portal's way without Python | `pod-dial`: a WebSocket with headers from a command, a proxy with its own CA, no redirect | `compute_socket.py`, `compute_transport.py`, `compute_dial.py`, `compute_portal.py` | the token of the lease, given for each connection |
+| 6. Jobs | `podssh job` with separate streams, offsets, an end of all children | `compute_job.py` and `job_remote.py` for the greater part | the names of jobs, the guard at `compute down` |
+| 7. Copies between two machines | `podssh cp` over several relay pairs with resume and a digest for each piece | `copy_files.py`, `copy_peer.py`, `relay_copy.py` | the list of files that are never copied |
+| 8. Groups and shares | `podssh serve` from a roster with an end and a revoke for each key | the door of `group_door.py` and `share_door.py` | members, folders for receivers |
 
-## The boundary at each login
+Step 1 is in work. Steps 2 to 4 wait for beta.6.
 
-**ASSUME: bridge contract.** Resolve alias to profile, immutable lease, target plane and generation. Call `compute_admission.authorize` (1042-1061) before each cold or warm channel, forward or reconnect. Preserve admission-only tickets, fresh proof for programmatic callers, the 180 s standing proof, 60 s known-host grace and matched 300 s outage allowance. Bind the mux to profile, handle, boot, plane, identity, pin, requested route and binary generation.
+## Before podssh becomes the default
 
-Compare under the lease lock at dispatch. A changed pin/workspace or invalid proof closes admission immediately. A restarted generation needs readmission.
+1. Nothing is slower: first login, further command, 40 at once, 64 MB both ways. 15 alternating pairs on Windows and Linux.
+2. **A reboot of the PC.** MEASURED on 1 January: after a reboot none of 32 machines connected in 11 minutes. Four dials waited 235 s each for a banner, and all others waited behind them. The likely cause is a silent key agent in `SSH_AUTH_SOCK` (MEASURED by podssh: with such an agent a stock ssh waits for ever). The bridge sets `IdentityAgent none` in its own logins (READ). A dial without an answer has to give its place back after some seconds.
+3. **A line that stands still.** MEASURED: a way frozen for 30 s costs a pause only. From 60 s on the running command ends with 255. It is told truthfully and never sent twice. A PC that sleeps is OPEN.
+4. Two long commands ended at short stalls of the PC's line, after 74 and 137 minutes. So long work belongs into `compute job`, and the guide says so.
+5. No console window on Windows, in any state.
+6. `compute down` leaves no login behind: zero processes and listeners of the lease, also after a crash of the PC program.
 
-Give podssh one authorized byte stream. The bridge helper receives the route selector and handle. For auto it races portal first, platform after 3 s or an earlier dial failure, then certified tailnet. Respect platform pauses and its 5-minute preference after portal trouble. Cancel losing dials. Keep explicit routes, certification scope, container-only portal and rendezvous setup fallback.
+## Rules at each login
 
-Only the authorized origin receives the cached/refreshed portal cookie and per-lease token in `Cookie` and `X-Dot-Lease-Token`; host plane adds `X-Dot-Plane`. Reject redirects. Keep these values inside the bridge dialer, out of podssh arguments, logs, configuration and other routes.
-
-**READ: PR only.** Start with `mux start --mux-key KEY -F none -i CLIENT`, strict host checking, one private UserKnownHostsFile, GlobalKnownHostsFile=none and HostKeyAlias matching the plane's pin. Supply `-o ProxyCommand=exec:HELPER ... %n` on argv. The program is literal, substitutions occupy whole arguments, Windows requires a native executable, and config-file exec is refused. Repeated start checks binding and pin bytes. A warm exec uses the existing login. [Exec road](https://github.com/PodUtils/podssh/blob/e2f7306a5b8e/crates/podssh-cli/src/ssh/exec_proxy.rs) | [PR limitations](https://github.com/PodUtils/podssh/pull/464)
-
-**ASSUME: results and teardown.** Keep stdout/stderr binary-clean. Use a private side channel from the helper for bridge status, e.g. `{"v":1,"route":"portal","phase":"before_dispatch","code":75,"reason":"connection_lost","next_argv":["dot_bridge","compute","status","LEASE"]}` (schematic). On completion carry remote status separately, including 75 or 255.
-
-Retry only a typed transient before dispatch within budget. For uncertain dispatch, report "Connection lost. Command may have started. Check its result before repeating." Preserve proxy codes 75 transient, 77 refusal and 78 configuration. READ main mux check/list emit tabular records. Lease JSON and dispatch certainty belong to the adapter.
-
-On down, fence ordinary work first and allow only the scoped final checkpoint. Then stop the owned mux and helper, wait for exit and remove state. Fence also on expiry, replacement and profile connections-off. Enforce the deadline independently of the foreground caller.
-
-Track OS process ownership outside the disposable mux home and reap by verified identity after a crash. READ #466 reports an unreachable live master after home deletion. Same-user local software is inside the mux trust boundary.
-
-## Independently shippable steps and release gates
-
-1. **Package, inactive.** Pin platform/architecture, version and SHA-256 beside existing pins. Verify before atomic install in a versioned directory. Test concurrent installs, bad digest, offline reuse and scanner quarantine. On quarantine, report the unavailable binary and the stock switch.
-
-   Keep the previous verified binary until its processes exit. Roll back the manifest.
-2. **Cold login, opt-in.** Require a released build passing the PR exec-road tests. Run a fake helper through real sshd for command, PTY, quoting and binary streams. Add distinct guest/container pins, expired proof and explicit routes. Compare remote exit 255 with transport loss. Roll back with the profile switch.
-3. **Warm commands, opt-in.** Serialize first start per binding. Authorize every channel. Serialize revocation with dispatch and stop active forwards when authorization is withdrawn. Bound idle masters and queues across 60 leases. Test two profiles with the same alias and two versions during upgrade. Test pin rotation, deleted home, deadline, disconnect and simultaneous down/start.
-
-   Drain with the binary that started each master before changing versions. Disable reuse independently.
-4. **External tools and default.** Gate each supported entry point on the same switch. Keep `dot_bridge compute ssh LEASE -- COMMAND`, `ssh -F FILE NAME.dbr`, scp, sftp, rsync, git, jobs, shares and copy. Test PTY resize, interrupt, `-L/-R/-D/-N/-W`, saved configurations and separate profile files. A proposed stock-client endpoint must authorize each connection and preserve end-to-end host identity.
-
-   Keep existing ProxyCommand until that passes. Flip default last. The switch restores stock behavior for the next call without regenerating the configuration. Users see route, reason and one recovery action on failure. Mux handles, tokens and internal ports stay private.
-
-**READ: open upstream gates.**
-
-| Issue | Gate |
-|---|---|
-| #455 | Windows duplex hang. Compare 3 and 64 MB byte-for-byte |
-| #456 | extra RTT |
-| #457 | session ceiling. Test 40 against MaxSessions 10 |
-| #458 | connection loss |
-| #459 | Windows stock-client/PTY endpoint |
-| #460 | reverse forwarding |
-| #461 | prediction against stock sshd. Keep prediction off |
-| #462 | file consent. Use argv |
-| #463 | comparative timings |
-| #464 | unmerged road |
-| #465 | version-dependent `ssh -G` boolean spelling |
-| #466 | orphan cleanup |
-
-READ #463 reports 605 ms median warm and 2.424 s median cold on its 290 ms RTT path. Reproduce on the pinned build and record the RTT alongside each target. [Issue series, starting at 455](https://github.com/PodUtils/podssh/issues/455) | [Benchmark overview](https://github.com/PodUtils/podssh/issues/463) | [Orphan report](https://github.com/PodUtils/podssh/issues/466)
-
-**ASSUME: acceptance protocol.** On the same route, RTT and sshd, time from caller launch through remote exit, including proof. Alternate backends, record raw samples, p50/p95, failures and RTT. Require warm p50 at most 0.28 s and first login p50 <2 s with no master. All 40 synchronized warm commands must be correct within 0.33 s wall time. Repeat across 60 leases with bounded process/socket counts. After the last lease ends require zero owned login processes or listeners, including after a parent crash.
-
-On Windows repeat under native OpenSSH, PowerShell and Git SSH with spaced paths, pipe ACLs, two installed versions and an active scanner. Repeat portal login behind a corporate CONNECT proxy with its trusted CA, proxy refusal and blocked upgrades. Only route-specific credentials may reach each dialer. These are targets awaiting measurement.
+The bridge decides, podssh carries. Before each command, forward or new connection the bridge proves that the lease is ours and that its host key is the pinned one. A retry needs a typed code from before the command was sent. After that the answer is: the command may have run, check its result. No token, key or address stands in an argument or a log.

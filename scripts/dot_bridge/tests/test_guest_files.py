@@ -843,3 +843,21 @@ def test_the_record_of_a_guest_names_its_network_program():
     from dot_bridge import compute_admission
 
     assert "guest_router" in compute_admission.PARALLEL
+
+
+@linux
+@pytest.mark.parametrize("name", ["setup.sh", "kit.pin"])
+def test_a_file_of_an_unknown_version_in_the_image_is_refused_with_the_way_out(machine, monkeypatch, name):
+    f = machine
+    baked = f.workspace / "compute-guest-in"
+    (baked / name).write_bytes((baked / name).read_bytes() + b"# of a later version\n")
+    # The guest ran at the look, so its image was to stay as it is, and it ended before the next call.
+    seen = {"older": [name], "have": [], "runs": True}
+    monkeypatch.setattr(guest, "look_at_image", lambda *args: (CA, seen))
+    with pytest.raises(BridgeError) as refused:
+        f.prepare()
+    text, config = str(refused.value), f.row["compute"]["publication"]["name"]
+    assert "was made by a newer version of dot_bridge. Use that version, or make" in text
+    assert f'dot_bridge configuration update --compute-configuration "{config}".' in text
+    assert "ValueError" not in text and refused.value.details["reason"] == "guest_unavailable"
+    assert not (f.root / "in" / name).exists()

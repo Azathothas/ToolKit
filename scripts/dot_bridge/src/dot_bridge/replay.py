@@ -27,7 +27,7 @@ from filelock import Timeout
 
 from .profile_locks import FileLock
 from .errors import AsbRpcError, BridgeError, PolicyRefusal, ThreadNotFoundError
-from .fileio import atomic_write_text, read_shared
+from .fileio import atomic_write_text, read_shared, settled
 
 TTL = 3600
 PENDING_TTL = 24 * 3600
@@ -1038,8 +1038,14 @@ class Receipt:
         self.data = {}
 
     def dispatch(self):
-        message = str(uuid.uuid4())
-        self.save(**(self.data | {"phase": "dispatching", "client_message_id": message}))
+        message, before = str(uuid.uuid4()), self.data
+        # After a power cut the record before this one would say that nothing was sent, and the turn would run twice.
+        try:
+            with settled():
+                self.save(**(before | {"phase": "dispatching", "client_message_id": message}))
+        except OSError:
+            self.save(**before)  # Nothing was sent, so the same request may simply come again.
+            raise
         return message
 
     def admitted(self, turn_id):

@@ -6,6 +6,8 @@ import sys
 import time
 from unittest.mock import Mock
 
+from pathlib import Path
+
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
@@ -381,7 +383,9 @@ def test_the_look_on_linux_has_every_value():
     for name in (*compute_machine.NUMBERS, *compute_machine.COUNTS):
         assert isinstance(seen[0][name], int) and seen[0][name] >= 0, name
     assert 0 < seen[0]["memory_used_bytes"] <= seen[0]["memory_bytes"] and len(seen[0]["load"]) == 2
-    assert seen[1]["busy_us"] >= seen[0]["busy_us"] and seen[0]["boot"] == seen[1]["boot"] and seen[0]["grows"] is False
+    # The suite also runs in guests whose disk can grow.
+    guest = os.access("/usr/lib/podos/vm-seed", os.X_OK) and any(Path("/sys/class/block").glob("ubd*/rescan"))
+    assert seen[1]["busy_us"] >= seen[0]["busy_us"] and seen[0]["boot"] == seen[1]["boot"] and seen[0]["grows"] is guest
 
 
 @pytest.mark.parametrize(
@@ -726,3 +730,26 @@ def test_tls_fallback_visible_in_status_top_and_check(live, monkeypatch):  # noq
     assert code and "egress failed" in check["faults"][0]
     assert status["tls"] == entry["tls"] == check["tls"]
     assert status["tls"]["fallback"] and status["tls"]["way"] == "out"
+
+
+def test_service_contract_visible_to_lease_owner(live, tmp_path, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_autostart, mcp_compute
+    from pathlib import Path
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    account = live.m.record(HANDLE)["account"]
+    root = tmp_path / ".dot_bridge/compute" / account
+    root.mkdir(parents=True, exist_ok=True)
+    finding = dict(kind="endpoint", old="https://service.invalid/grpc", seen="HTTP 404")
+    (root / "service-contract.json").write_text(json.dumps({"active": finding}))
+    report, _ = listing(live.m)
+    top_report = compute_top.look(live.m.home, only=True)
+    health = compute_autostart.timer_health(live.m.home)
+    for output in (report, top_report, health):
+        assert output["service_drift"][0]["seen"] == "HTTP 404"
+    for table in (compute_top.table(top_report), compute_machine.table(report)):
+        assert table.count("HTTP 404") == 1
+    for http in (True, False):
+        for owned in ([HANDLE], []):
+            out = mcp_compute._listing(report, 0, verbose=False, http=http, owned=owned, scope_stdio=True)
+            assert ("service_drift" in out) == bool(owned)

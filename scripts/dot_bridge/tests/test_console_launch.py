@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: 0BSD
+import os
 import subprocess
+import sys
 from types import SimpleNamespace
+
+import pytest
 
 
 def test_console_options_keep_the_users_terminal(monkeypatch):
@@ -34,10 +38,12 @@ def test_ssh_creation_keeps_job_flags_and_terminal(monkeypatch):
     monkeypatch.setattr(windows_console, "terminal_options", lambda: {"creationflags": 0x08000000})
     options = {}
     ssh_family._command(["ssh"], options)
-    assert options == {"creationflags": 0x08000004}
+    # A hidden program gets our input and output by name (shared_streams). Only Windows has hidden programs.
+    named = windows_console.shared_streams() if windows_console.NO_WINDOW else {}
+    assert options == {"creationflags": 0x08000004, **named}
     options = {"creationflags": 0x200}
     ssh_family._command(["ssh"], options)
-    assert options == {"creationflags": 0x08000204}
+    assert options == {"creationflags": 0x08000204, **named}
 
 
 def test_windows_entry_uses_the_public_launcher(tmp_path, monkeypatch):
@@ -73,3 +79,28 @@ def test_refused_ssh_job_closes_suspended_child_and_pipes(monkeypatch):
     child._handle.Close.assert_called_once_with()
     for stream in (child.stdin, child.stdout, child.stderr):
         stream.close.assert_called_once_with()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows decides who gets the pipes.")
+@pytest.mark.parametrize("start", ["claude", "exec_wrapper", "ssh_family"])
+def test_a_program_that_speaks_for_us_gets_our_pipes_without_a_console(start):
+    """A desktop app has no console. The base interpreter is started, because the one of an environment is only a
+    starter, and its child gets a console again."""
+    echo = "import sys; print('heard', sys.stdin.readline().strip())"
+    python = sys._base_executable
+    code = {
+        "claude": "subprocess.run(argv, **takeover_options()).returncode",
+        "exec_wrapper": "exec_wrapper.passthrough_exec(argv[0], argv[1:], dict(os.environ))",
+        "ssh_family": "ssh_family.run(argv).returncode",
+    }[start]
+    code = f"""if True:
+        import os, subprocess, sys
+        from dot_bridge import exec_wrapper, ssh_family
+        from dot_bridge.windows_console import takeover_options
+        argv = {[python, "-c", echo]!r}
+        sys.exit({code})
+    """
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(path for path in sys.path if path))
+    options = dict(capture_output=True, text=True, timeout=60, env=env, creationflags=subprocess.DETACHED_PROCESS)
+    done = subprocess.run([python, "-c", code], input="word\n", **options)
+    assert (done.returncode, done.stdout.strip()) == (0, "heard word"), done.stderr

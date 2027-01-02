@@ -126,7 +126,11 @@ def test_serve_profiles_binds_its_bearer_and_slots(base, monkeypatch):
     def check(dispatcher, cfg, *, listener):
         with create(dispatcher, cfg, listener=listener) as server:
             router = server.state.dot_pool
-            assert router.config.labels == ("one", "two") and router._capacity == 10
+            assert router.config.labels == ("one", "two")
+            server.state.shares.set("account", "one", 12, None)
+            # The gateway reads the places at most once a second. They do not move a number of the user.
+            time.sleep(1.1)
+            assert [router._slots(member) for member in router.config.members] == [10, 10]
             assert router.prefer_expiring_windows
             assert router.config.principals == {cfg.principals[0].principal_id}
         raise Checked

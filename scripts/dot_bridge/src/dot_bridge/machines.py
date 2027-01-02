@@ -577,8 +577,9 @@ def require_gateway(home):
             "Start dot_bridge serve again for it.",
             code="gateway_busy",
         )
+    from . import credit_order
+
     settings = _saved_settings(home)
-    require_dot_settings(settings)
     row = read_json(root / "managed.json")
     if (
         type(row.get("port")) is int
@@ -586,8 +587,12 @@ def require_gateway(home):
         and _probe(row["port"], _reusable_token(root / "managed-token.txt"), row["instance"])
     ):
         require_dot_settings(row)
+        if credit_order.ordered_worker(row.get("settings") or {}):
+            return dict(row["settings"], port=row["port"])
+        require_dot_settings(settings)
         require_dot_settings(row.get("settings") or {})
         return {**settings, **(row.get("settings") or {}), "port": row["port"]}
+    require_dot_settings(settings)
     return manage(home, "start", machine_start=True)["settings"]
 
 

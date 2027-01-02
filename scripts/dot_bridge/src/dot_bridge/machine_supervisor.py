@@ -187,8 +187,18 @@ class Gateway:
             return None  # A managed gateway of an earlier day would answer every worker with a sign-in error.
         row = read_json(self.root / "managed.json")
         settings = row.get("settings") if isinstance(row.get("settings"), dict) else {}
-        if row and (row.get("mode") not in ("worker", "room") or settings.get("allow_codex_credits")):
-            raise HttpError(403, "machine_payer_refused", "Machine workers use Dot credits, and this gateway does not.")
+        from .credit_order import ordered_worker
+
+        if row and (
+            row.get("mode") not in ("worker", "room")
+            or settings.get("allow_codex_credits")
+            and not ordered_worker(settings)
+        ):
+            raise HttpError(
+                403,
+                "machine_payer_refused",
+                "This gateway lacks a supported worker credit policy. Use a worker gateway with Dot credits or an explicit credit order.",
+            )
         return row if isinstance(row.get("port"), int) else None
 
     def token(self, row):

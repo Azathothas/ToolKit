@@ -109,6 +109,38 @@ def runs(pid, born):
     return born is not None and birth(pid) == born
 
 
+def marked_processes(meta, number=None):
+    """Look for this run after keeper loss. Pin each PID before inspecting its environment and signalling it."""
+    token = meta.get("process_mark")
+    if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
+        return False
+    mark = b"DOT_BRIDGE_JOB_RUN=" + token.encode()
+    owner = str(os.getuid()).encode()
+    found = False
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            with ExitStack() as stack:
+                if number is not None:
+                    fd = os.pidfd_open(int(proc.name))
+                    stack.callback(os.close, fd)
+                if mark in (proc / "environ").read_bytes().split(b"\0"):
+                    # A privileged login can also see a service that changed user after inheriting the mark.
+                    if not any(
+                        line.split()[:3] == [b"Uid:", owner, owner]
+                        for line in (proc / "status").read_bytes().splitlines()
+                    ):
+                        continue
+                    if number is None:
+                        return True
+                    signal.pidfd_send_signal(fd, number)
+                    found = True
+        except (OSError, AttributeError):
+            continue  # Already exited, inaccessible, or the kernel cannot pin a PID.
+    return found
+
+
 def state(job):
     """What is known about a job. "running" needs a live keeper, and "ended" needs the exit code that it wrote."""
     meta = load(job / "job.json")
@@ -136,7 +168,7 @@ def state(job):
         return {**out, "state": "running", **({"phase": phase} if phase else {})}
     same = meta["boot"] == boot()
     reason = "The keeper of the job was ended." if same else "The machine restarted while the job ran."
-    left = {"still_runs": True} if same and runs(meta["pid"], meta["pid_birth"]) else {}
+    left = {"still_runs": True} if same and (runs(meta["pid"], meta["pid_birth"]) or marked_processes(meta)) else {}
     return {**out, "state": "lost", "reason": reason, **left}
 
 
@@ -292,7 +324,7 @@ def recover_exchange():
                 raise Refused("not_started", "Workspace recovery failed. Inspect the incoming directory.")
 
 
-def keep(job, meta, ready, lock, setup_limit=None):
+def keep(job, meta, ready, lock, setup_limit=None, program=None):
     """Run the job to its end. `ready` tells the starter that the job runs, or why it does not."""
     collects_children = False
     try:
@@ -332,13 +364,18 @@ def keep(job, meta, ready, lock, setup_limit=None):
             os.setsid()
             for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGPIPE):
                 signal.signal(number, signal.SIG_DFL)
-            os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+            if program is not None:
+                os.dup2(program.fileno(), 0)
+                os.environ["DOT_BRIDGE_JOB_DIR"] = os.getcwd()
+            else:
+                os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
             os.dup2(sink, 1)
             os.dup2(sink, 2)
             if os.read(gate, 1) != b"1":
                 os._exit(125)
             os.chdir(meta["dir"])
             os.environ["DOT_BRIDGE_JOB"] = meta["name"]
+            os.environ["DOT_BRIDGE_JOB_RUN"] = meta["process_mark"]
             os.execvp(meta["argv"][0], meta["argv"])
         except OSError as exc:
             os.write(report, f"The program did not start: {exc.strerror}: {meta['argv'][0]!r}.".encode()[:2048])
@@ -451,23 +488,74 @@ def migrate_requests(root):
     return directory
 
 
+def check_disk(spec):
+    # A mark that is there and is another one: a different disk. One that cannot be read says nothing.
+    seen = disk() if (expected := spec.get("expected_disk")) else {}
+    if any(
+        (seen.get(key) if spec.get("require_disk") else seen.get(key) or value) != value
+        for key, value in (expected or {}).items()
+    ):
+        raise Refused("setup_disk_changed", "The disk changed before the setup could start. It did not run there.")
+
+
+def check_setup(history, request):
+    if request in history.get("superseded", ()):
+        raise Refused(
+            "setup_superseded",
+            f"This setup did not start. The machine accepted a newer setup "
+            f"(request {history['request_id']}, SHA-256 {history['digest']}). Inspect it with dot_bridge compute job list.",
+            current_request=history["request_id"],
+            current_digest=history["digest"],
+        )
+
+
 def setup_history(spec):
-    """Identify this directory of receipts before the PC records a possible dispatch."""
+    """Accept a setup before dispatch, in lock order. A retry never takes a new place."""
+    request, digest = spec.get("request_id"), spec.get("digest")
+    if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
+        raise Refused("invalid_request_id", "Invalid setup request ID.")
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise Refused("invalid_command", "Invalid setup digest. Check the setup file.")
     root = folder()
     with alone(root):
+        check_disk(spec)
         requests = migrate_requests(root)
         path = requests / ".history"
-        if not path.exists():
-            put(path, {"history": secrets.token_hex(16)})
+        history = load(path)
+        if path.exists() and not history.get("history"):
+            raise Refused("setup_history_changed", "The setup history is unreadable. Inspect the job directory.")
+        check_setup(history, request)
+        current = history.get("request_id")
+        # Published receipts (including older releases) already fence their own
+        # starts. Only displaced, unstarted requests need an additional record.
+        received = (requests / request).exists()
+        if not history or (current != request and not received):
+            superseded = history.get("superseded", [])
+            if current and not (requests / current).exists():
+                superseded.append(current)
+            # Rotate the token checked even by older starters. Publish the new
+            # owner and its fences together, before replying or launching.
+            history = {"history": secrets.token_hex(16)}
+            if not received:
+                history.update(request_id=request, digest=digest, superseded=superseded)
+            put(path, history)
             sync_directory(requests)
-        return load(path)
+        return {"history": history["history"]}
 
 
-def reserve_request(directory, request):
+def reserve_request(directory, request, supersedes=()):
     """Keep a receipt after job history expires. The caller holds the start lock."""
-    if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
+    if not isinstance(supersedes, (list, tuple)) or not all(
+        isinstance(item, str) and re.fullmatch("[0-9a-f]{32}", item) for item in (request, *supersedes)
+    ):
         raise Refused("invalid_request_id", "Use a start request ID of 32 lowercase hexadecimal digits.")
     try:
+        if supersedes and (directory / request).exists():
+            raise FileExistsError
+        for older in supersedes:
+            if older != request:
+                with suppress(FileExistsError):
+                    (directory / older).touch(mode=0o600, exist_ok=False)
         (directory / request).touch(mode=0o600, exist_ok=False)
     except FileExistsError:
         raise Refused(
@@ -485,11 +573,13 @@ def settle_starts(spec):
         raise Refused("invalid_request_id", "Invalid job request ID.")
     with alone(root):
         directory = migrate_requests(root)
+        superseded = load(directory / ".history").get("superseded", ())
         confirmed, running = set(), []
         for request in wanted:
-            if not (directory / request).exists():
-                if spec.get("cancel") is True:
-                    reserve_request(directory, request)
+            if request in superseded:
+                confirmed.add(request)
+            if (request in confirmed or spec.get("cancel") is True) and not (directory / request).exists():
+                reserve_request(directory, request)
         for record in root.glob("*/job.json"):
             if (request := load(record).get("request_id")) in wanted:
                 job = state(record.parent)
@@ -505,6 +595,24 @@ def settle_starts(spec):
 
 
 def start(spec):
+    if "input_sha256" not in spec:
+        return start_job(spec)
+    import hashlib
+    import tempfile
+
+    # An unnamed file survives fork. Even a cut before the keeper starts leaves no input to copy or collect.
+    with tempfile.TemporaryFile() as program:
+        digest = hashlib.sha256()
+        while chunk := sys.stdin.buffer.read(65536):
+            program.write(chunk)
+            digest.update(chunk)
+        if digest.hexdigest() != spec["input_sha256"]:
+            raise Refused("not_started", "Incomplete machine input. Repeat compute apply.")
+        program.seek(0)
+        return start_job(spec, program)
+
+
+def start_job(spec, program=None):
     root, argv = folder(), spec.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and "\0" not in a for a in argv):
         raise Refused(
@@ -523,13 +631,7 @@ def start(spec):
             "no_such_folder", f"Choose an existing directory on the lease with --dir. Cannot use {str(place)!r}."
         )
     with alone(root) as lock:
-        # A mark that is there and is another one: a different disk. One that cannot be read says nothing.
-        seen = disk() if (expected := spec.get("expected_disk")) else {}
-        if any(
-            (seen.get(key) if spec.get("require_disk") else seen.get(key) or value) != value
-            for key, value in (expected or {}).items()
-        ):
-            raise Refused("setup_disk_changed", "The disk changed before the setup could start. It did not run there.")
+        check_disk(spec)
         name = spec.get("name")
         if name is None:
             used = [int(m[1]) for p in root.iterdir() if (m := re.fullmatch(r"job-(\d+)(\.\d+)?", p.name))]
@@ -546,9 +648,12 @@ def start(spec):
             fd = os.open(requests, os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 pinned = Path(f"/proc/self/fd/{fd}")
-                if "expected_history" in spec and load(pinned / ".history").get("history") != spec["expected_history"]:
+                history = load(pinned / ".history") if name == "setup" or "expected_history" in spec else {}
+                if name == "setup":
+                    check_setup(history, spec["request_id"])
+                if "expected_history" in spec and history.get("history") != spec["expected_history"]:
                     raise Refused("setup_history_changed", "The original job history is missing or has moved.")
-                reserve_request(pinned, spec["request_id"])
+                reserve_request(pinned, spec["request_id"], spec.get("supersedes", ()))
             finally:
                 os.close(fd)
         job = root / name
@@ -574,6 +679,7 @@ def start(spec):
             shutil.rmtree(old, ignore_errors=True)
         job.mkdir(mode=0o700)
         meta = dict(name=name, id=secrets.token_hex(4), argv=argv, dir=str(place), started=time.time(), boot=boot())
+        meta["process_mark"] = secrets.token_hex(16)
         if "request_id" in spec:
             meta["request_id"] = spec["request_id"]
         told, ready = os.pipe()
@@ -583,7 +689,7 @@ def start(spec):
             if os.fork():
                 os._exit(0)
             try:
-                keep(job, meta, ready, lock, setup_limit)
+                keep(job, meta, ready, lock, setup_limit, program)
             finally:
                 os._exit(0)
         os.close(ready)
@@ -633,6 +739,7 @@ def setup_request(spec):
         saved = load(receipt)
         if saved.get("request_id") == request:
             return {**saved, "output_pruned": True}
+        check_setup(load(receipt.parent / ".history"), request)
         if receipt.exists():
             raise Refused("setup_result_missing", "The machine received the setup request but has no result.")
         raise Refused("setup_request_missing", "The machine has no record of receiving the setup request.", disk=disk())
@@ -668,10 +775,13 @@ def as_root(*argv):
     return subprocess.run(["sudo", "-n", *argv], stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
 
-def belongs(job, pid):
-    """Whether this program has the mark of the job in its environment or writes into the pipe of the job."""
+def belongs(job, pid, run=None):
+    """Whether this program has the mark of the job in its environment or writes into the pipe of the job.
+
+    `run`: the mark of this one run. Jobs of earlier versions have only their name.
+    """
     environment, streams = f"/proc/{pid}/environ", [f"/proc/{pid}/fd/{number}" for number in (1, 2)]
-    mark = "DOT_BRIDGE_JOB=" + job.resolve().name
+    mark = f"DOT_BRIDGE_JOB_RUN={run}" if run else "DOT_BRIDGE_JOB=" + job.resolve().name
     try:
         if os.fsencode(mark) in Path(environment).read_bytes().split(b"\0"):
             return True
@@ -698,7 +808,7 @@ def owns_job_group(job, meta):
             and (Path(f"/proc/{parent}/cwd")).samefile(job)
         ):
             return True
-        return belongs(job, pid)
+        return belongs(job, pid, meta.get("process_mark"))
     except (OSError, ValueError, TypeError, OverflowError):
         return False
 
@@ -723,23 +833,32 @@ def stop(spec, job, found):
     else:
         with suppress(OSError):  # Older keepers can only see a newly created stop marker.
             (job / "stop").touch(mode=0o600)
+    unverified = False
     for number, wait in ((signal.SIGTERM, STOP_S), (signal.SIGKILL, 5)):
+        lost = found["state"] == "lost" and meta["boot"] == boot()
         if runs(meta["pid"], meta["pid_birth"]):
-            if not owns_job_group(job, meta):
+            if owns_job_group(job, meta):
+                sent = not runs(meta["pid"], meta["pid_birth"]) or group(meta["pid"], number)
+                if not sent and runs(meta["pid"], meta["pid_birth"]):
+                    with suppress(OSError):  # The whole group is of root.
+                        code = "import os, sys; os.killpg(int(sys.argv[1]), int(sys.argv[2]))"
+                        as_root(sys.executable, "-IB", "-c", code, str(meta["pid"]), str(int(number)))
+            elif unverified or lost and marked_processes(meta):
+                unverified = True  # Its leader cleared the mark. Others of this run still carry it.
+            else:
                 raise Refused(
                     "still_runs", "Cannot verify process group ownership. Inspect the machine's process list."
                 )
-            sent = not runs(meta["pid"], meta["pid_birth"]) or group(meta["pid"], number)
-            if not sent and runs(meta["pid"], meta["pid_birth"]):
-                with suppress(OSError):  # The whole group is of root.
-                    code = "import os, sys; os.killpg(int(sys.argv[1]), int(sys.argv[2]))"
-                    as_root(sys.executable, "-IB", "-c", code, str(meta["pid"]), str(int(number)))
+        if lost:
+            marked_processes(meta, number)
         until = time.monotonic() + wait
         while time.monotonic() < until:
             found = state(job)
             if not found:
                 raise Refused("another_run", "The old job record was removed.")
             if found["state"] != "running" and not found.get("still_runs"):
+                return result(found)
+            if unverified and not marked_processes(meta):
                 return result(found)
             time.sleep(0.1)
     raise Refused(
@@ -793,6 +912,10 @@ def page(spec, job, found):
 
 def main():
     verb, spec = sys.argv[1], json.loads(base64.b64decode(sys.argv[2]))
+    if verb == "start" and "DOT_BRIDGE_JOB_RUN" in os.environ:
+        # /proc exposes the initial environment even after unsetenv. Give the new keeper a clean exec.
+        del os.environ["DOT_BRIDGE_JOB_RUN"]
+        os.execv(sys.executable, Path("/proc/self/cmdline").read_bytes().rstrip(b"\0").split(b"\0"))
     try:
         recover_exchange()
         if verb == "follow":

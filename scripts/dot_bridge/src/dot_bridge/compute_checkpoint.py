@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from .compute_exchange import host_command
 from . import compute_checkpoint_guest
 from .compute_draft import local, proof, require
+from .compute_record import CUT, HandedOver, boundary
 from .distribution import resource
 from .errors import BridgeError, CommandTooLong
 from .fileio import restrict_to_owner
@@ -239,6 +240,16 @@ def machine_proof(manager, worker, row):
     proof(manager, worker, row, running=True, ending=row.get("state") == "cleanup_pending")
 
 
+def may_end(row):
+    """Between two parts: a restart of the guest waits. The last verified copy stays as it is, `finally` takes the
+    parts out of the guest, and the next copy begins with the files as they are then. Never the last copy of a lease
+    that ends: nobody may be able to make another one."""
+    from .compute_lifecycle import checkpoint_margin
+
+    if row.get("state") == "running" and row["compute"].get("grant", 0) > time.time() + checkpoint_margin(row):
+        boundary(CUT)
+
+
 def read_part(manager, worker, row, path, size, *, deadline=None):
     def remaining(default):
         if deadline is None:
@@ -261,6 +272,7 @@ def read_part(manager, worker, row, path, size, *, deadline=None):
     machine_proof(manager, worker, row)
     result = bytearray()
     while len(result) < size:
+        may_end(row)
         length = min(192 * 1024, size - len(result))
         reply = run_in_target(
             manager,
@@ -343,6 +355,7 @@ def _copy_outputs(manager, worker, row, salvage):
     compute = row["compute"]
     declared = paths(compute.get("outputs", ["outputs"]))
     check_machine(manager, worker, row, salvage)
+    boundary()  # The last one: a copy that has begun ends first.
     token = secrets.token_hex(16)
     from .compute_admission import authority_check
     from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
@@ -409,6 +422,7 @@ def _copy_outputs(manager, worker, row, salvage):
                     manager._store(worker, row)
                 for index in range(math.ceil(size / part)):
                     expected = min(part, size - part * index)
+                    may_end(row)
 
                     def fetch(index=index, expected=expected):
                         with authority_check(manager, worker, row):
@@ -425,6 +439,7 @@ def _copy_outputs(manager, worker, row, salvage):
                 verify_archive(stage, declared, info["files"])
                 check_machine(manager, worker, row, salvage)
                 with dest.stage(leaf, stage, overwrite=True) as (publish, _):
+                    may_end(row)
                     local(manager, worker, row)
                     publish()
                 if cache:
@@ -440,6 +455,12 @@ def _copy_outputs(manager, worker, row, salvage):
                 verified_at=time.time(),
                 duration_seconds=time.monotonic() - started,
             )
+        except HandedOver:
+            # Only a real interruption after the archive started counts, never a request that arrived too late.
+            if "copy_progress" in compute:
+                compute["copy_progress"]["interrupted"] = True
+                manager._store(worker, row)
+            raise
         except (ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
             raise BridgeError("Invalid checkpoint payload.", code="environment_unverified") from exc
         finally:

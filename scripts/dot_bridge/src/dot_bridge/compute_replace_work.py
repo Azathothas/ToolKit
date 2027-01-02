@@ -215,6 +215,26 @@ def remote(manager, item, handle, verb, *args):
     return json.loads(reply["stdout"])
 
 
+def requested_setup(manager, item, data, timeout):
+    target = candidate(item)
+    _, expected = recorded_disk(manager, item, target)
+    retry = {"retry_failed": True} if item.pop("setup_failed", False) else {}
+    try:
+        result = compute_job.setup(
+            manager, target, item["requested_setup"]["name"], data, once_on=expected, timeout=timeout, **retry
+        )
+    except BridgeError as exc:
+        raise BridgeError(
+            f"Replacement setup stopped. The source keeps its name. {exc}", code=exc.code, details=exc.details
+        ) from exc
+    if result.get("exit_code") != 0:
+        item["setup_failed"] = result.get("exit_code") is not None
+        raise BridgeError(
+            f"Replacement setup did not succeed ({result.get('exit_code', 'unconfirmed')}). The source keeps its name. Inspect the setup job and resume the replacement.",
+            code="setup_failed",
+        )
+
+
 def setup(manager, item):
     digest = item.get("setup")
     if not digest:
@@ -246,6 +266,8 @@ def setup(manager, item):
         )
     before = inventory(manager, item, target) if not prior else None
     done = compute_job.setup(manager, target, name, data, once_on=expected)
+    if done.get("reason") == "setup_superseded":
+        raise BridgeError(done["detail"], code=done["reason"], details={"next_argv": done["next_argv"]})
     if done.get("exit_code") != 0:
         raise BridgeError(
             f"Setup has no successful exit. Inspect it with dot_bridge compute job log {target} setup.",
@@ -435,7 +457,7 @@ def copy(manager, item, save, *, remaining=False):
     first = set(item.get("inputs") or [])
     if first:
         first.add(item["trial"].split("/")[0])
-    selected = sorted(first) if not remaining else []
+    selected = sorted(first) if not remaining and not item.get("requested_setup") else []
     current = inventory(manager, item, old, selected)
     dest = inventory(manager, item, new, selected)
     if first - current.keys():
@@ -506,6 +528,8 @@ def copy(manager, item, save, *, remaining=False):
                 # An unverified archive stays on disk. A later copy uses a different digest.
         item.pop("transferring")
     item[receipt] = current
+    if first and item.get("requested_setup"):
+        item["trial_inputs"] = {name: current[name] for name in first}
     save()
     started = time.monotonic()
     # Complete the recorded publication before another entry can take its receipt.

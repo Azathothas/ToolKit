@@ -128,7 +128,8 @@ def test_refusal_before_dispatch_and_legacy_summary(workers):
         "method": "tools/call",
         "params": {"name": "worker_send", "arguments": {"message": "privateQuestion"}},
     }
-    assert d.handle_message(msg)["error"]["code"] == -32602
+    refused = d.handle_message(msg)["result"]
+    assert refused["isError"] and refused["structuredContent"]["code"] == "validation_error"
     (rec,) = ledger.read_records()
     assert rec["status"] == "refused" and rec["error_stage"] == "validation" and rec["request_kind"] == "send"
     assert "privateQuestion" not in str(rec)

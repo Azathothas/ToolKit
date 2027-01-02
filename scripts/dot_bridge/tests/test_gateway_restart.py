@@ -52,19 +52,23 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
         assert marker.exists()
         slow = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
         try:
-            body = b'{"jsonrpc":"2.0","id":17,"method":"ping"}'
+            said = b'{"jsonrpc":"2.0","id":17,"method":"ping"}'
+            body = said + b" " * 4000  # A byte now and then: the gateway closes a body that is silent for 15 s.
             slow.putrequest("POST", "/mcp")
             slow.putheader("Authorization", "Bearer test-bearer")
             slow.putheader("Content-Type", "application/json")
             slow.putheader("X-Request-Id", "across-restart")
             slow.putheader("Content-Length", str(len(body)))
-            slow.endheaders(body[:-1])
+            slow.endheaders(said)
+            sent = len(said)
             time.sleep(0.12)
             tokens.write_text("test-bearer\nnew-test-bearer\n")
             with ThreadPoolExecutor(max_workers=1) as threads:
                 future = threads.submit(request_restart, tmp_path, port)
                 while not future.done():
                     assert httpx.get(url + "/healthz", trust_env=False, timeout=30).status_code == 200
+                    slow.send(b" ")
+                    sent += 1
                     time.sleep(0.05)  # Else a long restart meets the limit of requests.
                 assert future.result()["restarted"]
             reply = httpx.post(
@@ -77,7 +81,7 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
             # The slow request is still open here, so the handoff did not wait for it.
             assert reply.status_code == 200
             assert httpx.get(url + "/healthz", trust_env=False, timeout=30).status_code == 200
-            slow.send(body[-1:])
+            slow.send(body[sent:])
             response = slow.getresponse()
             assert response.status == 200 and json.loads(response.read())["id"] == 17
             slow.close()
@@ -561,6 +565,36 @@ def test_a_connection_of_the_shared_listener_waits_for_late_bytes():
                 time.sleep(0.3)
                 client.sendall(b"late")
                 assert read.result(5) == b"late"
+
+
+@pytest.fixture
+def broken_start(tmp_path, monkeypatch):
+    """The process of a new gateway ends at once as soon as this file is there."""
+    flag = tmp_path / "broken"
+    worker_startup(tmp_path, monkeypatch, f"    import os\n    if os.path.exists({str(flag)!r}): sys.exit(3)\n")
+    return flag
+
+
+def test_a_restart_that_was_refused_says_why_and_the_old_gateway_goes_on(broken_start, served):
+    _, restart = served
+    broken_start.write_text("")
+    with pytest.raises(gateway.BridgeError, match="goes on as before.*ended during its start"):
+        restart()
+    broken_start.unlink()
+    assert restart()["restarted"]
+
+
+def test_a_restart_of_a_gateway_that_is_being_stopped_says_so(tmp_path, monkeypatch):
+    """Two callers at once: the supervisor takes its marker away when it ends."""
+    from dot_bridge import gateway_restart
+
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    marker = root / "restart-12345.json"
+    marker.write_text(json.dumps(dict(pid=os.getpid(), started=psutil.Process().create_time(), generation="old")))
+    monkeypatch.setattr(gateway_restart, "atomic_write_text", lambda *args, **kwargs: marker.unlink())
+    with pytest.raises(gateway.BridgeError, match="was stopped during the restart"):
+        gateway_restart.request_restart(tmp_path, 12345)
 
 
 def test_restart_reports_a_serving_successor_with_an_unconfirmed_drain(tmp_path, monkeypatch):

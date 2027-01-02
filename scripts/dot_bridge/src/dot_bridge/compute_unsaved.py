@@ -32,7 +32,7 @@ UNSAVED, UNKNOWN = "unsaved_work", "unsaved_unknown"
 # does (job_remote.state). A job that a restart of the machine ended has nothing left to wait for. A record that nobody
 # can read counts as a job that runs.
 JOB_INVENTORY = r"""
-def job_inventory(home,until):
+def job_inventory(home,until,finished=None):
     import stat
     root=os.path.join(home,".local/state/dot-bridge/jobs")
     jobs,misses=[],[]
@@ -57,7 +57,10 @@ def job_inventory(home,until):
                 try: os.lstat(os.path.join(entry.path,"job.json"))
                 except FileNotFoundError: continue
                 except OSError: misses.append("job "+entry.name[:64]+" (cannot inspect)"); continue
-                try: runs=type(load(entry.path,"end.json")["exit_code"]) is not int
+                try:
+                    end=load(entry.path,"end.json")
+                    runs=type(end["exit_code"]) is not int
+                    if not runs and finished is not None: finished.append([entry.name,end["ended"],end["exit_code"]])
                 except (OSError,ValueError,KeyError,TypeError,RecursionError): runs=True
                 if runs:
                     try: runs=lives(load(entry.path,"job.json"))
@@ -543,6 +546,7 @@ def guard(
     """Before a stop: None if it may go on, or the report and exit code of the refusal.
 
     `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
+    from .compute_draft import could_log_in
     from .compute_session import is_surely_empty, resolve_handle
 
     from .compute_replace_finish import anything, before_end
@@ -590,8 +594,8 @@ def guard(
     except BridgeError as exc:
         detail = f"Nothing was stopped. The lease could not be verified: {exc} Check it with dot_bridge compute status {worker}."
         return refusal(manager, None, worker, exc.code, detail, "status", cause=exc.code)
-    if "guest_options" in member and not (member.get("admitted_at") or member.get("admission") == "admitted"):
-        return None  # Nobody can log in to a guest before its first admission.
+    if "guest_options" in member and not could_log_in(member):
+        return None  # This guest never offered login.
     if is_surely_empty(member):
         say(f"{lease} has a new, empty disk, so there is nothing to look at.")
         return None

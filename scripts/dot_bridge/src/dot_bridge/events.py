@@ -23,14 +23,17 @@ from .windows_console import BACKGROUND
 from . import compute_replace_gate
 from .profile_locks import FileLock
 from .profile_paths import make_directory
-from .errors import BridgeError, ValidationError, redact_text
+from .errors import BridgeError, ProfileIsolationError, ValidationError, redact_text
 from .fileio import atomic_replace, retry_sharing_violation
 from .registry import process as bridge_env
 
 LIMIT = 512 * 1024
 MAX_LINE = 4096
+CONTRACT_EVENTS = ("service.contract_changed", "service.contract_restored")
 ROUTE_EVENTS = ("machine.route_fallback", "machine.route_restored")
 MESSAGES = {
+    "service.contract_changed": "renewal contract changed",
+    "service.contract_restored": "renewal contract restored",
     "machine.route_fallback": "guest route failed",
     "machine.route_restored": "guest route restored",
     "machine.unfit": "machine is unfit",
@@ -49,6 +52,7 @@ MESSAGES = {
     "lease.quiet_ended": "quiet period ended",
     "lease.journal_failed": "could not record the renewal (OS error {}). Check the lease journal volume",
     "lease.renewed": "lease was renewed",
+    "lease.checks_failed": "lease checks failed after first login became available",
     "lease.renewal_failed": "lease could not be renewed",
     "lease.closing": "its owner ends the lease. No answer from the machine is expected now",
     "lease.ended": "the service confirmed the lease ended",
@@ -66,6 +70,7 @@ MESSAGES = {
     "gateway.started": "gateway started",
     "gateway.stopped": "gateway stopped",
     "gateway.limited": "gateway refused a request at a limit",
+    "gateway.credit_change": "gateway changed the credit for a model",
     "gateway.open": "gateway accepts requests again",
     "signin.ending": "sign-in ends within 30 minutes",
     "signin.ended": "the service ended the sign-in",
@@ -80,6 +85,8 @@ AUXILIARY = (*ROUTE_EVENTS, "lease.revived", "lease.journal_failed")
 
 def journal(home, fitness=False):
     # Older readers reject unknown event kinds, even while appending. Keep their sequence readable.
+    if fitness == "contract":
+        return Path(home) / ".dot_bridge" / "events-contract.jsonl"
     if fitness == "route":
         return Path(home) / ".dot_bridge" / "events-route.jsonl"
     return Path(home) / ".dot_bridge" / ("events-fitness.jsonl" if fitness else "events.jsonl")
@@ -162,18 +169,34 @@ def _decode(line):
     version = row.get("version", 1)
     if type(version) is not int or version != 1 or not isinstance(row.get("kind"), str) or row["kind"] not in MESSAGES:
         raise ValidationError("Unsupported event journal format. Check the bridge version.")
+    value = row.get("value")
+    if row["kind"] == "gateway.credit_change":
+        if not (
+            isinstance(value, dict)
+            and value.get("billing") in ("dot", "codex")
+            and value.get("fallback_from") in ("dot", "codex")
+            and isinstance(value.get("fallback_reason"), str)
+        ):
+            raise ValidationError("Invalid credit change in the event journal.")
+        reason = value["fallback_reason"]
+        row["value"] = {
+            "billing": value["billing"],
+            "fallback_from": value["fallback_from"],
+            "fallback_reason": reason if re.fullmatch(r"[a-z0-9_]{1,80}", reason) else "model_unavailable",
+        }
+    elif "value" in row and type(value) is not int:
+        raise ValidationError("Invalid event journal record.")
     if (
         type(row.get("seq")) is not int
         or row["seq"] < 1
         or not isinstance(row.get("subject"), str)
         or type(row.get("at")) not in (int, float)
         or not -62135596800 <= row["at"] < 253402300799
-        or ("value" in row and type(row["value"]) is not int)
     ):
         raise ValidationError("Invalid event journal record.")
     row["subject"] = _label(row["subject"])
     result = {key: row[key] for key in ("seq", "at", "kind", "subject", "value") if key in row}
-    if row["kind"] in ROUTE_EVENTS and isinstance(row.get("detail"), str):
+    if row["kind"] in (*ROUTE_EVENTS, *CONTRACT_EVENTS) and isinstance(row.get("detail"), str):
         result["detail"] = " ".join(redact_text(row["detail"]).split())[:400]
     if row["kind"] == "lease.ending":
         result.update(_ending_fields(row.get("unsaved"), row.get("handle")))
@@ -223,7 +246,9 @@ def _recorded_period(path, previous, kind, start):
 
 
 def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, on_recorded=None):
-    path = journal(home, fitness="route" if kind in AUXILIARY else kind in FITNESS)
+    path = journal(
+        home, fitness="contract" if kind in CONTRACT_EVENTS else "route" if kind in AUXILIARY else kind in FITNESS
+    )
     previous = path.with_suffix(".1")
     try:
         make_directory(path.parent, mode=0o700, parents=True, exist_ok=True)
@@ -265,7 +290,7 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
                 row.update(_fitness_fields(value))
             elif kind == "lease.ending" and isinstance(value, dict):
                 row.update(_ending_fields(value, value.get("handle")))
-            elif kind in ROUTE_EVENTS:
+            elif kind in (*ROUTE_EVENTS, *CONTRACT_EVENTS):
                 row["detail"] = str(value)[:400]
             elif value is not None:
                 row["value"] = value
@@ -467,7 +492,7 @@ def _stamp(home, fitness=False):
 
 
 def _cursor(positions):
-    positions = {k: v for k, v in positions.items() if v or not k.endswith((".fitness", ".route"))}
+    positions = {k: v for k, v in positions.items() if v or not k.endswith((".fitness", ".route", ".contract"))}
     return "e1." + base64.urlsafe_b64encode(json.dumps(positions, separators=(",", ":")).encode()).decode().rstrip("=")
 
 
@@ -482,13 +507,17 @@ def _start(since, homes):
             saved = json.loads(base64.urlsafe_b64decode(since[3:] + "==="))
             if (
                 isinstance(saved, dict)
-                and {k for k in positions if not k.endswith((".fitness", ".route"))} <= saved.keys() <= positions.keys()
+                and {k for k in positions if not k.endswith((".fitness", ".route", ".contract"))}
+                <= saved.keys()
+                <= positions.keys()
                 and all(type(v) is int and v >= 0 for v in saved.values())
             ):
                 return positions | saved, None
         except (ValueError, RecursionError):
             pass
-    raise ValidationError("Use a cursor from the same profiles, or a duration such as 30m or 1d.")
+    raise ValidationError(
+        "Use a cursor from the same profiles, or a duration such as 30m or 1d.", details={"argument": "--since"}
+    )
 
 
 def add_arguments(event_feed):
@@ -525,7 +554,14 @@ def run(args):
         return _run(args)
     except BridgeError as exc:
         if args.as_json:
-            print(json.dumps(dict(error=str(exc), code=exc.code)), file=sys.stderr)
+            failure = dict(error=str(exc), code=exc.code)
+            print(json.dumps(failure), file=sys.stderr)
+            # An unreadable journal and an expired cursor end the feed on stderr, so that stdout has events only. A
+            # refused argument comes before the first event, and its caller reads stdout.
+            if "argument" in exc.details or isinstance(exc, ProfileIsolationError):
+                from .status import step_after
+
+                print(json.dumps(failure | {"next": step_after(exc, "dot_bridge events")} | exc.details), flush=True)
         else:
             print(str(exc), file=sys.stderr)
         return 1
@@ -538,20 +574,21 @@ def _run(args):
         codex_home=args.codex_home, profile=args.profile, config_path=args.cg_config, require_existing_codex_home=False
     )
     if args.all_profiles and (args.profile or args.codex_home):
-        raise ValidationError("Choose --all-profiles or an individual home.")
+        raise ValidationError("Choose --all-profiles or an individual home.", details={"argument": "--all-profiles"})
     profiles = (ctx, *ctx.discovered) if args.all_profiles else (ctx,)
     homes = {}
     for profile in profiles:
         home = profile.codex_home.resolve()
         key = hashlib.sha256(os.fsencode(os.path.normcase(str(home)))).hexdigest()[:16]
         homes.setdefault(key, (_label(profile.name), home))
+        homes.setdefault(key + ".contract", (_label(profile.name), home))
         homes.setdefault(key + ".route", (_label(profile.name), home))
         homes.setdefault(key + ".fitness", (_label(profile.name), home))
     positions, cutoff = _start(args.since, homes)
     following = args.follow or args.until is not None
     match_kind, qualified, match_subject = (args.until or "").partition("=")
     if args.until is not None and match_kind not in MESSAGES:
-        raise ValidationError("Use an event kind or kind=subject with --until.")
+        raise ValidationError("Use an event kind or kind=subject with --until.", details={"argument": "--until"})
     first = True
     stamps = {}
     offsets = {key: {} for key in homes}
@@ -559,7 +596,7 @@ def _run(args):
         while True:
             batches = []
             for key, (_, home) in homes.items():
-                fitness = "route" if key.endswith(".route") else key.endswith(".fitness")
+                fitness = key.split(".")[1] if key.endswith((".contract", ".route")) else key.endswith(".fitness")
                 if fitness and not positions[key] and not any(_stamp(home, fitness)):
                     positions[key] = 0
                     continue
@@ -591,8 +628,8 @@ def _run(args):
                 profile = homes[key][0]
                 stamp = datetime.fromtimestamp(row["at"], UTC).isoformat(timespec="seconds")
                 cursor = _cursor(positions)
-                if key.endswith(".route"):
-                    row["stream"] = "route"
+                if key.endswith((".contract", ".route")):
+                    row["stream"] = key.split(".")[1]
                 if key.endswith(".fitness"):
                     row["stream"] = "fitness"
                 if row["kind"] in ("machine.unfit", "machine.replaced_has_changes"):

@@ -25,6 +25,7 @@ from test_pool_recovery import Client, same_window
 from dot_bridge import dot_limits
 from dot_bridge.gateway_restart import request_restart
 from dot_bridge.gateway_share import CODEX, Shares
+from dot_bridge.http_server import DEFAULT_SOCKET_TIMEOUT
 
 DEADLINE = 4  # seconds that an open tool call may wait for its result
 
@@ -42,6 +43,7 @@ class Gateways:
         separate_clients=False,
         managed=False,
         pooled=True,
+        idle_yields=True,
     ):
         self.root, self.home, self.port = root, root / "home", free_port()
         self.base = f"http://127.0.0.1:{self.port}"
@@ -83,6 +85,8 @@ class Gateways:
         monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(start), os.environ["PYTHONPATH"]]))
         monkeypatch.setenv("CG_PROFILES_CONFIG", str(profiles))
         monkeypatch.setenv("TWO_GATEWAYS_WAIT", wait)
+        # Without it a place counts as at work for its whole time. For tests about who waits.
+        monkeypatch.setenv("TWO_GATEWAYS_IDLE_YIELDS", str(int(idle_yields)))
         monkeypatch.setenv("TWO_GATEWAYS_DEADLINE", str(deadline))
         self.proc, self.codex = None, codex
         self.start()
@@ -339,12 +343,14 @@ def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, monkeypatch, dr
         # Hold a connection that the old process accepted. The short drain cuts it before the client returns.
         with httpx.Client() as connection:
             assert connection.get(gateways.base + "/healthz").status_code == 200
+            idle = time.monotonic()
             old, _ = gateways.restart(drain=drain)
             if drain:
                 old.wait(30)
             assert one.work(30) == "finished after 1"
-            if not drain:
-                assert old.is_running()
+            running = old.is_running()
+            if not drain and time.monotonic() - idle < DEFAULT_SOCKET_TIMEOUT:  # Then it cuts an idle connection.
+                assert running
         release.set()
         assert finished.wait(30)
         assert one.ran == ["task-1-1 step 0"] and not one.failures
@@ -431,7 +437,7 @@ def test_a_crash_in_the_middle_of_a_move(two, tmp_path, step, still_limited):
 @pytest.mark.parametrize("wait", ["1", "10"])
 @pytest.mark.parametrize("killed", [False, True])
 def test_twelve_clients_keep_their_order_over_a_restart(two, killed, wait):
-    gateways = two(wait=wait)
+    gateways = two(wait=wait, idle_yields=False)
     gateways.shares.set("account", "a", 0, None)
     gateways.shares.set("account", "b", 1, None)
     gateways.service.steps = 0
@@ -472,6 +478,36 @@ def test_twelve_clients_keep_their_order_over_a_restart(two, killed, wait):
     assert len(gateways.turns("b")) == 13
     if killed:
         assert all(c.failures for c in clients[:6]) and not any(c.failures for c in clients[6:])
+
+
+def test_an_idle_place_goes_down_the_queue_by_itself(two):
+    """One place, eight clients over two gateways. Nobody gives a place back, and nobody waits three minutes."""
+    gateways = two()
+    gateways.shares.set("account", "a", 0, None)
+    gateways.shares.set("account", "b", 1, None)
+    gateways.service.steps = 0
+    gateways.shares.admit([("account", "b")], "at work", run="held")
+    order, failed = [], []
+
+    def work(number, one):
+        try:
+            assert one.work(200) == "finished after 0"
+            order.append(number)
+        except BaseException as exc:  # noqa: BLE001
+            failed.append((number, repr(exc)))
+
+    for number in range(1, 9):
+        if number == 5:
+            gateways.restart()
+        one = client(gateways, number).say()
+        one.patience = 200
+        threading.Thread(target=work, args=(number, one), daemon=True).start()
+        until(lambda count=number: len(gateways.waiting()) == count, 60)
+    began = time.monotonic()
+    gateways.shares.end_place("held", True, True)
+    until(lambda: failed or len(order) == 8, 90)
+    assert not failed and order == list(range(1, 9)) and time.monotonic() - began < 90
+    assert len(gateways.turns("b")) == 8 and not gateways.waiting()
 
 
 @pytest.mark.parametrize("way", ["stay", "switch"])
@@ -663,7 +699,7 @@ def test_a_conversation_on_codex_credits_survives_a_restart(two, way, at):
 
 
 def test_a_request_that_does_not_wait_overtakes_nobody(two):
-    gateways = two()
+    gateways = two(idle_yields=False)
     gateways.shares.set("account", "a", 0, None)
     gateways.shares.set("account", "b", 1, None)
     gateways.service.steps = 0
@@ -674,6 +710,7 @@ def test_a_request_that_does_not_wait_overtakes_nobody(two):
     until(lambda: gateways.waiting(), 15)
     asks = client(gateways, 3).say()
     asks.body["stream"] = False
+    asks.headers["X-Dot-Bridge-Limit-Wait"] = "0"
     [holder] = gateways.visits("b")
     refused = httpx.post(
         gateways.base + "/v1/responses",
@@ -742,7 +779,7 @@ def test_all_revoked_on_running_gateway_and_restart(two):
 
 @pytest.mark.parametrize("codex", [False, True], ids=["worker", "capped model"])
 def test_client_share_wait_survives_pool_restart(two, codex):
-    gateways = two(codex=codex, separate_clients=True)
+    gateways = two(codex=codex, separate_clients=True, idle_yields=False)
     gateways.service.steps = 0
     gateways.shares.set("client", "first", 1, None)
     if codex:

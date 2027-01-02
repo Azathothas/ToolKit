@@ -25,9 +25,9 @@ def test_copy_parser():
 
 
 @contextlib.contextmanager
-def relay(delay=0):
+def relay(delay=0, stall=0):
     script = Path(__file__).parent / "fixtures/copy_relay.py"
-    proc = subprocess.Popen([sys.executable, script, str(delay)], stdout=subprocess.PIPE)
+    proc = subprocess.Popen([sys.executable, script, str(delay), str(stall)], stdout=subprocess.PIPE)
     try:
         port = int(proc.stdout.readline())
         url = f"ws://127.0.0.1:{port}/v1/"
@@ -823,6 +823,19 @@ def test_ctrl_c_ends_all_copies_and_starts_none_again(many, monkeypatch):
     report, code, err = many.run("./src", "one:/0", *(w for n in range(1, 9) for w in ("--to", f"two:/{n}")))
     assert (report, code) == (None, 130) and time.monotonic() - start < 6
     assert sorted(began) == ["/0", "/1", "/2", "/3"]
+
+
+def test_ctrl_c_has_the_code_of_that_in_json(many, monkeypatch):
+    import _thread
+
+    def transfer(ends, commands, forward, grant, streams, show, stop=None):
+        _thread.interrupt_main()
+        assert stop.wait(60)
+        show({"bytes": 1, "total": 5, "rate": 1})
+
+    monkeypatch.setattr(copy, "transfer", transfer)
+    report, code, _ = many.run("./src", "one:/0", "--to", "two:/1", "--json")
+    assert code == 130 and [row["code"] for row in report["receivers"]] == ["interrupted"] * 2
 
 
 def test_copy_retry_quotes_shell_arguments(monkeypatch):
@@ -2159,3 +2172,46 @@ def test_absent_lease_offline_has_json_recovery(tmp_path, monkeypatch, capsys, n
     report = json.loads(capsys.readouterr().out)
     assert report["reason"] == "no_active_record"
     assert "absent" in report["detail"] and "compute list --offline" in report["detail"]
+
+
+def stalled_queue_size(proc):
+    # The relay flushes its sample before forwarding the stalled frame.
+    proc.kill()
+    output, _ = proc.communicate(timeout=5)
+    assert output.strip(), "Missing stalled relay queue sample"
+    return int(output)
+
+
+def test_missing_stall_sample_ends_the_check():
+    with relay() as (proc, _), pytest.raises(AssertionError, match="queue sample"):
+        stalled_queue_size(proc)
+
+
+def test_single_stream_stays_below_relay_limit(folders):
+    src, dst = (path / "bulk" for path in folders)
+    src.write_bytes(os.urandom(50 * PIECE))
+    with relay(stall=1) as (proc, grant):
+        result = run_pair(src, dst, grant, streams=1)
+        assert 0 < stalled_queue_size(proc) < 24 << 20
+    assert result["sent"] == src.stat().st_size
+    with src.open("rb") as a, dst.open("rb") as b:
+        assert hashlib.file_digest(a, "sha256").digest() == hashlib.file_digest(b, "sha256").digest()
+
+
+def test_stand_in_releases_pair_on_queue_overflow(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from fixtures import copy_relay
+
+    monkeypatch.setattr(copy_relay, "LIMIT", 1)
+    source = MagicMock()
+    source.__aiter__.return_value = [b"xx"]
+    source.close = AsyncMock()
+    target = AsyncMock()
+
+    async def check():
+        await asyncio.wait_for(copy_relay.forward(source, target, 0, 0), timeout=1)
+        source.close.assert_awaited_once_with(1013, "relay backpressure")
+        target.send.assert_not_awaited()
+
+    asyncio.run(check())

@@ -39,7 +39,7 @@ from .gateway import _saved_settings
 from .install_mcp import launcher_command
 from .profiles import _pool_entries, validate_pool_name
 from .slot_holders import holder as slot_holder
-from .slot_holders import holder_profile, profile_holder, shared_holder, unknown_holder
+from .slot_holders import reservation_facts, holder_profile, profile_holder, shared_holder, unknown_holder
 from .status import _local_record
 from .worker_plane import WorkerRegistry, _parse_registry, key_hash, managed_worker_block, standalone_blocks_managed
 
@@ -148,7 +148,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     error_classes = {}
     sign_in = {}
     contacts = {}
-    from .compute_disturbance import detect, kind
+    from .compute_disturbance import contract_findings, contract_summary, detect, kind
 
     def read(source, load, default):
         try:
@@ -191,6 +191,23 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     version = lease_version()
     leases = read("leases", lambda: manager.records(errors=errors), {})
     account = read("account_slot", lambda: compute_root(home, asb), None)
+    if not offline and account:
+        from .reservations import reconcile
+
+        # A previous call may have committed a local release just before a cut.
+        pending = {key: row for key, row in leases.items() if row.get("slot_release")}
+        reconcile(
+            manager,
+            account,
+            workers_only=not pending,
+            leases=pending,
+            ask=not configurations_only,
+            listing=True,
+        )
+        if configurations_only and version != lease_version():
+            leases = read("leases", lambda: manager.records(errors=errors), {})
+
+    from .reservations import account_warnings
 
     from .compute_record import env_names
 
@@ -347,6 +364,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             errors=errors,
             error_classes=error_classes,
             **images,
+            **account_warnings(manager, account, leases),
             **sign_in,
         )
 
@@ -384,6 +402,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             return _parse_registry(read_shared(backup)) if backup.exists() else {}
 
     registry = read("workers", registry_snapshot, {})
+    warnings = account_warnings(manager, account, leases, registry)
 
     prefixes = Counter(key[:12] for key in registry)
     for key, worker in registry.items():
@@ -409,7 +428,18 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         )
         if item["state"] == "unverified":
             item["reason"] = "Missing worker status."
-        if not offline and (thread := worker.get("thread_id")):
+        if (
+            worker.get("compute_account")
+            and account
+            and (
+                worker["compute_account"] != account.name
+                or any(item["holder"]["handle"] == key[:12] for item in warnings.get("previous_reservations", ()))
+            )
+        ):
+            item.update(
+                action_argv=None, reason="Worker belongs to a previous sign-in. Run dot_bridge compute reservations."
+            )
+        elif not offline and not worker.get("slot_release") and (thread := worker.get("thread_id")):
             reply = read("worker " + handle, lambda: asb.read_thread(thread), {})
             info = reply.get("thread") if isinstance(reply, dict) else None
             if isinstance(info, dict) and info.get("id") == thread:
@@ -464,6 +494,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             attempt_row["reason"] = (
                 "Nobody confirmed this fork. dot_bridge dot-worker gc checks it again. Add --dry-run to list it there."
             )
+    from .compute_replace_plan import pending_clone_notice
+
+    clone_lookup = cache(pending_clone_notice)
     profile = holder_profile(home) if leases else None
     from .compute_lifecycle import profile_lead
     from .compute_maintenance import living, waiting_launcher
@@ -507,8 +540,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             from .compute_draft import other_build
             from .compute_lifecycle import projection
 
-            item.update(
-                compute=projection(
+            view = read(
+                "record " + handle,
+                lambda handle=handle, lease=lease: projection(
                     home,
                     handle,
                     lease,
@@ -521,9 +555,15 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                     waiting=waiting,
                     folder=folder,
                     off=off,
+                    clone_lookup=clone_lookup,
                 ),
-                profile=profile or "current",
+                None,
             )
+            item["profile"] = profile or "current"
+            if view is not None:
+                item["compute"] = view
+            else:  # A damaged value costs only the facts of this lease, not the list of all others.
+                item["reason"] = "A value in the record of this lease could not be read."
             if other_build(lease):
                 command = None
                 item.update(action_argv=None, reason="Made by another build of dot_bridge. Manage it with that build.")
@@ -539,11 +579,19 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             and lease.get("environment_id")
             and account
             and lease.get("account") == account.name
+            and lease.get("member_digest") in (None, account.parent.name)
         ):
             status = read(
                 "lease " + handle, lambda handle=handle, lease=lease: _lease_status(manager, handle, lease), {}
             )
             contacts.setdefault(handle, None)
+            if status.get("phase") == "deleted" and not status.get("inferred"):
+                from .reservations import observed_deleted
+
+                if observed_deleted(manager, account, handle, lease):
+                    leases[handle] = dict(lease, reservation_released=True, state="unverified_stopped")
+                    item.update(state="released", action_argv=None)
+                    command = None
             current = bool(status.get("phase"))
             phase = status.get("phase") or phase
         evidence = "live" if current else "last_known" if phase else "unverified"
@@ -603,6 +651,13 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 holder=profile_holder(home, holder) if scope == "profile" else shared_holder(home, lock.dir, holder),
                 reason="Held by a profile binding." if owned else "No matching owner in this profile.",
             )
+            item.update(reservation_facts(home, lock, holder, item["holder"]))
+            if scope == "account":
+                item["reservation_command"] = (
+                    item["inspect_command"]
+                    if "--profile" in item["inspect_command"]
+                    else "dot_bridge compute reservations"
+                )
             if owned:
                 item.update(action=owned["action"], action_argv=owned["action_argv"], owner=owned["name"])
                 if owned.get("action_tool"):
@@ -692,6 +747,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 )
                 if lock.dir.name in published:
                     item.update(published[lock.dir.name], managed_here=False, reason=EXTERNAL_LEASE + ". " + NOT_OURS)
+            item.update(
+                reservation_facts(home, lock, held, label), reservation_command="dot_bridge compute reservations"
+            )
         for paused in _paused_drafts(workspace, published, shown, read):
             entry("slot", **paused)
     pools = read("gateway_pools", lambda: _pool_entries(root / "dot-pools.json", creating=True), [])
@@ -733,11 +791,16 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     incident, affected = (
         detect(leases, contacts, offline=offline or not contacts) if not configurations_only else ({}, set())
     )
+    findings = contract_findings(leases) if not configurations_only else {}
     for item in rows:
+        if item["kind"] == "lease" and (finding := findings.get(leases.get(item["name"], {}).get("account"))):
+            item["service_drift"] = finding
         if item["kind"] == "lease" and item["name"] in affected:
             item["service_unreachable"] = True
     return dict(
         **incident,
+        **warnings,
+        **contract_summary(rows),
         status="partial" if offline or errors else "complete",
         coverage=dict(
             requested="offline" if offline else "live",

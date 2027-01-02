@@ -23,6 +23,7 @@ import json
 import re
 import time
 
+from . import wire
 from .compute_errors import ABSENT_RPC
 from .compute_record import clock_text
 from .errors import AsbRpcError, BridgeError
@@ -103,12 +104,14 @@ def grant_end(manager, env):
     """The end of the container's grant by the clock of the service, or None if it does not say."""
     from .compute_admission import FAILURES
     from .compute_draft import field
-    from .compute_lifecycle import timestamp
+    from .compute_lifecycle import spec_grant
 
     try:
-        reply = manager.asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
+        reply = manager.asb.unary(
+            wire.table("asb.methods")["READ_ENVIRONMENT_SPEC"], {"environment_id": env}, timeout=20
+        )
         spec = field(reply, "spec")
-        return timestamp(field(spec, "lease_expires_at")) if field(spec, "environment_id", env) == env else None
+        return spec_grant(spec) if field(spec, "environment_id", env) == env else None
     except (*FAILURES, ValueError, KeyError, TypeError, AttributeError):
         return None
 

@@ -675,3 +675,28 @@ def test_background_server_survives_its_launching_subshell(tmp_path):
     process(5, 1, 3, "python3", "-m", "http.server", "private")
     process(6, 1, 6, "unrelated")
     assert commands(tmp_path, 2, "99", 0) == ["python3 [arguments hidden]"]
+
+
+def test_clone_login_names_last_pass_and_reopens(lease):  # noqa: F811
+    from dot_bridge.compute_writers import activity
+
+    with activity(lease.m, HANDLE, "inspection", exclusive=True, clone_seconds=41):
+        with pytest.raises(BridgeError, match="last pass, about 41 s"):
+            with activity(lease.m, HANDLE, "SSH"):
+                pytest.fail("admitted during handover")
+    with activity(lease.m, HANDLE, "SSH"):
+        pass
+
+
+@pytest.mark.parametrize("plane", ["SSH", "SSH-container"])
+def test_existing_idle_login_cannot_outlive_clone_fence(lease, monkeypatch, plane):  # noqa: F811
+    from dot_bridge import compute_writers as writers
+
+    monkeypatch.setattr(writers, "check_sessions", lambda *a: None)
+    with writers.activity(lease.m, HANDLE, plane):
+        with pytest.raises(BridgeError) as exc:
+            with writers.activity(lease.m, HANDLE, "inspection", exclusive=True, clone_seconds=1):
+                pytest.fail("an existing shell could start a write after verification")
+        assert exc.value.code == "lease_writer_active"
+    with writers.activity(lease.m, HANDLE, "inspection", exclusive=True, clone_seconds=1):
+        pass

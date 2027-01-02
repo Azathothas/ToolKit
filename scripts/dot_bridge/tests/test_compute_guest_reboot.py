@@ -79,6 +79,7 @@ class Guest:
         lease.m.asb.unary.side_effect = AssertionError("an unexpected call of the service")
 
         clock = SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+        self.now = time.time()  # Both clocks at one moment: the setup before this can take seconds.
         ahead = self.now - time.monotonic()
         clock.time, clock.monotonic = lambda: self.now, lambda: self.now - ahead
         clock.sleep = lambda s: setattr(self, "now", self.now + s)
@@ -511,3 +512,22 @@ def test_two_logins_can_wait_for_one_admission(guest, monkeypatch):
             admitted.set()
         assert all(admission.session_admitted(login.result()["compute"]) for login in logins)
     assert guest.passes == 1
+
+
+@pytest.mark.parametrize("age", [10, lifecycle.KEEP_PASS_S + 1])
+def test_timer_finishes_first_pass_after_early_process_exits(guest, age):
+    row = guest.m.record(HANDLE)
+    member = row["compute"]
+    member.pop("admitted_at")
+    member.update(
+        admission="certifying",
+        usable_at=guest.now - age - 1,
+        usable_revision=member.get("admission_revision", 0),
+        usable_route="portal",
+        checks_completed_at=guest.now - age,
+    )
+    guest.m._store(HANDLE, row)
+    guest.takes = 0
+    guest.visit()
+    assert admission.session_admitted(guest.member), guest.noted
+    assert guest.passes == int(age >= lifecycle.KEEP_PASS_S)

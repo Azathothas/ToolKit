@@ -748,3 +748,52 @@ machine || true
         assert "is tried again in 1 s" in said and "tried again in 2 s" in said and "has its network again" in said
     else:
         assert "is tried again in" not in said and "the network program ended" in said, said
+
+
+@pytest.mark.parametrize("cut", [210, 1800])
+def test_strict_router_detects_proxy_return(vm, cut):
+    """Advance the supervisor clock in production ticks. Only the proxy and router are stand-ins."""
+    (vm / "podnet-net.env").write_text('{"fallback": false}')
+    (vm / "run/console").touch()
+    (vm / "run/passt.pid").write_text("gone")
+    body = """
+unset SECONDS; SECONDS=0 LOOK=5 SILENT=10000 RANDOM=41
+date() { echo 1; }
+grep() { if [ "$1" = -qa ]; then return 1; fi; command grep "$@"; }
+sleep() { SECONDS=$((SECONDS+$1)); }
+runs() { [ "$1" = guest ] && [ "$SECONDS" -lt $((CUT+500)) ] || [ "$1" = back ]; }
+sign() { date +%s; }
+word() { echo running; }
+engine() { echo inproc; }
+proxy_up() { echo "probe $SECONDS"; [ $SECONDS -ge CUT ]; }
+rejoin() {
+  echo "router $SECONDS"
+  [ $SECONDS -ge CUT ] || return 1
+  echo back > "$R"/passt.pid
+}
+guard guest
+""".replace("CUT", str(cut))
+    code, said = bash(vm, body)
+    assert code == 0, said
+    attempts = [int(t) for t in re.findall(r"^router (\d+)", said, re.M)]
+    assert cut <= attempts[-1] <= cut + 30, attempts
+    assert all(b - a >= 10 for a, b in zip(attempts, attempts[1:]))
+    probes = [int(t) for t in re.findall(r"^probe (\d+)", said, re.M)]
+    assert probes and max(probes) <= attempts[-1]
+    assert all(b - a >= 10 for a, b in zip(probes, probes[1:]))
+
+
+def test_proxy_probe_only_connects_to_configured_socket(vm):
+    import socket
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(2)
+        (vm / "podnet-net.env").write_text(
+            json.dumps({"https_proxy": "http://127.0.0.1:%d" % listener.getsockname()[1]})
+        )
+        assert bash(vm, "proxy_up")[0] == 0
+        with listener.accept()[0] as client:
+            assert client.recv(1) == b""
+    assert bash(vm, "proxy_up")[0] != 0

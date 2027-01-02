@@ -244,12 +244,17 @@ def prepare(manager, worker, authorized):
             _, grant = live_proof(manager, worker, row)
         local(manager, worker, row)
         deadline = min(deadline, shorten_grant(manager, worker, row, grant))
-        ttl = min(43200, math.floor(deadline - time.time()) - 5)
-        require(ttl >= max(60, checkpoint_margin(row)), "Insufficient time to mint a rendezvous lease.")
+
+        def remaining_ttl(wait=rdvlib.MINT_TIMEOUTS[0]):
+            ttl = min(43200, math.floor(deadline - time.time() - wait))
+            require(ttl >= max(60, checkpoint_margin(row)), "Insufficient time to mint a rendezvous lease.")
+            return ttl
+
+        ttl = remaining_ttl()
         journal_error = None
         try:
             origin = rdvlib.base_url()
-            minted = rdvlib.mint(origin=origin, ttl_s=ttl, max_legs=12, max_clients=16)
+            minted = rdvlib.mint(origin=origin, ttl_s=ttl, refresh_ttl=remaining_ttl, max_legs=12, max_clients=16)
         except Exception as exc:
             outcome = classify_failure(exc, scope="mint")
             if outcome == Outcome.TRANSIENT or isinstance(exc, rdvlib.MissingOrigin):
@@ -282,7 +287,15 @@ def prepare(manager, worker, authorized):
                 "Invalid rendezvous credentials.",
             )
             with authority_check(manager, worker, row):
-                _start(manager, worker, row, f"{endpoint}/v1/c/{lease}", minted["container_token"], protocol, ttl)
+                _start(
+                    manager,
+                    worker,
+                    row,
+                    f"{endpoint}/v1/c/{lease}",
+                    minted["container_token"],
+                    protocol,
+                    math.ceil(record["expires"] - time.time()),
+                )
             record["active"] = True
             _save(directory, leaf, record)
         except Exception as original:

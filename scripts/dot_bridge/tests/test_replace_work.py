@@ -329,3 +329,53 @@ def test_pending_publication_is_reconciled_before_a_new_entry(monkeypatch):
     with pytest.raises(BridgeError, match="Competing save"):
         work.copy(None, item, lambda: None)
     assert "added" not in item.get("copied", {})
+
+
+def test_requested_setup_runs_after_copy_on_the_verified_disk(tmp_path, monkeypatch):
+    from dot_bridge import cli, compute_replace as swap
+
+    script = tmp_path / "configure.sh"
+    script.write_bytes(b"exit 0")
+    args = cli._build_parser().parse_args(
+        ["compute", "replace", "box", "--setup", str(script), "--setup-timeout", "2m"]
+    )
+    item = dict(
+        stage="inspect",
+        winner="winner",
+        candidates={"winner": {"handle": "new"}},
+        requested_setup={"name": script.name},
+        handle="old",
+    )
+    seen = []
+    monkeypatch.setattr(swap.work, "recorded_disk", lambda *a: ({}, {"workspace_id": "disk"}))
+    monkeypatch.setattr(swap.compute_job, "setup", lambda *a, **kw: seen.append((a, kw)) or {"exit_code": 1})
+    with pytest.raises(BridgeError, match="source keeps its name"):
+        swap.work.requested_setup(None, item, args.setup_file.read_bytes(), args.setup_timeout)
+    assert seen == [((None, "new", script.name, b"exit 0"), {"once_on": {"workspace_id": "disk"}, "timeout": "2m"})]
+
+
+def test_replacement_names_the_setup_that_displaced_it(monkeypatch, tmp_path):
+    import hashlib
+    from pathlib import Path
+    from dot_bridge import compute_replace_work as work
+
+    digest = hashlib.sha256(b"true").hexdigest()
+    manager = SimpleNamespace(
+        home=tmp_path, record=lambda _: {"compute": {"setup_requests": {digest: {"phase": "sent"}}}}
+    )
+    item = dict(handle="old", winner="new", setup=digest, candidates={"new": {"handle": "candidate"}})
+    monkeypatch.setattr(work, "recorded_disk", lambda *a: (None, {"workspace": "disk"}))
+    monkeypatch.setattr(work, "remote", lambda *a: f"/workspace/.dot-bridge-setup/{digest}/init")
+    monkeypatch.setattr(work.compute_calls, "pull", lambda *a: (Path(a[-1]).write_bytes(b"true"), 0))
+    current = "b" * 64
+    result = dict(
+        state="not_started",
+        reason="setup_superseded",
+        detail=f"Newer setup {current}",
+        next_argv=["job", "list", "candidate"],
+    )
+    monkeypatch.setattr(work.compute_job, "setup", lambda *a, **kw: result)
+    with pytest.raises(BridgeError) as refused:
+        work.setup(manager, item)
+    assert refused.value.code == "setup_superseded" and current in str(refused.value)
+    assert refused.value.details["next_argv"] == result["next_argv"]

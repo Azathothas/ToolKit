@@ -19,6 +19,9 @@ import sys
 import tempfile
 import threading
 
+if not __package__:
+    relay_copy = globals().get("relay_copy")
+
 
 def private(path, data):
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as stream:
@@ -32,9 +35,16 @@ def key(value):
     return value
 
 
-def configure(folder, target, hop, router):
+def local_address():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(("192.0.2.1", 9))
+        return sock.getsockname()[0]
+
+
+def configure(folder, target, hop, router, *, source=None):
     blocks, pins = [], []
-    aliases = {"direct": "direct"}
+    aliases = {}
+    direct = not target.get("guest") and target["address"] != source
 
     def block(label, peer, names):
         address = str(ipaddress.IPv4Address(peer["address"]))
@@ -42,11 +52,11 @@ def configure(folder, target, hop, router):
         if type(port) != int or not 0 < port < 65536 or not re.fullmatch("[a-z_][a-z0-9_-]*", user):
             raise ValueError("Invalid endpoint.")
         pins.append(f"{label} {key(peer['host'])}")
-        pair = peer.get("pair")
+        pair = next(iter(peer.get("pairs", [])), peer.get("pair"))
         if pair and router:
             if not re.fullmatch("[a-zA-Z0-9-]{1,100}", pair["name"]):
                 raise ValueError("Invalid relay pair.")
-            token = folder / (label + ".token")
+            token = folder / (names[0] + ".token" if names[0].startswith("relay-") else label + ".token")
             private(token, pair["token"])
             proxy = shlex.join(
                 [str(router), "relay", "connect", pair["name"], "--token-file", str(token), "--resume", "-q"]
@@ -62,12 +72,16 @@ def configure(folder, target, hop, router):
             )
             if name == "tailnet" and (cli := Path.home() / ".dtn/bin/tailscale").is_file():
                 blocks.append(" ProxyCommand " + shlex.join([str(cli), "nc", addr, str(port)]))
-            if proxy and name in ("relay", "hop"):
+            if proxy and (name.startswith("relay") or name == "hop"):
                 blocks.append(" ProxyCommand " + proxy)
             if label == "target":
-                aliases[name] = name
+                if name != "direct" or direct:
+                    aliases[name] = name
 
-    block("target", target, ("direct", "tailnet", "relay"))
+    block("target", target, ("direct", "tailnet", "relay") if direct or hop else ("tailnet", "relay"))
+    if router:
+        for i, pair in enumerate(target.get("pairs", [])[1:], 1):
+            block("target", dict(target, pairs=[pair]), (f"relay-{i}",))
     if hop:
         block("hop", hop, ("hop",))
     private(folder / "known", "\n".join(pins) + "\n")
@@ -220,54 +234,37 @@ def node(folder, stack, request, router):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     stack.callback(server.shutdown)
     port = server.server_address[1]
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.connect(("192.0.2.1", 9))
-        address = sock.getsockname()[0]
-    pair = None
+    address = local_address()
+    pairs = []
     if router:
-        env = dict(os.environ, PODNET_STATE_DIR=str(folder / "state"))
-        cmd = [str(router), "relay"]
+        if __package__:
+            from . import relay_copy as relay
+        else:
+            relay = relay_copy
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="clone-relay-")))
+        stack.callback(relay.tidy, router, directory)
         try:
-            made = subprocess.run([*cmd, "pair", "--json"], env=env, capture_output=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired):
-            made = None
-        if made and made.returncode == 0:
-            record = json.loads(made.stdout)
-            name = record["name"]
-            if not re.fullmatch("[a-zA-Z0-9-]{1,100}", name):
-                raise ValueError("Invalid pair.")
-            stack.callback(subprocess.run, [*cmd, "stop", name, "-q"], env=env, capture_output=True, timeout=20)
-            # Use the Unix-socket target supported by the pinned relay used for group transfers.
-            sockdir = stack.enter_context(tempfile.TemporaryDirectory(prefix="clone-relay-"))
-            relay_socket = str(Path(sockdir) / "door")
+            door, ready = relay.nodes(router, directory, 1 if forward else relay.MOST // relay.SHARE)
+        except relay.Unreached:
+            pass
+        else:
+            pairs = [dict(name=p["name"], token=p["token"]) for p in ready]
 
             class RelayServer(socketserver.ThreadingUnixStreamServer):
                 daemon_threads = True
-                request_queue_size = 64
 
-            relay_server = stack.enter_context(RelayServer(relay_socket, Login))
-            threading.Thread(target=relay_server.serve_forever, daemon=True).start()
-            stack.callback(relay_server.shutdown)
-            child = subprocess.Popen(
-                [*cmd, "node", name, "--to", f"unix:{relay_socket}", "--resume", "--json", "-q"],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
-            stack.callback(child.wait)
-            stack.callback(child.kill)
-            import select
-
-            if select.select([child.stdout], [], [], 20)[0] and child.stdout.readline():
-                pair = dict(name=name, token=record["connect_token"])
+            listener = stack.enter_context(RelayServer(None, Login, bind_and_activate=False))
+            listener.socket.close()
+            listener.socket = door
+            threading.Thread(target=listener.serve_forever, daemon=True).start()
+            stack.callback(listener.shutdown)
     emit(
         dict(
             host=host,
             address=address,
             user=getpass.getuser(),
             port=port,
-            pair=pair,
+            pairs=pairs,
             tailnet=serve_tailnet(stack, request.get("device"), port),
         )
     )
@@ -301,7 +298,7 @@ def main():
             emit(new_key(folder / "client"))
             router = binary(folder, request["pin"])
             peers = message()
-            config, aliases, jump = configure(folder, peers["target"], peers.get("hop"), router)
+            config, aliases, jump = configure(folder, peers["target"], peers.get("hop"), router, source=local_address())
             emit(dict(config=str(config), aliases=aliases, jump=jump))
         else:
             node(folder, stack, request, binary(folder, request["pin"]))

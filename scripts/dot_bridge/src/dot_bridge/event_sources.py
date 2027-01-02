@@ -29,6 +29,8 @@ def lease_changes(worker, old, new, now):
         elif compute_tls.warning(old, subject):
             add("machine.route_restored", f"The guest is using {way} again.")
 
+    if new.get("failed_checks") and new["failed_checks"] != old.get("failed_checks"):
+        add("lease.checks_failed", {"handle": worker, "checks": new["failed_checks"]})
     if new.get("replacement_old"):
         state.pop("unfit", None)  # Another machine took its place. Nothing says that this one is fit again.
     elif unfit := verdict(new, time.time()):

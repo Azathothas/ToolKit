@@ -121,11 +121,13 @@ def test_the_refusal_names_the_command_that_helps_before_the_end_of_the_machine(
 def left_certifying(first, minutes):  # noqa: F811
     """`up` ended after its checks, and its state is still `certifying`, as 0.2.5 leaves it."""
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(admission, "usable", lambda *args: None)  # 0.2.5 had no early admission to close on refusal.
         stored(first, patch, refuse)
         assert first.up()[1] == 1
     row = first.m.record(HANDLE)
     member = row["compute"]
-    assert member["admission"] == "certifying"
+    assert member["admission"] in ("certifying", "incomplete")
+    member["admission"] = "certifying"
     del member["refusal"]
     member["checks_completed_at"] = time.time() - 60 * minutes
     first.m._store(HANDLE, row)
@@ -144,10 +146,20 @@ def test_the_timer_finishes_a_start_that_stayed_certifying(first, killed):  # no
     assert member["admission"] == "admitted" and member["admitted_at"] and first.passes == 1
 
 
-@pytest.mark.parametrize("what", ["up still waits", "refused", "another check failed", "restarted"])
-def test_the_timer_leaves_every_other_start_alone(first, what):  # noqa: F811
+@pytest.mark.parametrize(
+    "what, early",
+    [
+        ("up still waits", False),
+        *((w, e) for w in ("refused", "another check failed", "restarted") for e in (False, True)),
+    ],
+)
+def test_the_timer_leaves_every_other_start_alone(first, what, early):  # noqa: F811
+    """`early`: a login could use the machine before the checks were complete, and then the timer does not wait."""
     left_certifying(first, 1 if what == "up still waits" else 3)
     row = first.m.record(HANDLE)
+    if early:
+        member = row["compute"]
+        member.update(usable_at=member["checks_completed_at"] - 5, usable_revision=member.get("admission_revision", 0))
     if what == "refused":
         refuse(row)
     elif what == "another check failed":
@@ -231,7 +243,7 @@ def refused_visit(manager, worker, timer):
     return row
 
 
-@pytest.mark.parametrize("version", ["0.2.5", "0.2.9"])
+@pytest.mark.parametrize("version", ["0.2.7", "0.2.9"])
 def test_a_timer_that_knows_the_kit_is_waited_for_whoever_started_it(old_timer, monkeypatch, version):
     """Of another installation, or of a newer release than an app that is still open."""
     old_timer.timer["version"] = version
@@ -248,7 +260,7 @@ def test_a_timer_that_knows_the_kit_is_waited_for_whoever_started_it(old_timer, 
     assert code == 0 and out["state"] == "ready" and old_timer.passes == 1, out
 
 
-@pytest.mark.parametrize("version", ["0.2.4", "0.2.5"])
+@pytest.mark.parametrize("version", ["0.2.4", "0.2.5", "0.2.7"])
 def test_a_check_that_failed_is_not_hidden_behind_the_timer(old_timer, monkeypatch, version):
     old_timer.timer["version"] = version
     monkeypatch.setattr(compute_maintenance, "before_purchase", lambda *a, **k: None)
@@ -361,11 +373,12 @@ def kept(f, before):
 
 
 def test_an_open_app_leaves_the_guest_of_a_newer_version_alone(running_guest, monkeypatch):
-    before = of_newer(running_guest)
-    monkeypatch.setattr(running_guest.m, "_operation", lambda worker: pytest.fail("It took the lock of the lease."))
+    before, locks = of_newer(running_guest), []
+    operation = running_guest.m._operation
+    monkeypatch.setattr(running_guest.m, "_operation", lambda worker: locks.append(worker) or operation(worker))
     for task in env_access.ManagedRecovery(running_guest.m, threading.Event()).tick():
         task.join(30)
-    assert kept(running_guest, before) and not running_guest.asked
+    assert not locks and kept(running_guest, before) and not running_guest.asked
     monkeypatch.undo()
     shown, _ = lifecycle.command(running_guest.m, "status", HANDLE)
     assert "Looked after by a newer version of dot_bridge on this PC" in shown["warning"]
@@ -384,6 +397,16 @@ def test_a_timer_that_does_not_know_the_kit_deletes_nothing(running_guest, monke
     assert running_guest.noted and kept(running_guest, before)
     assert all(argv[6] != "restart" for argv in running_guest.asked if argv[3:4] == [guest.VERIFY])
     assert running_guest.passes == 0
+
+
+def test_a_repair_that_a_newer_program_waits_for_stays_noted(running_guest, monkeypatch):
+    of_newer(running_guest)
+    row = running_guest.m.record(HANDLE)
+    row["compute"]["guest_repair_pending"] = True
+    running_guest.m._store(HANDLE, row)
+    monkeypatch.setattr(compute_record, "in_timer", True)
+    running_guest.visit()
+    assert running_guest.noted and running_guest.member["guest_repair_pending"] is True
 
 
 def test_a_guest_that_was_really_changed_is_still_refused(running_guest, monkeypatch):
@@ -531,3 +554,36 @@ print(json.dumps([errors, compute_draft.other_build(row), shown["condition"]]))
     assert done.returncode == 0 and json.loads(done.stdout)[:2] == [{}, False], done
     after = running_guest.member
     assert after.pop("unsaved_attempt") == 1 and after == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the verifier runs on Linux")
+def test_previous_verifier_leaves_a_staged_kit_with_one_more_file_alone(running_guest, monkeypatch, tmp_path):
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    path = "src/dot_bridge/compute_guest.py"
+    source = history.unpack(tmp_path / "previous", "8d1ba88f1", path, "src/dot_bridge/guest_kit") / path
+    spec = spec_from_file_location("dot_bridge.previous_guest", source)
+    previous = module_from_spec(spec)
+    spec.loader.exec_module(previous)
+    files = {name: (previous.KIT / name).read_bytes() for name in previous.FILES}
+    files["additional.py"] = b""
+    digest = guest.kit_digest({name: hashlib.sha256(body).hexdigest() for name, body in files.items()})
+    root = tmp_path / HANDLE / "kit"
+    root.mkdir(parents=True)
+    for name, body in files.items():
+        (root / name).write_bytes(body)
+        (root / name).chmod(0o600)
+    monkeypatch.setattr(guest, "FILES", tuple(files))
+    monkeypatch.setattr(guest, "read_kit", lambda: (files, "stage"))
+    monkeypatch.setattr(guest, "look_at_image", lambda *a: ("f" * 64, None))
+    monkeypatch.setattr(guest, "packed_kit", lambda *a: "kit")
+    monkeypatch.setattr(guest, "execute", lambda *a: "f" * 64 + " " + digest)
+    guest.stage_inputs(running_guest.m, HANDLE, running_guest.m.record(HANDLE), "podnet")
+    member = running_guest.member
+    asked = json.dumps(
+        dict(files=previous.FILES, kits=previous.known_kits(member), noted=previous.kit_on_record(member))
+    )
+    code = previous.VERIFY.replace('Path("/workspace")', f"Path({str(tmp_path)!r})")
+    result = subprocess.run([sys.executable, "-IB", "-c", code, HANDLE, asked, "ident"], capture_output=True)
+    assert result.returncode == previous.KIT_ANOTHER_EXIT, result.stderr
+    assert previous.of_another_version(member)

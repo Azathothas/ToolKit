@@ -637,3 +637,283 @@ def test_worker_configs_use_packaged_commands():
         text = config.read_text()
         assert "python -m dot_bridge.rendezvous.rdv" in text, config.name
         assert "scripts/rdv.py" not in text and "RENDEZVOUS.md" not in text
+
+
+@pytest.mark.parametrize("protocol", [2, 3])
+def test_waiting_socket_replaced_on_another_edge(monkeypatch, protocol):
+    import asyncio
+    from websockets.exceptions import ConnectionClosedError
+
+    lib = route.rdvlib
+    calls = []
+    url = "wss://relay.invalid/leg"
+
+    class Socket:
+        def __init__(self, messages):
+            self.transport = Mock()
+            self.data_received = Mock()
+            self.remote_address = ("192.0.2.1", 443)
+            self.messages = iter(messages)
+
+        async def recv(self):
+            msg = next(self.messages, None)
+            if msg is None:
+                raise ConnectionClosedError(None, None)
+            return msg
+
+        async def close(self, *args):
+            pass
+
+    first = Socket(["credit:+9"] if protocol == 2 else ["sid:lost", "park:1"])
+    second = Socket(["credit:+7", "paired"] if protocol == 2 else ["sid:new", "win:256", "paired"])
+
+    async def connect(uri, **options):
+        assert uri == url
+        assert options["additional_headers"] == {"X-DBR-Token": "fixture", "X-DBR-Proto": str(protocol)}
+        calls.append(options)
+        if len(calls) == 1:
+            return first
+        first.transport.abort.assert_called_once()
+        assert options["host"] == "192.0.2.2"
+        return second
+
+    async def resolve(*args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443)) for ip in ("192.0.2.1", "192.0.2.2")]
+
+    async def check():
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+        if protocol == 2:
+            ws, _ = await lib.open_leg(url, "fixture")
+            assert ws.dbr_credit.avail == 7
+        else:
+            leg = await lib.ResumableLeg.open(url, "fixture")
+            try:
+                assert leg.sid == "new" and leg.park_s == lib.PARK_S
+            finally:
+                await leg.aclose()
+        assert len(calls) == 2
+
+    import socket
+
+    monkeypatch.setattr("websockets.asyncio.client.get_proxy", lambda uri: None)
+    monkeypatch.setattr(lib, "authenticated_connect", connect)
+    asyncio.run(check())
+
+
+def test_pair_budget_includes_replacement_dial(monkeypatch):
+    import asyncio
+
+    lib = route.rdvlib
+    calls = []
+
+    async def dial(resume):
+        calls.append(resume)
+        if len(calls) == 1:
+
+            async def recv():
+                raise lib.Closed(1013)
+
+            return SimpleNamespace(recv=recv, abort=Mock())
+        await asyncio.Future()
+
+    monkeypatch.setattr(lib.random, "uniform", lambda a, b: 0)
+
+    async def check():
+        with pytest.raises(TimeoutError):
+            await lib.ResumableLeg(dial).start(wait_paired=0.1)
+        assert calls == [None, None]
+
+    asyncio.run(asyncio.wait_for(check(), 2))
+
+
+@pytest.mark.parametrize("first", [(503, "fixture"), TimeoutError(), urllib.error.URLError(TimeoutError())])
+def test_mint_retries_once_with_own_deadline(monkeypatch, first):
+    from dot_bridge.upstream import current_deadline
+
+    lib = route.rdvlib
+    replies = Mock(side_effect=[first, (200, {"lease": "receipt", "expires_at": 123})])
+    budgets = []
+
+    def request(*args, **kw):
+        deadline = current_deadline()
+        budgets.append(deadline and deadline - time.monotonic())
+        return replies(*args, **kw)
+
+    monkeypatch.setattr(lib, "_req", request)
+    assert lib.mint(origin="https://relay.invalid", ttl_s=90)["lease"] == "receipt"
+    assert replies.call_count == 2 and replies.call_args_list[0] == replies.call_args_list[1]
+    assert 0 < budgets[0] <= 5 and 25 < budgets[1] <= 30  # The second one has the time of a mint in 0.2.5.
+    (row,) = lib.unanswered()  # The first one may have been made.
+    assert row["until"] == pytest.approx(time.time() + 90, abs=5) and lib.unanswered("another") == []
+    assert len(lib.LEDGER.read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("status,count", [(503, 2), (403, 1), (429, 1)])
+def test_mint_preserves_last_refusal(monkeypatch, status, count):
+    lib = route.rdvlib
+    request = Mock(side_effect=[(status, "first"), (503, "second")])
+    monkeypatch.setattr(lib, "_req", request)
+    with pytest.raises(lib.MintReplyError, match="second" if count == 2 else "first") as err:
+        lib.mint()
+    assert err.value.status_code == status and request.call_count == count
+    assert not lib.LEDGER.exists()
+
+
+@pytest.mark.parametrize("protocol", [2, 3])
+@pytest.mark.parametrize("failure", ["reset", "upgrade_eof", "unavailable"])
+def test_replacement_retries_transport_until_paired(monkeypatch, protocol, failure):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from websockets.datastructures import Headers
+    from websockets.exceptions import ConnectionClosedError, InvalidMessage, InvalidStatus
+    from websockets.http11 import Response
+
+    lib = route.rdvlib
+    waiting = Mock()
+    waiting.remote_address = ("127.0.0.1", 443)
+    waiting.recv = AsyncMock(side_effect=ConnectionClosedError(None, None))
+    paired = Mock()
+    paired.recv = AsyncMock(side_effect=["sid:new", "win:256", "paired"])
+    eof = InvalidMessage("incomplete upgrade")
+    eof.__cause__ = EOFError()
+    interruptions = {
+        "reset": [ConnectionResetError(), ConnectionResetError()],
+        "upgrade_eof": [eof],
+        "unavailable": [InvalidStatus(Response(503, "Unavailable", Headers()))],
+    }[failure]
+    connect = AsyncMock(side_effect=[waiting, *interruptions, paired])
+    monkeypatch.setattr(lib, "authenticated_connect", connect)
+    monkeypatch.setattr(lib, "_edge", AsyncMock(return_value={}))
+    monkeypatch.setattr(lib.random, "uniform", lambda *args: 0)
+
+    async def check():
+        if protocol == 2:
+            ws, _ = await lib.open_leg("wss://relay.invalid/leg", "fixture")
+            assert ws is paired
+        else:
+            leg = await lib.ResumableLeg.open("wss://relay.invalid/leg", "fixture")
+            assert leg.conn.ws is paired
+            paired.close = AsyncMock()
+            await leg.aclose()
+        waiting.transport.abort.assert_called_once()
+        assert connect.await_count == len(interruptions) + 2
+
+    asyncio.run(asyncio.wait_for(check(), 5))
+
+
+def test_mint_retry_stays_within_compute_grant(lease, monkeypatch):  # noqa: F811
+    now = [int(time.time())]
+    row = admitted_row(lease, clock=now[0])
+    with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
+        pass
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    monkeypatch.setattr(admission, "live_proof", lambda *args: ({}, row["compute"]["grant"]))
+    monkeypatch.setattr(route.rdvlib, "base_url", lambda: "https://unit.invalid")
+    monkeypatch.setattr(route.rdvlib, "_dpapi", lambda data, protect: data)
+    monkeypatch.setattr(route.rdvlib, "revoke", Mock(return_value=(200, {})))
+    monkeypatch.setattr(route, "_start", Mock())
+    attempts = []
+
+    def request(method, path, body, **kw):
+        attempts.append(body["ttl_s"])
+        if len(attempts) == 1:
+            now[0] += 5
+            return 503, ""
+        now[0] += 2
+        return 200, {
+            "lease": "a" * 32 + ".abc." + "b" * 32,
+            "client_token": "dbr1p." + "x" * 43,
+            "container_token": "dbr1c." + "y" * 43,
+            "expires_at": (now[0] + body["ttl_s"]) * 1000,
+        }
+
+    monkeypatch.setattr(route.rdvlib, "_req", request)
+    record = route.prepare(lease.m, HANDLE, row)
+    assert record["active"] and record["expires"] <= row["compute"]["grant"]
+    assert len(attempts) == 2 and attempts[1] < attempts[0]
+
+
+def test_mint_can_expire_while_system_resolver_is_blocked(monkeypatch):
+    import socket
+    from threading import Event
+
+    lib = route.rdvlib
+    release, finished = Event(), Event()
+    calls = []
+
+    def resolve(*args, **kwargs):
+        calls.append(args)
+        try:
+            assert release.wait(2), "resolver held the mint caller"
+            raise socket.gaierror(socket.EAI_AGAIN, "fixture")
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(lib, "load_store", lambda: {"mint_key": "fixture"})
+    monkeypatch.setattr(lib, "MINT_TIMEOUTS", (0.2, 0.2))
+    try:
+        with pytest.raises((TimeoutError, urllib.error.URLError)) as error:
+            lib.mint(origin="https://localhost")
+        assert isinstance(getattr(error.value, "reason", error.value), TimeoutError)
+        assert len(calls) == 1 and not finished.is_set()
+    finally:
+        release.set()
+        assert finished.wait(2)
+
+
+def test_rendezvous_connect_tries_the_next_resolved_address(monkeypatch):
+    import socket
+
+    lib = route.rdvlib
+    with socket.socket() as listener, socket.socket() as refused:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        refused.bind(("127.0.0.1", 0))
+        destinations = [refused.getsockname(), listener.getsockname()]
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", dest) for dest in destinations],
+        )
+        handler = lib._DeadlineHTTPS(time.monotonic() + 8)  # Windows needs about 2 s to refuse a closed port.
+
+        def check(factory, req, **kwargs):
+            conn = factory("localhost", timeout=10)
+            with conn._create_connection(("localhost", 443), conn.timeout, None) as sock:
+                assert sock.getpeername() == listener.getsockname()
+                assert 0 < sock.gettimeout() <= 8  # Less than the 10 s of the connection.
+
+        monkeypatch.setattr(handler, "do_open", check)
+        handler.https_open(None)
+
+
+def test_a_mint_is_written_down_before_the_request(monkeypatch, capsys):
+    """The Worker names a lease itself, so a lost answer leaves a lease without a name. The note says that it can be."""
+    from dot_bridge.rendezvous import rdv
+
+    lib, seen = route.rdvlib, []
+
+    def request(method, path, body=None, **kw):
+        seen.append(len(lib.unanswered()))
+        raise ConnectionResetError("the answer was lost")
+
+    monkeypatch.setattr(lib, "_req", request)
+    with pytest.raises(ConnectionResetError):
+        lib.mint(origin="https://relay.invalid", ttl_s=600)
+    assert seen == [1, 2] and len(lib.unanswered()) == 2
+    rdv.revoke_all()
+    assert capsys.readouterr().out.count("unanswered_mint") == 2
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 601)
+    assert lib.unanswered() == [] and not list((lib.STATE / "asked").glob("*.json"))
+
+
+@pytest.mark.parametrize("streams", range(1, 17))
+def test_a_relay_copy_stays_within_the_buffers_of_the_worker(streams):
+    from dot_bridge.copy_peer import request_window
+
+    depth, share = request_window(streams)
+    assert depth >= 2 and share >= 1 and depth * share <= 20 or streams == 2
+    assert 30 <= depth * share * streams <= 44 or streams == 1

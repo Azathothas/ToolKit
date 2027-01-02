@@ -131,6 +131,11 @@ After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The serv
 
 
 Doctor checks approved drafts at 30-second intervals. Explicit garbage collection can check sooner.
+After a change of sign-in, `dot_bridge compute list` and doctor name the reservations left behind under `previous_reservations`. The new sign-in cannot verify them.
+When admission finds a dead worker or session, it checks for a deleted container. Process exit and elapsed time alone never return a durable slot.
+`dot_bridge compute list`, doctor and the deletion of a configuration return a reservation when the service confirms deletion. Offline views leave it alone. `compute list` and doctor ask once an hour about the same reservation. `dot_bridge compute reservations`, a start that needs the slot and the deletion of a configuration ask at once.
+If the service cannot confirm its state, run `dot_bridge compute reservations`, then `dot_bridge compute reservations --release REF`. Check the holder and verify the container is gone before repeating with `--yes`. This releases only that local claim. A lease record that cannot be read keeps its slot and is named under `errors`.
+Run `dot_bridge compute list --json` to see the verified holder, profile, acquisition time and owner liveness. Unknown means the evidence is missing or ambiguous.
 Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspection alone cannot release it."""
 
 GATEWAY_GUIDE = """### Gateway checks and streaming
@@ -215,8 +220,39 @@ The gateway holds a streaming request while the limit lasts. Protocol events kee
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
 After the limit ends, the waiting requests continue in order, one per second.
 
+A pool that should go on when its Dot credits are used up takes `--codex-fallback-model`. Everything else takes a credit
+order: Codex first, another order for one model, a gateway without a pool, or a cap for one run. One gateway uses one of the two.
+
+For worker requests, start with `dot_bridge serve --credits dot,codex --allow-codex-credits` and your usual authentication options.
+Use `--credits-for MODEL=codex,dot` to reverse the order for one resolved model. Repeat for more models.
+A single credit (`dot` or `codex`) pins a model. To name a different model on the second credit,
+use `--credits-for MODEL=dot,codex:OTHERMODEL`. An unavailable target leaves the original credit selected.
+Managed gateways use `gateway start --credit-order dot,codex --allow-codex-credits`.
+An order containing `codex` requires fresh permission at startup. Pools also need open places from
+`gateway share set --codex --max N`. Keep legacy `--codex-model` assignments separate from ordered routing.
+
+The gateway tries eligible accounts on the first credit before the next credit. It can change after
+a typed usage refusal before output when the client supplied the complete portable history.
+Send the transcript with each turn. A previous response ID alone cannot move between accounts.
+No message is paid by both kinds of credits. If its answer was lost, or its turn may have done anything, it stays with the
+credits that took it, also after a restart and for other gateways of the profile. Send the same request again for the
+original answer, or check what was done and send the task in other words. A message with a conversation ID keeps its
+credits for seven days, another one for an hour and the time that a turn may take.
+
+The gateway knows a repeat by its `Idempotency-Key`, its turn ID or a request ID of its own. Codex sends a turn ID. Without
+one of them, two programs that send the same message at the same moment can start two turns, and both are paid. So can a
+client that breaks off an answer and sends it again. The same words sent again directly after an answer can be refused
+once. The next try works.
+When both credits are limited, a streaming request can wait for either one. The next turn checks the preferred credit again.
+
+Use `--codex-cap TOKENS` for a run. Completed turns report the tokens. Already admitted work can exceed the cap.
+With `--codex-cap PERCENT%`, either the five-hour or weekly usage reading can close admission.
+Missing measurements close capped admission. Check `credit_order` in `gateway status` and group usage with
+`usage --by payer`. A switch writes a `credit_change` access event and a `gateway.credit_change` journal event.
+
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
-Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request.
+Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request, or a number of seconds from 2 for a
+shorter wait.
 Zero gives the refusal at once.
 
 A named reset after the end of the wait also gives the refusal at once.
@@ -248,8 +284,11 @@ Check `signed_out_members` in `/healthz` on loopback for the member positions. `
 
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
 The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
-Used tokens include cached input. The usual limit is the median total at this profile's retained refusals,
-or a 500 million token fallback. The empty-time estimate uses measured usage in the trailing hour.
+Used tokens include cached input. The service names no size. The estimate takes the median of the windows that it served this
+profile up to a retained refusal, or a 500 million token fallback. Real windows differ by about a fifth. The time at
+which the window is full counts the measured use of the last hour as a whole hour, so it comes too late for work that
+began a few minutes ago. If a window grows beyond the usual one, there is no such time. After a refusal
+`limit_met` is true and the level is 100 %.
 
 Missing turns and counters affect all estimates. Three operator observations support this rule.
 Quota, the gateway log and `dot_bridge events` warn once at each estimated level of 80% and 95%.
@@ -1173,7 +1212,7 @@ def manual_prose(text):
             rows.extend(
                 [
                     "",
-                    "The skill's Errors table gives default guidance from `agent_spec.ERROR_CODES`. "
+                    "The Errors table of the `dot-bridge` skill gives default guidance. "
                     "A result can include more specific instructions.",
                 ]
             )
@@ -1827,6 +1866,7 @@ End one with `dot_bridge gateway share remove --client NAME` or `--account PROFI
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
 A client or Dot account visit counts for three minutes. The time starts at its last admission.
+If nothing of the conversation runs, another one takes its place at once, the longest idle place first.
 The same conversation can renew its visit within fifteen minutes. That holds even after the maximum falls to zero.
 A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
@@ -1849,15 +1889,15 @@ Earlier versions can close new Dot conversations through their ordinary zero lim
 A temporary pause preserves any older cap that must outlast it. Use updated gateways for full pause enforcement.
 The pause leaves direct MCP connections and apps with separate sign-ins unchanged.
 
-A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
-Other requests receive the same 429.
+A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share or Dot account, requests wait.
 
 Check `max`, `until` and `retry_at`. Follow `Retry-After` when present. An indefinite closure has no Retry-After.
 Ask the gateway operator to reopen admissions.
 
-For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
-Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
-Some requests get an immediate share refusal. These are nonstreaming requests and indefinite closures without alternatives.
+Set the longest wait with `--limit-wait` from 0 to 86400 seconds (default 4500).
+Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait. A number of seconds from 2 makes it shorter.
+A request without a stream waits too, without a sign of life. It leaves the queue when its client hangs up.
+An indefinite closure without alternatives refuses at once.
 
 The oldest waiting conversation gets that account's next place. This holds across gateways in the same profile.
 Later requests cannot jump the queue. Disconnecting normally removes the request.
@@ -2176,6 +2216,14 @@ The pool lists models from its members even when the gateway home has no sign-in
 For new Dot conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with profile names. Replace TOKEN_FILE with a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 `--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member separately for each credit type.
+Without it a member serves 8 at once for each credit type. If you open places with `gateway share set --account` or
+`--codex`, their number decides instead, and a message beyond the last place waits for one.
+With `--credits`, a number that you set with `--pool-slots` counts for both credit types together.
+
+Without places and without `--pool-slots`, the ninth message at once on the Dot credits of an account gets HTTP 503
+after about two seconds: `No compatible Dot worker is available. Retry shortly.` It does not wait. Beyond about 40
+messages at once a gateway answers 503 `Server busy: too many concurrent requests` at once. This room has no option of
+its own. It grows with the places that you open and with `--pool-slots`. `--pool-slots` is an option of `serve`.
 
 It identifies seats of one workspace by user. Codex credits need a model name and a number of their own, see below.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
@@ -2205,7 +2253,12 @@ Consent shares instructions, history, tools, results and portable media.
 
 Pools reject caller routing overrides, projects, rooms and fallback.
 
-By default a pool spends only its members' Dot credits. Managed pools keep that rule.
+By default a pool spends only its members' Dot credits.
+For a managed pool run `dot_bridge gateway configure --dot-pool business --allow-codex-credits --codex-model MODEL`.
+Use `dot_bridge gateway configure --no-codex-models` to clear the list.
+Run `dot_bridge gateway restart --graceful` to apply saved settings while older requests finish.
+The scheduled start uses the same settings. Programs keep using `dot_bridge gateway token`.
+Check the active and saved models with `dot_bridge doctor`.
 For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
 Repeat `--codex-model` for more models. The gateway matches the resolved model name.
 
@@ -2214,15 +2267,79 @@ Add `--dot-model-member MODEL=PROFILE` for each member that should serve that mo
 Other members serve the named model on Codex credits. Other models use Dot credits.
 The gateway selects an available member within these assignments. A refusal cannot authorize a new payer.
 
+To let a pool go on with Codex credits when its Dot credits end, name a model for that case.
+For any other order of the credits use `--credits` or `--credits-for`. One gateway uses one of the two ways.
+Run `dot_bridge gateway configure --dot-pool business --allow-codex-credits --codex-fallback-model MODEL`.
+This is off by default. Turn it off again with `dot_bridge gateway configure --no-codex-fallback`.
+For a standalone pool, add `--allow-codex-credits --codex-fallback-model MODEL` to `dot_bridge serve`.
+
+The pool starts a new request on Codex credits only if every member is limited, paused or switched off at the service.
+A busy place, a missing sign-in, a lost connection or a model that Dot does not offer never changes the payer.
+Codex uses the requested model if it has it. Otherwise it uses MODEL, and the answer names that model.
+Another open Dot account of the pool always comes first.
+Dot often accepts a message and then ends it with the usage limit. If that turn provably did nothing, the same message
+goes on with Codex. A message that Dot did some work for, or may have, never runs on Codex credits as well. This holds
+until its finished answer went to the client, and else for a week in a conversation, or for an equal message
+without a conversation as long as a turn can run and one hour more. After its answer the same words are a new message.
+An equal message whose turn on Codex got lost stays there for one hour only, for Dot may be open again.
+A message whose answer from Codex got lost stays with Codex in the same way. Only when the conversation returns to Dot,
+as described below, Dot can run it again.
+A message that waits for the end of the Dot limit goes on with Codex as soon as a place opens, unless Dot returns
+within a minute.
+
+The conversation then stays on Codex credits. After 15 minutes without use it returns to Dot, if Dot is open and the
+client sends its complete history. It returns at once if Codex cannot serve it. Each change starts a new worker from
+that history. An open tool call stays where it began.
+
+A new conversation with Codex starts cold. It took about 12,000 tokens before the first answer, most of them for the
+instructions and tools of Codex: 23 very short messages, each a new conversation, took 280,000 tokens and 16 % of a
+five-hour window on 2 January 2027.
+
+There is no limit on these messages unless you set one. `--codex-daily-limit N` allows N per UTC day, over all gateways
+of the home. 0 switches the step off, and `none` takes the number away again. Each message that Codex answers counts
+as one, also each separate request of a program, like a title. One message can cost any amount. The result of a tool
+call does not count, nor does a message that Codex refuses.
+After the last one the pool gives the usual Dot refusal with the time of its reset, and says that the messages for
+today are used. If every place on Codex credits is at work, the message waits for one. The same holds for the slots of
+the accounts if you set their number with `--pool-slots` or `--worker-max`. Without these options the places alone
+decide, and `gateway status` shows both numbers. If Codex credits are at their
+limit too, the refusal names that time as well, or the next try if the service named none. A stream waits for whichever
+credits open first within its time.
+A conversation on Codex credits then returns to Dot at once if it can.
+With a limit, a gateway that cannot read or write the count sends nothing on Codex credits.
+`--allow-codex-credits` also lets programs start Codex workers over `/mcp`. They are not part of this number.
+
+In the managed gateway the consent holds for the accounts that are members when you give it. A member that joins later, or a profile that signs
+in with another account, serves Dot only. `gateway status` names it. Another pool needs the consent again.
+To allow all present members, repeat `gateway configure` with `--allow-codex-credits`.
+A gateway that runs writes its record again if something damages it. If a crash took that memory too, nobody pays with
+something that nobody chose. Codex credits need the record and the saved settings, and Dot credits the saved settings.
+If that leaves nobody, as in the mode `subagent`, the gateway runs and refuses each message. The answer, its log and
+`after_crash` in `gateway status` name the cause and the one command that repairs it.
+In a standalone `serve` the option holds for every member, also for one that joins later.
+Release 0.2.5 and earlier do not know these settings. After going back to one, run `dot_bridge gateway start` once.
+The pool then uses Dot only.
+
+While Dot is still open, `gateway status` shows `expected_at` under `codex_fallback`. This is an estimate of when the
+last Dot account is full at the pace of the last hour. It takes the usual full window of each account, for
+the service names no size. Without such a time the field is missing. Nothing decides by it.
+
+`dot_bridge gateway status` shows under `codex_fallback` if it is on, when it started, how many messages Codex answered
+today for each reason, and with a limit how many are left. Each answer names its payer in the header `x-dot-bridge-billing` and the reason in
+`x-dot-bridge-fallback-reason`: `limit`, `paused`, `switched_off`, or `continuation` for the next messages of a
+conversation. The access log has both as `billing` and `fallback_reason`.
+
 Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
 All members share that cap for Codex conversations. Dot conversations use the member's account cap.
 Changes take effect without restarting.
 
 Zero, removal or expiry closes new Codex admissions. Existing conversations can continue while holding a place.
-A turn keeps its place while running or waiting for tools and for one minute after completion.
-After failure or detection of gateway loss, the return period is fifteen minutes.
+A turn keeps its place while running or waiting for tools. Then the place stays reserved for its conversation for one
+minute, or for fifteen after a failure. But if another conversation needs a place, it takes the longest idle one at
+once. The conversation that lost it goes on with the same worker when it gets a place again.
+After detection of gateway loss nobody knows if the turn ended, so its place stays taken for fifteen minutes.
 
-At a full cap, machine worker streams wait in arrival order up to `--limit-wait`. A waiting stream can move to a
+If every place is at work, requests wait in arrival order up to `--limit-wait`. A waiting stream can move to a
 member with room. If all credit windows are full, it can wait for one to open.
 
 The pool reports its earliest eligible retry. A refusing member can have a later reset.
@@ -2236,8 +2353,9 @@ Changing the principals, removing members or changing a routing rule requires re
 A listener started with `--pool-profiles` uses the list supplied at startup.
 Machine status shows the credits and updates the recheck time while the stream waits.
 
-Other requests receive HTTP 429
-`gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).
+`gateway status` shows under `limit_wait` how many wait, since when and for what (`codex_full`). A request without a
+stream waits as well. Send `X-Dot-Bridge-Limit-Wait: N` to wait at most N seconds, from 2, or 0 to decline.
+When the wait is over, the answer is HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions.
 
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
@@ -2264,7 +2382,7 @@ Models with member-specific credit assignments keep their routing records under 
 
 For Dot credits, a named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
-estimated limit. The default is eight slots per member and one second of queuing.
+estimated limit. The default is eight slots per member, or the places that you open for it, and one second of queuing.
 
 MCP ownership stays separate. Environments, unanswered calls and scoped files stay pinned.
 A continuation can move when its member is blocked and another has room.
@@ -2446,7 +2564,8 @@ If enrollment returns HTTP 403, ask the operator. The operator checks tag owners
 R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH steps.
 
 1. Check `dot_bridge compute list --json`. On an occupied slot, read `holder.handle`, `holder.profile` and
-   `holder.kind`. Leave an unverified holder alone.
+   `holder.kind`. Leave an unverified holder alone. Check `acquired_at` and `owner_liveness` before using the
+   reported `inspect_command`. To review a previous sign-in, run `dot_bridge compute reservations` in the holder's profile.
    - Use a separate lease per subagent when draft slots permit.
    - Otherwise the subagents share one guest. Give each a separate tmux window and output directory.
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
@@ -2462,7 +2581,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Read the proposed action before running it. In PowerShell, with the parsed receipt in `$receipt`,
      use `$exe, $arguments = $receipt.next_argv` then `& $exe @arguments`. This preserves the selected
      profile and paths containing spaces.
-3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
+3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. The MCP tool for it is `compute_exec`.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
      A profile path can contain a dollar sign or an ampersand. Git's SSH can misread it. On Windows, use Windows OpenSSH then.
@@ -2630,6 +2749,10 @@ A command leaves only after the machine has answered. That costs one round trip 
 still waits on your PC never starts after `compute down`. One that is already on a slow line can start until `down` is done.
 
 If the client is unavailable before dispatch, the bridge tells you why and uses OpenSSH.
+If this PC is silent for about a minute, for example because a notebook sleeps, a login ends with exit code 255. A
+program that prints to the login ends then. One that prints nothing runs on, and nobody watches it. So look on the
+machine before you start it again, and use tmux or `compute job` for long work.
+
 If a command may have run, check its result before repeating it. A command that a signal ended gives exit code 255 and the
 name of the signal on stderr.
 
@@ -2704,7 +2827,17 @@ then reports `degraded` with the transient reason `cloud_env_busy`. The lease ke
 the timer checks again after 30 s.
 
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
-at first boot instead of reading the disk image again. A login after `compute guest restart LEASE` waits for admission.
+at first boot instead of reading the disk image again.
+
+`compute guest restart LEASE` proves the same guest and one login over the portal, and then says after how many seconds
+a login works. So does `compute guest up LEASE` after a stop. The timer makes the other checks behind it, and a check
+that fails closes the lease again. Without that first login the command ends and the timer admits the guest.
+A login that names another route waits for its check.
+
+`compute guest restart`, `stop`, `kill` and `up` and `compute down` go before the timer's own check. The command says
+what it waits for, the timer ends its check at the next step, and it begins again later. A copy of the outputs that has
+begun ends first. Only `restart` and `kill` cut it: the files stay on the guest's disk, the last verified copy stays on
+this PC, and the timer copies again after the restart. MCP servers and gateways leave a lease to a timer that runs.
 For write-heavy work such as test worktrees, prefer the guest's tmpfs (`/dev/shm`), which a restart clears.
 Routes: the portal, `platform`, `tailnet` for an enrolled guest, and rendezvous by name.
 
@@ -2742,11 +2875,11 @@ NAME is optional, for a guest and for a plain container: 1 to 63 lowercase lette
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
 of the profile holds is refused with that lease.
 
-Each configuration holds one lease. Without `--compute-configuration` a start takes the first configuration of the
-profile without
-one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
-more and prepares its image. A configuration stays until you delete it, so the bridge never adds one without this
-option.
+In this version the bridge puts one lease on each configuration. That is its own rule: on 2 January 2027, 30 machines
+ran at once on one configuration, and the service refused none. Without `--compute-configuration` a start takes the
+first configuration of the profile without one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is
+free, `--add-configuration` creates one more and prepares its image. A configuration stays until you delete it, so the
+bridge never adds one without this option.
 
 A fault of the moment, such as a server error, a lost connection, WinError 10035 or a partial list of computers, is
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
@@ -2788,6 +2921,15 @@ For matching failures within three minutes, `compute ssh`, `compute check` and `
 Connection failures can come from the network of this PC or the service.
 The message gives the last good contact and a time to try again. A key refusal or an expired lease still gets its own explanation.
 
+The lease timer samples the fields used for renewal about hourly. Per account it can also make three read-only
+checks per rolling day, plus three for failed renewals or confirmation. Matching observations at least 15 minutes apart
+confirm an address, RPC, field or TLS change. A proxy-route TLS failure leaves the origin certificate unconfirmed.
+Read the confirmed evidence in `doctor`, `compute top` and `compute list`. JSON and MCP inventory include
+`service_drift` with the expected and observed values. The events feed records `service.contract_changed` and
+`service.contract_restored` once per transition.
+The timer sends credentials only to the configured endpoint. It records a redirect as evidence and never adopts its destination.
+An expired sign-in, lost connection or temporary service failure does not establish a contract change. Commands read local findings.
+
 Repeated portal checks reuse the existing portal keeper. They start one if it is missing.
 
 The port of a machine can be another one after a new disk. Keep no copy of it in your own programs, and use NAME.dbr.
@@ -2796,7 +2938,8 @@ share for another PC has a port of its own, which stays the same after a restart
 
 ### How compute configurations are built
 
-One compute configuration holds one lease, so several machines need as many configurations. To make six more:
+The bridge puts one lease on each compute configuration, so with this version several machines need as many
+configurations. To make six more:
 
 ```sh
 dot_bridge configuration create --count 6
@@ -2889,6 +3032,26 @@ Other controllers check the same mark before each request. During the window the
 
 Job lists, worker polls and program repair also skip the quiet machine. A machine call can report `lease_quiet`. Retry after the quiet deadline. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
+Before switching off, run `dot_bridge compute away --until 2027-01-01T08:00Z` or omit `--until` for the longest grants alone. Give an ISO date and time, local unless you add an offset. The final line shows the earliest confirmed end in local time. Exit 1 means a renewal failed or a grant misses the target. An unchanged verified grant that covers an explicit target satisfies the check. Check the individual UTC ends with `--json`. This includes running compute leases without keep in every profile. Leases already ending or being replaced are flagged. Nothing is stopped. Copy work before expiry, including outputs. The check visits each machine briefly unless quiet and reports incomplete searches and pending updates. MCP `compute_away` covers visible leases of the calling profile. HTTP omits local update details and file lists.
+
+To try a real gap, `dot_bridge compute away --test 10m` pauses renewals on this PC for ten minutes, waits and prints the `compute back` report for that interval. Use `--json` for the same records. MCP `compute_away` with `test` pauses only visible leases of this profile. A test makes no extension. Leases can expire, so save work first. An already dispatched renewal can still arrive. Cancelling the MCP request releases its pause. The timer also resumes renewal when the test process exits, the PC restarts, or the requested interval ends. Only the leases that the command found at its start are paused. A machine made during the test is renewed as always. Use a timer from this release for the test.
+
+On Windows, use your own shutdown shortcut or a scheduled task before your usual shutdown time. Run it as the signed-in lease owner while the network is still up. For a windowless shortcut save these lines as `away.vbs` and point the shortcut at `wscript.exe` with the quoted script path as its argument. Use the full installed launcher path if it is outside PATH. The script waits for the check and only offers shutdown after a successful renewal. Set your actual return time. Run the command in a terminal first to check for unsaved work.
+
+```vbscript
+Set shell = CreateObject("WScript.Shell")
+result = shell.Run("dot_bridge.exe compute away --until 2027-01-01T08:00", 0, True)
+If result = 0 Then
+  If MsgBox("Work saved and ready to shut down?", vbYesNo) = vbYes Then shell.Run "shutdown.exe /s /t 0", 0, False
+Else
+  MsgBox "Run compute away in a terminal and check lease ends before shutdown."
+End If
+```
+
+The timer saves one small mark per profile when a lease or a grant changes, and otherwise once a minute. So the gap can have begun a little later than the report says: `since_within_seconds` names the most, 65 seconds. After a gap of more than three timer intervals, the mark keeps the last look before the gap even when the timer starts automatically at sign-in.
+
+On return, `dot_bridge compute back` reads the records, the service and available job receipts. Use `--json` for each machine or MCP `compute_back` for visible leases. A longer grant without a matching local renewal indicates renewal elsewhere. A confirmed deletion or release time may be later than the actual loss. Unreachable disks cannot tell you job exits. Without a timer mark the start is unknown and all available job ends are shown. This check does not renew or repair anything.
+
 Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. If the end does not move, the reason is `lease_at_most` with exit 0, or `lease_not_extended` with exit 1. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
 
 At worker start, the bridge installs the pinned private client if discovery finds no usable client.
@@ -2939,6 +3102,7 @@ A fresh invocation
 without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
 returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
 and reserves the ID even when a refusal or an interruption prevents the launch. Such a receipt can exist without a listed job.
+A setup script that the lease replaced with a newer one before its start answers `setup_superseded` and never starts.
 
 On `start_unconfirmed`, inspect the job list on the original lease and profile before starting more work.
 Over HTTP MCP, use the suggested `compute_job` list call in the same session. Ask the gateway operator for steps that need local access.
@@ -2959,6 +3123,88 @@ On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds 
 the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
 If the saved offset is unreadable, damaged or past the end of the log, stderr says so and the log starts at byte zero.
 If another program holds the file, the bridge tries for about two seconds after it has printed the log. Then stderr says that the offset was not saved, and the next read can repeat text.
+
+### Machine files
+
+Save this as `build.toml` to install one package.
+
+```toml
+version = 1
+[system]
+packages = ["ripgrep"]
+```
+
+Check it with `dot_bridge compute spec check build.toml`. Preview the new lease with
+`dot_bridge compute up dev --spec build.toml --dry-run`, then omit `--dry-run` to allocate.
+A bare name selects a TOML file in the profile's `.dot_bridge/specs/` directory.
+`dot_bridge compute spec list` lists those names. Explicit allocation flags win over the file.
+An existing `--setup` script runs before the machine-file job.
+
+This example also configures a checkout. Replace the example remote and supply a local
+`project.env` with ordinary settings alongside the TOML file.
+
+```toml
+version = 1
+
+[machine]
+size = "4v24g53d"
+ttl = "2h"
+
+[system]
+packages = ["git", "ripgrep"]
+limits = { nofile = 65536 }
+
+[git]
+name = "Project contributors"
+email = "dev@example.invalid"
+
+[[file]]
+from = "project.env"
+to = "/workspace/project.env"
+mode = "0640"
+
+[[repo]]
+url = "https://example.invalid/project.git"
+path = "/workspace/project"
+ref = "main"
+hooks = ".githooks"
+setup = "make bootstrap"
+proof = "test -f .bootstrap-complete"
+
+[[step]]
+name = "smoke"
+cwd = "/workspace/project"
+run = "make smoke && touch /workspace/smoke-passed"
+proof = "test -f /workspace/smoke-passed"
+timeout = "5m"
+
+[note]
+purpose = "Build and test the project"
+rules = "Keep release artifacts under /workspace/outputs"
+```
+
+`dot_bridge compute spec show dev` shows the saved definition, the explicit allocation options
+and whether the source or an included file has changed. `dot_bridge compute apply dev --dry-run`
+checks the guest and skips user shell proofs. Ordinary apply executes those proofs. Use only machine files you trust. Run
+`dot_bridge compute apply dev` to apply the verified inputs or the saved copy if the source is absent.
+Print a reusable TOML definition with `dot_bridge compute spec show dev --file`, and redirect it to a file, while the
+profile still has the lease record. Included files travel as base64 in each file table and receive the same input checks.
+After editing a file, review its inputs and select it again with `dot_bridge compute apply dev --spec build.toml`. Select one part with `dot_bridge compute apply dev --only "step smoke"`.
+A command runs as long as it needs. A step or repository can set `timeout` for its setup and proof.
+The keeper verifies machine input through an unnamed file before starting. A disconnect leaves no staging directory.
+The keeper continues after a disconnect. Lines over 64 KiB are omitted from the job log.
+A service that outlives setup writes redacted output to service-output.log in its job directory. To choose a different log, use
+`nohup ./server </dev/null >server.log 2>&1 &`. A failed part leaves the lease available and exits 1.
+For a step without a proof, the guest remembers successful completion of that definition.
+Give a step an observable proof if its command can be interrupted after its effects take place.
+
+Shebang scripts with a CRLF interpreter line are deployed with Unix line endings. Other files retain their bytes.
+When apply replaces a guest file it keeps the displaced version at `NAME.before-dot-bridge`, adding a number if needed.
+Replacing an existing file requires Linux atomic rename exchange support on the destination filesystem.
+Guest paths resolve from `/workspace`. The README at `/workspace/MACHINE.md` preserves an existing file.
+`dot_bridge compute spec from dev` prints reusable TOML. Redirect it to a file to keep the result.
+Comments identify observations the exporter could not make. Allocation options describe a new
+lease. Use a new name to change its allocation. Version 1 reserves secrets and replacement carry paths.
 
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
@@ -3141,6 +3387,10 @@ $names = ($reply | ConvertFrom-Json).given_out
    A silent source, an incompatible lease timer or an unverified setup can also stop the purchase.
    Guests need login-time exchange recovery. The bridge checks tailnet access before purchase.
 
+   To run a local setup script after copying the workspace and before the trial and name transfer, add
+   `--setup FILE` and optionally `--setup-timeout 10m`. A failed setup leaves the name on the source.
+   Resume with the reported command after correcting a confirmed failure. A new replacement runs setup only when requested.
+
    Run `dot_bridge compute replace NAME --yes` to start four candidates of the same kind.
    The bridge measures them and keeps the best qualifying machine. If none qualifies, the original keeps its name.
    For a slow processor it requires 20 percent less CPU time. For slow downloads it requires 25 percent more throughput.
@@ -3309,6 +3559,9 @@ command running there. The first line says which way the copy takes, and the las
 | `rendezvous` | The rendezvous Worker. It is the next way if the relay does not start. | The configured operator store on the PC |
 | `pc` | Through this PC, with at most two streams. It is slow and never chosen by itself. | SSH forwarding on both machines |
 
+With `--via rendezvous`, the receiver asks for several batches at once. As it verifies each batch it requests
+another, keeping the sender within the relay's buffer limits.
+
 For the relay, the source machine makes the pairs.
 A new pair can use both the relay and a public DERP server.
 The transfer can continue over either one if the other goes away.
@@ -3394,6 +3647,12 @@ portal explicitly.
 
 The first bulk connection uses the admitted lease's remaining lifetime to mint a Worker lease. The operator's DPAPI
 store is under %USERPROFILE%/.dbr-rendezvous/state. RDV_STATE_DIR overrides it.
+For SSH and copy, the PC tries once more after HTTP 503, a connection break or a timeout while creating the lease.
+The first attempt has up to five seconds and the second one up to 30, within the remaining setup time.
+If no answer came, the Worker may have made a lease that nobody can use. The PC notes each request before it is sent,
+and the operator's `revoke-all` names the ones without an answer and when they end at the latest.
+If the PC loses its connection while waiting for a partner, it redials the same lease within the original wait.
+On a direct connection it tries another address when DNS offers one.
 
 RDV_WORKER=v0100 selects protocol 2 and the frozen Worker. The default build supports RDV_COALESCE=0 and
 RDV_PROXY_DETACH=0 on the PC, -linger-park and -no-ready-cap on the guest, and READY_MS=0 on the Worker. A Worker
@@ -3498,6 +3757,11 @@ else is reported and never refuses: `advice` in status has one line for each par
 and tool_checks has each program, with `attested` for the one from the image. Attach needs tmux in the guest and
 says so when it is missing.
 
+For the first verified SSH login, run `dot_bridge compute up dev --usable`. The command returns the handle and
+the certified route while a process on this PC finishes admission. An ordinary start waits for READY.
+`compute status` shows `usable_seconds` and `ready_seconds` from allocation. A later failed check appears in
+status, in the machine state in `compute top`, and as a `lease.checks_failed` event.
+
 **What a guest brings.** Ubuntu with git, Docker, Podman, Python 3, Node.js, a C and C++ compiler, make, curl, jq, rsync and
 tmux. It has no `rg`, `gh`, `uv`, Codex or Claude Code. `sudo apt-get install -y ripgrep gh` adds the first two. Programs
 stay on its disk until the lease ends. To set up each new machine the same way, keep one script on the PC:
@@ -3508,6 +3772,21 @@ dot_bridge compute up dev --setup ./setup-tools.sh
 
 When the lease is ready, the bridge runs the script as the job `setup`. It uses the `#!` interpreter of the script, or `sh`.
 It shows the output and waits for the exit code. If the script fails on a single lease, the command exits with 1 and keeps the lease.
+
+To run a program on this PC when a lease is admitted or a replacement completes, configure the program and
+its arguments in the profile’s `config.toml`.
+
+```toml
+[dot_bridge.compute]
+after_up = ["lease-notify", "up"]
+after_replace = ["lease-notify", "replace"]
+```
+
+Each program reads one JSON line containing `name`, `old_handle` (null for a start), `new_handle`, `profile`,
+`group`, and `ways` (the verified route names). Use an executable that accepts stdin directly. A program
+runs as long as it needs. The command waits for it and says each minute how long it has run. The lease timer does
+not wait, so renewals go on. `program_timeout = "10m"` in the same table sets a limit. A failure adds a warning to
+the answer and the lease status. The lease stays available.
 
 When you recover a run, the bridge can report its saved exit code even after the machine removes the output.
 Use `dot_bridge compute up --resume LEASE --setup FILE` for one lease or `dot_bridge compute up --continue LIST` for a fleet.
@@ -3591,6 +3870,17 @@ On one guest with podnet beta.32, `out` was faster for one large download.
 A single 25 MB download reached 35 to 56 MB/s on `out`.
 WARP reached 10 to 11 MB/s on one stream and 41 to 43 MB/s downloading 1 GB across 16 streams.
 
+Both routes in turns on 1 January 2027, the middle of four rounds. This is one guest on one evening:
+
+| Work | `out` | `warp` |
+| --- | --- | --- |
+| Login from the PC | 5.2 s | 5.3 s |
+| Small HTTPS request | 200 ms | 215 ms |
+| `git clone` of cpython at depth 1 | 9.4 s | 7.8 s |
+| `pip install` of jupyterlab | 41.7 s | 42.2 s |
+| 240 MB in one download | 49 MB/s | 9 MB/s |
+| 240 MB in 8 parallel downloads | 45 MB/s | 34 MB/s |
+
 For a new guest, run `dot_bridge compute up dev --via warp`. WARP carries TCP, UDP and DNS through a tunnel.
 On this route, TLS stays intact between the guest and the destination. The platform proxy cannot read the headers or body.
 Podnet uses its relay behind the proxy and keeps the WARP device across restarts.
@@ -3605,6 +3895,7 @@ This guest does not trust the proxy certificate. With `--via out`, `--no-fallbac
 
 Set `guest_fallback = false` in the same table to disable fallback for new guests.
 A guest without fallback that runs is not ended when its way fails. Its status says offline, and its router is tried again.
+While its router is down the supervisor spaces retries farther apart with a random delay. Between retries it checks the configured proxy every 10 to 15 seconds. A TCP connection starts another attempt immediately.
 This version restarts a guest on the QEMU kernel to give it a new router.
 
 If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
@@ -3699,7 +3990,8 @@ to override it for one lease.
 
 Use one number with one unit from `30m` through `330m`. A later `keep` keeps the
 lead of the lease until `--off`. A wrong `keep_lead` in the file is not used: 3 hours apply, and status, top and
-doctor show a warning. `extend --all` lists an ending, replaced or expired lease as skipped.
+doctor show a warning. If the stored end of a keep is damaged, the lease is renewed until `--off`, and status and top
+name the repair. `extend --all` lists an ending, replaced or expired lease as skipped.
 
 ### Lease expiry warnings
 
@@ -3755,6 +4047,86 @@ AGE also tells since when it runs, as in `2d4h, up 3h55m`. In JSON that is `plat
 network, and below the table the reasons to act before one fails. It reads what the lease timers stored and needs no
 sign-in. `--this-profile` leaves out the other profiles, `--watch` shows it again every 10 seconds, and `--json` has
 the same keys for each lease, with `null` for an unknown value.
+
+### Compute health
+
+Run `dot_bridge compute health` to check the last observations across profiles on this PC. Exit 0 means every
+profile was readable and there are no faults. Exit 1 means a lease or this installation needs attention. Exit 2
+means a record could not be read, even if other faults were found. Remarks include local process memory usage.
+Use `--json` to read the profile, cause, observation time and repair arguments for each fault.
+A null timestamp means the record has no time for that observation. A null repair command means a person must act.
+
+```json
+{"schema":"compute-health/1","at":"2026-01-01T12:00:00Z","ok":true,"faults":[],"remarks":[{"code":"local_memory","rss_bytes":10485760,"text":"Local bridge processes use 10 MiB of resident memory."}],"unread":[],"counts":{"machines":0,"profiles":1,"faults":0,"unread":0},"oldest_visit":null}
+```
+
+| Fault code | What to do |
+|---|---|
+| `notification_failed` | Check the on_fault program in config.toml and run it with a sample notification. |
+| `timer_missing` | The lease timer is stopped. Run `dot_bridge compute autostart check`. |
+| `timer_stale` | The running timer missed its visits. Run `dot_bridge compute autostart check`. |
+| `autostart_off` | Automatic timer restart is disabled. Run `dot_bridge compute autostart enable`. |
+| `ends_soon` | The grant ends soon. Choose whether to keep the lease or save its outputs. |
+| `renewal_failed` | The last renewal failed. Run `dot_bridge compute extend NAME --ttl 1h`. |
+| `lost` | Contact was lost. Check the machine and recover its outputs when it returns. |
+| `new_disk` | The disk identity changed. Check saved outputs before retiring the machine. |
+| `lease_unfit` | The machine failed its fitness checks. Run `dot_bridge compute replace NAME --yes`. |
+| `replaced` | Another machine has this identity. Verify its owner before reconnecting. |
+| `start_incomplete` | Start did not finish. Run `dot_bridge compute up --resume NAME`. |
+| `down_incomplete` | Retirement did not finish. Run `dot_bridge compute reap NAME`. |
+| `disk_high` | Free disk space or move files off the machine. |
+| `host_disk_high` | Delete unused files to free space in the host container. |
+| `disk_filling` | Stop the growing writer or move its files. |
+| `memory_high` | Stop or reduce the largest memory consumer. |
+| `processes_high` | End surplus processes on the machine. |
+| `relay_down` | The portal relay failed to start. Run `dot_bridge compute up --resume NAME`. |
+| `no_answer` | The machine missed repeated visits. Check its load and available space. |
+| `timer_hindered` | Inspect the reported timer failure and resolve its cause. |
+| `replacement_old` | Inspect the old machine and save remaining outputs before retirement. |
+| `signin_ended` | Sign in again for this profile. |
+| `signin_ending` | Renew this profile's sign-in before its grant needs renewal. |
+| `traffic_readable` | A guest that asked for WARP has readable traffic. Traffic is readable. Configure an encrypted route before sending private data. |
+| `contract_changed` | The service answers a renewal in another way than this version expects. |
+| `publication_deferred` | Close the programs holding the previous launchers so publication can finish. |
+
+To receive changes, set `on_fault = ["program", "arg"]` under `[dot_bridge.compute]` in the profile's
+`config.toml`. While the lease timer runs, it checks for changes at most once a minute and sends each observed
+transition as one JSON line on standard input. A transition is claimed before the program starts. A crash
+between the claim and delivery can lose the notification. Use `compute health` for the current state. The line contains the fault fields and a `state` of `begun` or `ended`. Handles and private paths are
+redacted. Read the full repair arguments with `compute health --json` in the affected profile. The timer remembers
+previous observations across restarts. It runs the argument list directly, one program after the other, and each as long as it needs.
+`compute health` has a remark while one runs. `program_timeout = "10m"` beside `on_fault` sets a limit.
+
+### Compute history
+
+Run `dot_bridge compute history dev --since 30d --markdown` for a table covering any lease that used the
+name dev and was active during the last 30 days. Omit the name to include every lease. Each profile retains
+up to 5,000 rows. History starts with leases present at installation. An end reason of `unknown` means the
+records do not establish what ended the lease. Use `--show-ids` to include handles.
+
+```json
+{"machines":[]}
+```
+
+### Compute find
+
+Run `dot_bridge compute find nightly builds --json` to search current and former names, notes, profiles,
+processors and sizes. Every word must match. Current leases and registered machines come first. Exit 1
+means nothing matched.
+
+```json
+{"machines":[{"names":["builder"],"kind":"machine","active":true,"profile":"default","ended":null,"processor":null,"size":null,"purpose":"nightly builds","rules":null,"guide":null}]}
+```
+
+### Compute note
+
+Run `dot_bridge compute note dev "nightly builds"` to set the purpose of dev. Use `--purpose`, `--rules`,
+or `--guide` to update individual fields. Read a note by omitting the text. Add `--machine` to address a
+registered host. Notes on a lease pass to its replacement.
+
+```json
+{"name":"dev","purpose":"nightly builds"}
+```
 
 To label a lease in this profile, run `dot_bridge compute assign LEASE "build team"`. The label appears in
 `compute top` and grants no access. Remove it with `dot_bridge compute assign LEASE --clear`.
@@ -3882,8 +4254,7 @@ The group door accepts up to 64 connections per lease. `ControlMaster` of OpenSS
 Both login tries share 12 seconds. If neither answers, ssh names the slower way through this PC:
 `scp -3 box1.dbr:FILE box2.dbr:FILE`, with the names of `compute ssh-config`. That needs no group and no relay.
 
-The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
-check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
+The first `compute up` registers a check in the user's scheduler and reports registration at the end. The check uses a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
@@ -3988,7 +4359,7 @@ them the small files first. Exceeding these general limits makes the save partia
 
 Restore applies selected Git settings for identity, branches, remotes, fetch, pull and push.
 SSH usernames are allowed. By default, save excludes HTTP URLs with login details or query strings and remote URLs containing passwords.
-Excluded settings make the save partial. Use `--include-credentials` only if the destination can hold secrets.
+The receipt counts withheld setting values as routine exclusions. Use `--include-credentials` only if the destination can hold secrets.
 Other custom settings stay under `patches/REPOSITORY/.saved` for inspection.
 
 A completed save with routine exclusions reports
@@ -4233,6 +4604,8 @@ TOOL_GROUPS = (
             "compute_job",
             "compute_push",
             "compute_pull",
+            "compute_back",
+            "compute_away",
             "compute_extend",
             *(("compute_clone",) if compute_clone.OFFERED else ()),
             *(("compute_replace",) if compute_replace_gate.OFFERED else ()),

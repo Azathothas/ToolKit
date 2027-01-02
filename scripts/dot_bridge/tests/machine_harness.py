@@ -55,8 +55,9 @@ def copy(source, sink, close):
     except OSError: pass
     finally: close()
 if forward:
-    server = socket.socket()
-    try: server.bind((forward[0], int(forward[1])))
+    # The supervisor draws its port from a range in which other test programs have reserved theirs (ports.py).
+    server, twin = socket.socket(), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try: twin.bind((forward[0], int(forward[1]))); server.bind((forward[0], int(forward[1])))
     except OSError:
         print("Error: remote port forwarding failed", file=sys.stderr); sys.exit(255)
     server.listen(64)

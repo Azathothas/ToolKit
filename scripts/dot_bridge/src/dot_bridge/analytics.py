@@ -694,7 +694,8 @@ def _ledger_diagnostic(item, *, emit=True):
     if emit and fields.get("error_stage"):
         refusal = fields.get("error_stage") == "validation"
         log.log(
-            logging.DEBUG if refusal else logging.WARNING,
+            # The row for the repeats of a refusal has the count. Its line was written for the first one.
+            logging.DEBUG if refusal or item.get("repeats") else logging.WARNING,
             "worker %s correlation_id=%s stage=%s code=%s upstream=%s detail=%s reason=%s",
             "refusal" if refusal else "failure",
             fields.get("correlation_id"),

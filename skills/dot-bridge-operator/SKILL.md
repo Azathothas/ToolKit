@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=3ff96e1a887a84c7beb114e59fca4f47286b87a9760df3007c814db57968ac62 -->
+<!-- bridge-sha256: PinnedSha256=725b4335c42406d6f5df44815fde0eeead08de1120da3875dcb9419f99ae1d75 -->
 
 # dot-bridge-operator
 
@@ -11,11 +11,11 @@ Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose
 
 Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.6#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script. From its folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.6`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
+For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.7#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script. From its folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.7`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
 
 Upgrading from 0.2.2 requires Git or the verified `install.ps1`. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
 
-For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.6/scripts/dot_bridge/README.md#install).
+For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.7/scripts/dot_bridge/README.md#install).
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -269,8 +269,39 @@ The gateway holds a streaming request while the limit lasts. Protocol events kee
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
 After the limit ends, the waiting requests continue in order, one per second.
 
+A pool that should go on when its Dot credits are used up takes `--codex-fallback-model`. Everything else takes a credit
+order: Codex first, another order for one model, a gateway without a pool, or a cap for one run. One gateway uses one of the two.
+
+For worker requests, start with `dot_bridge serve --credits dot,codex --allow-codex-credits` and your usual authentication options.
+Use `--credits-for MODEL=codex,dot` to reverse the order for one resolved model. Repeat for more models.
+A single credit (`dot` or `codex`) pins a model. To name a different model on the second credit,
+use `--credits-for MODEL=dot,codex:OTHERMODEL`. An unavailable target leaves the original credit selected.
+Managed gateways use `gateway start --credit-order dot,codex --allow-codex-credits`.
+An order containing `codex` requires fresh permission at startup. Pools also need open places from
+`gateway share set --codex --max N`. Keep legacy `--codex-model` assignments separate from ordered routing.
+
+The gateway tries eligible accounts on the first credit before the next credit. It can change after
+a typed usage refusal before output when the client supplied the complete portable history.
+Send the transcript with each turn. A previous response ID alone cannot move between accounts.
+No message is paid by both kinds of credits. If its answer was lost, or its turn may have done anything, it stays with the
+credits that took it, also after a restart and for other gateways of the profile. Send the same request again for the
+original answer, or check what was done and send the task in other words. A message with a conversation ID keeps its
+credits for seven days, another one for an hour and the time that a turn may take.
+
+The gateway knows a repeat by its `Idempotency-Key`, its turn ID or a request ID of its own. Codex sends a turn ID. Without
+one of them, two programs that send the same message at the same moment can start two turns, and both are paid. So can a
+client that breaks off an answer and sends it again. The same words sent again directly after an answer can be refused
+once. The next try works.
+When both credits are limited, a streaming request can wait for either one. The next turn checks the preferred credit again.
+
+Use `--codex-cap TOKENS` for a run. Completed turns report the tokens. Already admitted work can exceed the cap.
+With `--codex-cap PERCENT%`, either the five-hour or weekly usage reading can close admission.
+Missing measurements close capped admission. Check `credit_order` in `gateway status` and group usage with
+`usage --by payer`. A switch writes a `credit_change` access event and a `gateway.credit_change` journal event.
+
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
-Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request.
+Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request, or a number of seconds from 2 for a
+shorter wait.
 Zero gives the refusal at once.
 
 A named reset after the end of the wait also gives the refusal at once.
@@ -302,8 +333,11 @@ Check `signed_out_members` in `/healthz` on loopback for the member positions. `
 
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
 The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
-Used tokens include cached input. The usual limit is the median total at this profile's retained refusals,
-or a 500 million token fallback. The empty-time estimate uses measured usage in the trailing hour.
+Used tokens include cached input. The service names no size. The estimate takes the median of the windows that it served this
+profile up to a retained refusal, or a 500 million token fallback. Real windows differ by about a fifth. The time at
+which the window is full counts the measured use of the last hour as a whole hour, so it comes too late for work that
+began a few minutes ago. If a window grows beyond the usual one, there is no such time. After a refusal
+`limit_met` is true and the level is 100 %.
 
 Missing turns and counters affect all estimates. Three operator observations support this rule.
 Quota, the gateway log and `dot_bridge events` warn once at each estimated level of 80% and 95%.
@@ -1068,7 +1102,7 @@ dot_bridge dot mark-read
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--last-read-at LAST_READ_AT` | `optional` | `last read at` |
+| `--last-read-at LAST_READ_AT` | `optional` | `Time in UTC up to which it is read, like 2030-12-31T18:00:00Z (default: now).` |
 
 ### dot upload
 
@@ -1123,7 +1157,7 @@ dot_bridge dot threads
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
 | `--thread-id THREAD_ID` | `optional` | `Reverse-lookup Dot by thread id.` |
-| `--root-only` | `optional` | `root only` |
+| `--root-only` | `optional` | `Show the one root thread of the Dot and not the list.` |
 | `--start` | `optional` | `start` |
 | `--limit N` | `optional, default 100` | `limit` |
 
@@ -1138,7 +1172,7 @@ dot_bridge dot computers
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--include-cloud` | `optional` | `include cloud` |
+| `--include-cloud` | `optional` | `Also list computers in the cloud, not only linked ones.` |
 | `--action {connect,connect-and-replace,disconnect}` | `optional` | `Attach the computer of --environment-id, attach it in place of the attached ones, or detach it.` |
 | `--environment-id ENVIRONMENT_ID` | `optional` | `environment id` |
 
@@ -1193,7 +1227,7 @@ dot_bridge dot activity
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `dot` |
-| `--topic-id TOPIC_ID` | `optional` | `topic id` |
+| `--topic-id TOPIC_ID` | `optional` | `List the items of this topic. Without it the command lists the topics with their ids.` |
 
 ### dot plugins
 
@@ -1220,7 +1254,7 @@ dot_bridge dot watch
 | `--dot DOT` | `optional` | `dot` |
 | `--route-to-thread ROUTE_TO_THREAD` | `optional` | `Deliver Dot replies into a local Codex thread id.` |
 | `--timeout N` | `optional` | `Stop watching after N seconds.` |
-| `--heartbeat N` | `optional, default 30.0` | `heartbeat` |
+| `--heartbeat N` | `optional, default 30.0` | `Seconds without an event after which one line says that the watch lives (default: 30, 0: never).` |
 | `--max-events N` | `optional` | `max events` |
 
 ### local-work
@@ -1563,7 +1597,7 @@ dot_bridge project reset alpha
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `PROJECT_ID` | `required` | `project id` |
-| `--no-archive-remote` | `optional` | `no archive remote` |
+| `--no-archive-remote` | `optional` | `Forget the session here only. Its thread stays open at the service instead of being archived.` |
 
 ### project archive
 
@@ -1589,7 +1623,7 @@ dot_bridge project gc
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--max-age-hours N` | `optional, default 168.0` | `max age hours` |
-| `--no-archive-remote` | `optional` | `no archive remote` |
+| `--no-archive-remote` | `optional` | `Forget the session here only. Its thread stays open at the service instead of being archived.` |
 
 ### delegate
 
@@ -1711,15 +1745,23 @@ dot_bridge gateway status --owner-only
 | `--expected-owner EXPECTED_OWNER` | `optional` | `Configure a port move only for the owner_revision returned by gateway status.` |
 | `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Turn route before client overrides: saved mode or worker. worker and room spend Dot credits. subagent spends Codex credits and needs --allow-codex-credits.` |
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
-| `--dot-pool DOT_POOL` | `at most one in group 3` | `Profile pool this profile gateway uses from its next start.` |
-| `--no-dot-pool` | `at most one in group 3` | `Configure single-profile routing.` |
-| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). subagent is refused because Codex credits are never a fallback.` |
-| `--allow-codex-credits` | `optional` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
+| `--codex-fallback-model MODEL` | `at most one in group 3` | `When every pool member is limited, paused or switched off at the service, continue new requests on Codex credits. Uses the same model if Codex has it, otherwise MODEL. Requires --allow-codex-credits.` |
+| `--no-codex-fallback` | `at most one in group 3` | `Turn off pool fallback to Codex credits.` |
+| `--codex-daily-limit N` | `optional` | `Most messages per UTC day that Codex credits answer for --codex-fallback-model, over all gateways of this home. Without it there is no such number, and none takes one away. 0 switches the step off. Each message that Codex answers counts as one, also each separate request of a program, like a title. One message can cost any amount.` |
+| `--codex-model MODEL` | `at most one in group 5, repeatable` | `Configure a pool model billed to Codex. Repeat for more models. Requires --allow-codex-credits.` |
+| `--no-codex-models` | `at most one in group 5` | `Clear the pool's Codex models.` |
+| `--dot-pool DOT_POOL` | `at most one in group 4` | `Profile pool this profile gateway uses from its next start.` |
+| `--no-dot-pool` | `at most one in group 4` | `Configure single-profile routing.` |
+| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). Use --credit-order for usage refusals, or --codex-fallback-model for a pool.` |
+| `--allow-codex-credits` | `optional` | `Allow Codex credits for --mode subagent, an explicit credit order or configured pool routes.` |
 | `--max-body-mib N` | `optional` | `Bridge limit for request bodies in MiB (default 64, range 1-256).` |
 | `--rate-limit-per-minute N` | `optional` | `Bridge limit on requests per minute per principal (default 600).` |
-| `--idle-refresh-days N` | `at most one in group 4` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `at most one in group 4` | `Disable idle refresh.` |
+| `--idle-refresh-days N` | `at most one in group 6` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 6` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--codex-cap TOKENS\|PERCENT` | `optional` | `Stop admitting new ordered Codex turns after this many reported tokens, or when a usage window reaches this percentage. Resets on gateway start.` |
+| `--credit-order ORDER` | `optional` | `Try dot, codex, dot,codex or codex,dot in order on usage refusals. Codex requires --allow-codex-credits.` |
+| `--credits-for MODEL=ORDER` | `optional, repeatable` | `Override the credit order for one model. Repeat for more models. Append :OTHERMODEL to name a replacement on the second credit.` |
 | `--limit-wait SECONDS` | `optional` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model used when the client omits it.` |
@@ -1945,7 +1987,9 @@ dot_bridge exec-recorder
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
-Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` with `--allowed-file-root DIR` adds supervision of work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+Over HTTP, `serve --mcp-tool-set legacy` omits the named workers. Over stdio, `mcp --tool-set full` adds `dot_supervise` when the variable `DOT_BRIDGE_WORKSPACE_ROOT` names an existing folder by its absolute path. It supervises work under that folder. `DOT_BRIDGE_PODMAN=1` lets supervision run tests.
+
+`--allowed-file-root DIR` is the folder of the tools that move files: `dot_upload_file`, `dot_download_file`, `compute_push`, `compute_pull`, `env_push` and `env_pull`. Over stdio it is the working directory by default, and `--disable-file-tools` disables them. A gateway has them only with the option. A server without them lists them with the description `Disabled` and refuses a call with `file_tools_disabled`. `bridge_capabilities` shows the folder in `file_tools`, and `compute_list` in `file_root` with the tool set `compute`.
 
 In the variant names, `credits` means `--allow-codex-credits`, which enables Codex routes. `root` means `--allowed-file-root`, which bounds workspace reads. `files` means `serve --mcp-result-root` on HTTP.
 
@@ -2437,9 +2481,12 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `asb.enums` | `['ADD_USER_MESSAGE_REQUEST_MODE_QUEUE', 'ADD_USER_MESSAGE_REQUEST_MODE_START_IF_IDLE', 'ADD_USER_MESSAGE_REQUEST_MODE_STEER', 'ASK_FOR_APPROVAL_STRING_NEVER', 'ASK_FOR_APPROVAL_STRING_ON_REQUEST', 'IMAGE_DETAIL_AUTO', 'IMAGE_DETAIL_HIGH', 'IMAGE_DETAIL_LOW', 'IMAGE_DETAIL_ORIGINAL', 'REASONING_SUMMARY_STRING2_NONE', 'REASONING_SUMMARY_STRING_AUTO', 'REASONING_SUMMARY_STRING_CONCISE', 'REASONING_SUMMARY_STRING_DETAILED', 'SANDBOX_MODE_DANGER_FULL_ACCESS', 'SANDBOX_MODE_READ_ONLY']` |
 | `asb.headers` | `['account_id', 'fedramp', 'originator', 'product_sku']` |
 | `asb.ignored_notifications` | `('threadStatusChanged', 'threadEnvironmentConnected', 'turnModerationMetadata', 'mcpServerStartupStatusUpdated', 'serverRequestResolved', 'itemReasoningSummaryPartAdded', 'itemReasoningTextDelta', 'itemCommandExecutionOutputDelta', 'threadSettingsUpdated', 'threadStarted', 'threadNameUpdated', 'accountRateLimitsUpdated', 'turnDiffUpdated', 'turnPlanUpdated', 'itemPlanDelta', 'warning', 'configWarning', 'deprecationNotice', 'guardianWarning', 'hookStarted', 'hookCompleted', 'modelVerification', 'modelSafetyBufferingUpdated', 'threadCompacted')` |
+| `asb.lease_end_path` | `leaseExpiresAt` |
+| `asb.lease_running_phase` | `PHASE_RUNNING` |
+| `asb.lease_state_path` | `phase` |
 | `asb.media_fields` | `['detail', 'generation', 'generation_call', 'image', 'tool_image', 'tool_url', 'url']` |
 | `asb.method_prefix` | `/oaiproto.codex_app_server_backend.` |
-| `asb.methods` | `['ADD_USER_MESSAGE', 'ARCHIVE_THREAD', 'ATTACH', 'EXECUTE_COMMAND', 'FORK', 'GET_THREAD_EXECUTION_STATE', 'INTERRUPT_TURN', 'LIST_ITEMS', 'LIST_MODELS', 'LIST_THREADS', 'LIST_TURNS', 'PREWARM', 'READ_ADMISSION_POLICY', 'READ_DIRECTORY', 'READ_ENVIRONMENT_INFO', 'READ_ENVIRONMENT_STATUSES', 'READ_FILE', 'READ_RATE_LIMITS', 'READ_THREAD', 'RESPOND_SERVER_REQUEST', 'RESUME', 'UPDATE_CONFIG', 'UPDATE_THREAD_SETTINGS', 'WRITE_FILE']` |
+| `asb.methods` | `['ADD_USER_MESSAGE', 'ARCHIVE_THREAD', 'ATTACH', 'EXECUTE_COMMAND', 'FORK', 'GET_THREAD_EXECUTION_STATE', 'INTERRUPT_TURN', 'LIST_ITEMS', 'LIST_MODELS', 'LIST_THREADS', 'LIST_TURNS', 'PREWARM', 'READ_ADMISSION_POLICY', 'READ_DIRECTORY', 'READ_ENVIRONMENT_INFO', 'READ_ENVIRONMENT_SPEC', 'READ_ENVIRONMENT_STATUSES', 'READ_FILE', 'READ_RATE_LIMITS', 'READ_THREAD', 'RESPOND_SERVER_REQUEST', 'RESUME', 'RESUME_MANAGED_ENVIRONMENT', 'UPDATE_CONFIG', 'UPDATE_THREAD_SETTINGS', 'WRITE_FILE']` |
 | `asb.notifications` | `['error', 'itemAgentMessageDelta', 'itemCompleted', 'itemReasoningSummaryTextDelta', 'itemStarted', 'modelRerouted', 'rawResponseItemCompleted', 'threadArchived', 'threadClosed', 'threadDeleted', 'threadTokenUsageUpdated', 'turnCompleted', 'turnStarted']` |
 | `asb.originator` | `Codex Desktop` |
 | `asb.prewarm_label_fields` | `['client_metadata', 'product_metadata', 'service_name']` |
@@ -2943,12 +2990,14 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
+| `D/env/away-test.json` | `Workers and cloud` | `compute_away` | `Temporary renewal pause with an automatic end for compute away --test` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
 | `D/env/compute-replace-batch.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `The pinned selection for an unfit batch.` |
 | `D/env/compute-replace-claims.lock` | `Workers and cloud` | `compute_replace_plan` | `Serialize selection of overlapping lease handles before purchase.` |
 | `D/env/compute-replace-members/{id}.json` | `Workers and cloud` | `compute_replace_plan` | `The journal for one source in an unfit batch.` |
 | `D/env/compute-replace-{digest}.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `The named replacement and its operation lock.` |
 | `D/env/compute-replace.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `One explicit replacement batch, its immutable lease handles, current step and verified copy receipts.` |
+| `D/env/compute-timer.restart` | `Workers and cloud` | `compute_maintenance` | `Restart request addressed to one timer incarnation and its affected generations.` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
 | `D/env/ended/{handle}` | `Workers and cloud` | `compute_revive` | `The open looks of the lease timer at a machine that was ended. Removed after the last look.` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
@@ -2956,14 +3005,21 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
+| `D/env/env-{handle}.{first\|cut}.lock` | `Workers and cloud` | `compute_record` | `Held by a command of the user while it waits for the lease timer. cut also ends a copy of the outputs` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
+| `D/env/fault-program-error.json` | `Workers and cloud` | `compute_notify` | `Last notification program failure or timeout.` |
+| `D/env/fault-scan-error.json` | `Workers and cloud` | `compute_notify` | `Failure of the latest notification scan.` |
+| `D/env/fault-transitions.json` | `Workers and cloud` | `compute_notify` | `Faults announced by this profile's timer.` |
+| `D/env/fault-{transitions\|delivery}.lock` | `Workers and cloud` | `compute_notify` | `Serialize fault observations and delivery across timer restarts.` |
+| `D/env/history/{digest}.json` | `Sessions and reporting` | `compute_history` | `Private lease names, notes, assignments, resource observations and end reasons. Up to 5,000 rows.` |
+| `D/env/last-look.json` | `Workers and cloud` | `compute_maintenance` | `Last timer pass and pre-gap grants for compute back` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |
 | `D/env/{handle}.renewal-warning` | `Workers and cloud` | `lease_space` | `Empty. The PC had no space to record a renewal, and commands warn until the next one is stored.` |
 | `D/env/{handle}.replacement-grant.lock` | `Workers and cloud` | `compute_replace_old` | `Serialize recovery grant decisions between the timer and handover.` |
 | `D/env/{handle}.{renewal\|ended}.lock` | `Workers and cloud` | `compute_revive` | `A renewal that is being sent, and one look at an ended machine at a time.` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. events-route.jsonl and events-route.1 record route changes, revived leases and lease journal failures. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. events-contract.jsonl and events-contract.1 record renewal contract changes and recoveries, with service.contract_*.stamp for duplicate suppression. events-route.jsonl and events-route.1 record route changes, revived leases and lease journal failures. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fitness-outbox/{prepare.json,*.ready,sender.lock}` | `Local changes` | `fitness_delivery` | `Fitness notices between the lease list and their journal. A damaged one is dropped.` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
@@ -3026,6 +3082,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Per-target TLS relay and private server key` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
 | `D/replay/*` | `Setup and client` | `replay` | `Private turn receipts and locks. detached/ indexes disconnected turns. *.index.lock protects index changes.` |
+| `D/reservation-looks.json` | `Workers and cloud` | `reservations` | `When compute list or doctor last asked the service about a reservation whose owner is gone.` |
 | `D/restart-{generation}` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Request to replace this serving generation` |
 | `D/restart-{port}.json` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Port, supervisor identity and current serving generation` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
@@ -3040,6 +3097,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/setup-cloud.json` | `Setup and client` | `install_mcp` | `Cloud setup stamp` |
 | `D/setup-cloud.lock` | `Setup and client` | `install_mcp` | `Background setup serialization` |
 | `D/setup.lock` | `Setup and client` | `install_mcp` | `Configuration updates` |
+| `D/specs/{name}.toml` | `Workers and cloud` | `compute_spec` | `Named machine file for compute up and apply.` |
 | `D/stop-{instance}` | `Managed gateway, remote plan and logs` | `gateway` | `Stop signal` |
 | `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
 | `D/tailnet/left/{handle}.json` | `Tailnet` | `direct_tailnet` | `A node that tailnet reap still has to delete` |
@@ -3196,6 +3254,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
 | `~/.dot_bridge/compute/{account}/made-configurations/{hash}` | `Workers and cloud` | `cloud_worker_env` | `Record that this computer made a configuration. Only such a one is updated or deleted` |
+| `~/.dot_bridge/compute/{account}/service-contract.json[.lock]` | `Workers and cloud` | `service_drift` | `Read-only probe budget, pending observations and confirmed renewal contract changes` |
 | `~/.dot_bridge/compute/{account}/start-{hash}.lock` | `Workers and cloud` | `compute_configurations` | `Reserve a configuration by name from publication through the first start` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
@@ -3297,6 +3356,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `file_output_disabled` | `agent_spec` | `save_to and export_artifacts require serve --mcp-result-root DIR. Use extract_files for client-side files.` |
 | `file_purpose` | `artifacts` | `Use user_data or vision for images.` |
 | `file_store_full` | `artifacts` | `Delete unused files or wait for expiry.` |
+| `file_tools_disabled` | `agent_spec` | `This server moves no files. Start it without --disable-file-tools. A gateway needs --allowed-file-root DIR.` |
 | `file_type_mismatch` | `agent_spec` | `The bytes do not match the file extension. Call worker_send to request the correct file in a base64 FILE block.` |
 | `forbidden` | `agent_spec` | `Access denied by the service. Check that this member may use the Dot, project or file named in the call.` |
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |

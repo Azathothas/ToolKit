@@ -19,6 +19,10 @@ POSIX = {
     "compute_clone_packages",
     "compute_clone_group",
     "compute_clone_link",
+    "compute_clone_pause",
+    # Sent to the lease by compute_spec_job and compute_spec_export.
+    "compute_spec_guest",
+    "compute_spec_inventory",
     "replace_repos",
     "env_docker_guest",
     "group_door",
@@ -128,7 +132,7 @@ def protected(call, scope):
         if kw.arg is not None:
             continue
         value = ast.unparse(kw.value)
-        if value in {"BACKGROUND", "QUIET", "terminal_options()"}:
+        if value in {"BACKGROUND", "QUIET", "terminal_options()", "takeover_options()"}:
             return True
         for n in ast.walk(scope):
             if isinstance(n, ast.Assign):
@@ -301,3 +305,34 @@ def test_installer_keeps_the_public_launcher():
     source = (ROOT.parents[1] / "install.ps1").read_text(encoding="utf-8")
     assert "$bridge = Join-Path $bin 'dot_bridge.exe'" in source
     assert "pythonw.exe" not in source.lower()
+
+
+PIPES = {"stdin", "stdout", "stderr", "capture_output", "input"}
+
+
+def silent_starts(source):
+    """Starts without a window that name no pipe: on Windows such a program gets none of ours."""
+    found = []
+    for call in ast.walk(ast.parse(source)):
+        if not isinstance(call, ast.Call) or ast.unparse(call.func).split(".")[-1] not in {"run", "call", "Popen"}:
+            continue
+        flags = {ast.unparse(kw.value) for kw in call.keywords if kw.arg is None}
+        hidden = flags & {"BACKGROUND", "QUIET", "terminal_options()"} or any(
+            kw.arg == "creationflags" and has_flag(kw.value) for kw in call.keywords
+        )
+        others = flags - {"BACKGROUND", "QUIET", "terminal_options()"}  # A dictionary can name them: looked at by hand.
+        if hidden and not others and not PIPES & {kw.arg for kw in call.keywords}:
+            found.append(call.lineno)
+    return found
+
+
+def test_no_program_is_started_silently_without_its_pipes():
+    assert silent_starts("subprocess.call(argv, env=env, **BACKGROUND)") == [1]
+    assert not silent_starts("subprocess.call(argv, stdin=0, stdout=1, stderr=2, **BACKGROUND)")
+    found = {
+        path.relative_to(ROOT).as_posix(): lines
+        for path in ROOT.rglob("*.py")
+        if path.stem not in POSIX and (lines := silent_starts(path.read_text(encoding="utf8")))
+    }
+    found.pop("renewal.py", None)  # held_by_job() asks with a process that never runs an instruction.
+    assert not found, "Name stdin, stdout and stderr, or take windows_console.takeover_options()."

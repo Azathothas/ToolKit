@@ -198,6 +198,8 @@ OWNERS = {
             "compute_job",
             "compute_push",
             "compute_pull",
+            "compute_back",
+            "compute_away",
             "compute_extend",
             *(("compute_clone",) if compute_clone.OFFERED else ()),
             *(("compute_replace",) if compute_replace_gate.OFFERED else ()),
@@ -227,6 +229,12 @@ OWNERS = {
             **({"compute clone": "compute clone dev --dry-run --json"} if compute_clone.OFFERED else {}),
             **({"compute replace": "compute replace dev --json"} if compute_replace_gate.OFFERED else {}),
             "compute up": "compute up dev --ttl 2h --json",
+            "compute apply": "compute apply dev --dry-run",
+            "compute spec": "compute spec list",
+            "compute spec list": "compute spec list",
+            "compute spec show": "compute spec show dev",
+            "compute spec check": "compute spec check build.toml",
+            "compute spec from": "compute spec from dev",
             "compute autostart": "compute autostart status --json",
             "compute connections": "compute connections status --json",
             "compute guest": "compute guest ident LEASE",
@@ -242,10 +250,17 @@ OWNERS = {
             "compute reap": "compute reap LEASE --json",
             "compute repair": "compute repair LEASE --json",
             "compute down": "compute down dev --save",
+            "compute back": "compute back --json",
+            "compute away": "compute away --json",
             "compute extend": "compute extend LEASE --ttl 90m --json",  # Or several names with --to-most.
             "compute quiet": "compute quiet LEASE --until 2027-01-01T12:00Z",
             "compute keep": "compute keep LEASE --for 48h --json",
             "compute list": "compute list --json",
+            "compute reservations": "compute reservations --json",
+            "compute health": "compute health --json",
+            "compute history": "compute history --since 30d --markdown",
+            "compute find": "compute find builds --json",
+            "compute note": 'compute note LEASE --purpose "nightly builds"',
             "compute top": "compute top --json",
             "compute assign": 'compute assign LEASE "build team"',
             "compute each": "compute each -- uptime",
@@ -365,6 +380,8 @@ ARGUMENTS = {
     "compute_job": dict(lease="LEASE", action="start", argv=["make", "test"]),
     "compute_push": dict(lease="LEASE", local="input.txt", remote="work/in.txt"),
     "compute_pull": dict(lease="LEASE", remote="work/out.txt", local="output.txt"),
+    "compute_back": {},
+    "compute_away": {},
     "compute_extend": dict(lease="LEASE", ttl="90m"),
     "compute_replace": dict(lease="LEASE"),
     "compute_clone": dict(lease="LEASE", dry_run=True),
@@ -727,6 +744,9 @@ Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedica
 Expect route echo and billing none. Never register an executable fixture action.
 """
 
+GUIDES["dot-bridge-compute"] += (
+    "\n\nCheck a machine file with `dot_bridge compute spec check build.toml`, then use `dot_bridge compute up dev --spec build.toml` and `dot_bridge compute apply dev`."
+)
 GUIDES["dot-bridge-compute"] += "\n\n" + COMPUTE_ONLY
 
 GUIDES["dot-bridge-compute"] += (

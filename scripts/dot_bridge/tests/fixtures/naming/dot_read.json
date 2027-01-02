@@ -24,11 +24,11 @@
     "content": [
       {
         "type": "text",
-        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument. It takes dot, limit, after, before, around, reply_root_message_id, wait_seconds, profile, include_personal."
       }
     ],
     "structuredContent": {
-      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "error": "Unknown option arguments.unexpected_fixture_argument. It takes dot, limit, after, before, around, reply_root_message_id, wait_seconds, profile, include_personal.",
       "code": "validation_error",
       "error_code": "validation_error"
     },

@@ -43,6 +43,7 @@ from .profile_locks import FileLock
 from .profile_paths import creation_mode, make_directory
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
 from .compute_record import (
+    HandedOver,
     LeaseFileLock,
     LeaseRow,
     WorkLock,
@@ -53,6 +54,7 @@ from .compute_record import (
     quiet_deadline,
     reconcile,
     recorded_settings,
+    unasked,
 )
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
@@ -450,6 +452,12 @@ def _worker_binding(key, row):
     return key, {field: row[field] for field in fields if field in row}
 
 
+def allow(target: str | None, verb: str) -> None:
+    """Before a sign-in is asked for: no sign-in makes this work."""
+    if target == "pc" and verb not in PC_VERBS:
+        raise ValidationError(PC_REFUSAL, code="environment_unsupported")
+
+
 def resolve_target(
     home: Path,
     backend: Any,
@@ -657,8 +665,7 @@ class EnvAccess:
         self.clock = clock
 
     def _allow(self, verb: str) -> None:
-        if self.target.kind == "pc" and verb not in PC_VERBS:
-            raise ValidationError(PC_REFUSAL, code="environment_unsupported")
+        allow(self.target.kind, verb)
 
     def _audited(self, verb: str, fn: Callable[[], dict[str, Any]], **fields: Any) -> dict[str, Any]:
         t0 = self.clock()
@@ -1543,7 +1550,12 @@ def held_slot(home, row, owner, lease):
     from .compute_errors import ConfirmedRefusal
     from .slot_holders import holder as slot_holder
 
+    from .slot_holders import reservation_facts, reservation_text
+
     who, state, command = held_by(owner, lease)
+    label = slot_holder(home, owner, lease["mode"])
+    since = clock_text(lease["created"]) if lease.get("created") else None
+    facts = reservation_facts(home, None, dict(acquired_at=since), label)
     advice = (
         f"Free it with {command}, or name another configuration."
         if command
@@ -1551,9 +1563,9 @@ def held_slot(home, row, owner, lease):
     )
     return ConfirmedRefusal(
         f"{_slot_name(row)} already has a lease: {who}, {state}. This is a rule of the bridge (one lease for each "
-        f"configuration), not a limit of the service. {advice}",
+        f"configuration), not a limit of the service. {advice} " + reservation_text(dict(holder=label, **facts)),
         code="compute_slot_held",
-        details={"reason": "compute_slot_held", "holder": owner, "label": slot_holder(home, owner, lease["mode"])},
+        details={"reason": "compute_slot_held", "holder": owner, "label": label},
     )
 
 
@@ -1563,6 +1575,8 @@ def paused_slot(home, root, row, slot, exc):
     from .slot_holders import shared_holder
 
     if held := slot.holder():
+        from .slot_holders import reservation_facts, reservation_text
+
         label = shared_holder(home, slot.dir, held, member_root=root)
         who = (
             f"{label['handle']} ({label['kind']}, profile {label['profile']})"
@@ -1570,8 +1584,8 @@ def paused_slot(home, root, row, slot, exc):
             else "a holder that no profile of this user confirms"
         )
         return ConfirmedRefusal(
-            f"{_slot_name(row)} is reserved by {who} since {held.get('acquired_at')}. "
-            "Name another configuration or wait for the reservation to clear.",
+            f"{_slot_name(row)} is reserved by {who}. Name another configuration. "
+            + reservation_text(dict(holder=label, **reservation_facts(home, slot, held, label))),
             code="compute_slot_held",
             details={"reason": "compute_slot_held", "label": label},
         )
@@ -1656,8 +1670,12 @@ class Environments:
         root = compute_root(self.home, self.asb)
         if root.name != row["account"]:
             row["account_changed"] = True
+            from .reservations import account_warnings
+
+            warnings = account_warnings(self, root)
+            detail = " ".join(item["detail"] for item in warnings.get("previous_reservations", ()))
             raise BridgeError(
-                "Compute account changed. Restore the original account before running dot_bridge env gc.",
+                "Compute account changed. Restore the original account before running dot_bridge env gc. " + detail,
                 code="environment_unverified",
             )
         row.pop("account_changed", None)
@@ -1878,6 +1896,8 @@ class Environments:
 
             before_write = rows.get(worker)
             save_interval(self.path.parent, worker, before_write, row)
+            from .compute_history import capture
+
             if row is None:
                 rows.pop(worker, None)
             else:
@@ -1932,6 +1952,10 @@ class Environments:
             if row is not None:
                 rows[worker] = for_released_timers(row)
             self._save(rows)
+            if row is None:
+                capture(self.home, worker, before_write, ended=True, rows=rows)
+            else:
+                capture(self.home, worker, row, before=before_write)
             if row is None or (row.get("compute") or {}).get("grant") != previous.get("grant"):
                 from .lease_space import marker
 
@@ -2242,13 +2266,31 @@ class Environments:
         from .compute_draft import undispatched
 
         if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
+            from .slot_holders import reservation_text
+
             raise CloudEnvBusyError(
-                "Managed fork slot busy. Retry after the reported delay or use env start --draft.",
+                "Managed fork slot busy. "
+                + (
+                    reservation_text(busy)
+                    if not row.get("owner")
+                    or (isinstance(busy.get("holder"), dict) and busy["holder"].get("kind") == "worker")
+                    else "Check bridge_capabilities with slot_only=true."
+                ),
                 retry_after=busy["retry_after_s"],
             )
         if row["mode"] == "draft":
             for handle, prior in self.records().items():
                 config = prior.get("environment_config_id")
+                if (
+                    handle != worker
+                    and prior.get("owner")
+                    and prior.get("account") == root.name
+                    and config in candidates
+                ):
+                    from .reservations import recover_dead
+
+                    if recover_dead(self, root, handle, lease=prior):
+                        continue
                 if (
                     handle == worker
                     or prior.get("account") != root.name
@@ -2274,7 +2316,11 @@ class Environments:
             if any("account" not in r for r in rows.values()) or (
                 legacy and (row["mode"] == "fork" or str(legacy.get("session", "")).startswith("env-"))
             ):
-                raise CloudEnvBusyError("Check existing compute leases.", retry_after=120)
+                from .slot_holders import profile_holder, reservation_facts, reservation_text
+
+                label = profile_holder(self.home, legacy or {})
+                info = dict(holder=label, **reservation_facts(self.home, self.legacy_slot, legacy or {}, label))
+                raise CloudEnvBusyError("Check existing compute leases. " + reservation_text(info), retry_after=120)
             retry = None
             blocked = []
             for config in candidates:
@@ -2300,7 +2346,9 @@ class Environments:
                 row["environment_config_id"] = config
                 self._store(worker, row)
                 try:
-                    held = slot.acquire(client="env", session=worker, worker=worker, retiring=previous)
+                    held = slot.acquire(
+                        client="env", session=worker, worker=worker, retiring=previous, profile_home=self.home
+                    )
                     if "compute" in row:
                         row["compute"]["reservation"] = held
                         self._store(worker, row)
@@ -2316,7 +2364,17 @@ class Environments:
             retry = retry or 120
 
             def until(config):
-                return self._busy_until(config, rows, root, row.get("owner"))
+                reason = self._busy_until(config, rows, root, row.get("owner"))
+                if reason and not row.get("owner"):
+                    from .slot_holders import reservation_info, reservation_text
+
+                    try:
+                        info = reservation_info(self.home, root, config)
+                    except BridgeError:
+                        return reason
+                    if info["holder"]["handle"]:
+                        return reason + ". " + reservation_text(info)
+                return reason
 
             if configs:
                 text = draft_refusal(configs, self.home, retry, until)
@@ -2600,6 +2658,8 @@ class Environments:
             if compute_request is not None:
                 if "alias" in compute_request:
                     row["compute"]["alias"] = compute_request["alias"]
+                if "machine_spec" in compute_request:
+                    row["compute"]["machine_spec"] = compute_request["machine_spec"]
                 if digest := compute_request.get("setup_digest"):
                     row["compute"]["setup_requests"] = {
                         digest: {"request_id": secrets.token_hex(16), "phase": "prepared"}
@@ -4053,6 +4113,7 @@ class ManagedRecovery:
 
     def tick(self):
         from .cloud_worker_env import _pending_record, _snapshot_pending
+        from .compute_maintenance import looked_after
 
         self.tasks = {k: t for k, t in self.tasks.items() if t.is_alive()}
         started = []
@@ -4064,12 +4125,13 @@ class ManagedRecovery:
                 return
 
             def run():
+                unasked.set(True)  # In the context of this thread alone.
                 try:
                     if not self.stop.is_set():
                         with request_deadline(time.monotonic() + RECOVERY_BUDGET_S):
                             probe()
-                except Exception:
-                    # A failed read, busy writer or unavailable transport leaves the
+                except (Exception, HandedOver):
+                    # A failed read, a user's command that waits, a busy writer or unavailable transport leaves the
                     # reservation intact. Retry from the current record next tick.
                     return
 
@@ -4144,6 +4206,8 @@ class ManagedRecovery:
                     continue
                 if row.get("approval") and not (row.get("published") or row.get("approval_failed")):
                     continue
+                if looked_after(manager, row):
+                    continue
                 if ("lease", worker) not in self.tasks:
                     launch("lease", worker, lambda w=worker, r=row: manager._recheck("lease", w, r))
                     capacity -= 1
@@ -4151,7 +4215,12 @@ class ManagedRecovery:
 
 
 def doctor_environments(home, backend, asb):
-    return Environments(home, backend, asb).gc(automatic=True)
+    from .reservations import account_warnings, reconcile_beside_gc
+
+    manager = Environments(home, backend, asb)
+    root = compute_root(home, asb)
+    reconcile_beside_gc(manager, root)
+    return {**manager.gc(automatic=True), **account_warnings(manager, root)}
 
 
 def local_managed_recovery(home, report, *, inspect_fork=False):
@@ -4178,6 +4247,9 @@ def local_managed_recovery(home, report, *, inspect_fork=False):
     if targets:
         report["managed_recovery"] = targets
     if inspect_fork:
+        from .reservations import account_warnings
+
+        report.update(account_warnings(manager, compute_root(home, manager.asb)))
         manager._check_fork(report, inspect_only=True)
 
 
@@ -4310,6 +4382,7 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
             out = result("cloud_env_busy", busy["retry_after_s"]) if busy else result()
             if busy and isinstance(busy.get("holder"), dict) and busy["holder"].get("handle"):
                 out["holder"] = busy["holder"]
+                out.update({k: busy[k] for k in ("inspect_command", "owner_liveness", "acquired_at") if k in busy})
             return out
         service = EnvService(asb)
         if kind == "pc":

@@ -530,3 +530,89 @@ def test_confirmed_deleted_disk_can_be_replaced_once_without_contacting_it(tmp_p
         machine = report["machines"][0]
         assert not code and machine["replacement"] == new and "saved" in machine["detail"]
     assert calls == ["work"] and "fleet" not in manager.record(new)["compute"]
+
+
+def test_unfit_resume_corrects_setup_only_on_failed_member(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as swap
+
+    manager = SimpleNamespace(
+        home=tmp_path, path=tmp_path / "leases.json", records=lambda: {}, record=lambda h: {"compute": {}}
+    )
+    plan = swap.Plan.for_target(tmp_path, "--unfit")
+    previous = dict(name="setup.sh", digest="a" * 64, timeout=None)
+    data = plan.open(
+        "--unfit", lambda: [dict(handle=h, alias=h, requested_setup=previous) for h in ("first", "second")]
+    )
+    finished, failed = data["sources"]
+    finished.update(stage="complete", outcome="no_better_machine")
+    failed.update(stage="copy", setup_failed=True, winner="slot", candidates={"slot": {"handle": "new"}})
+    plan.save(data)
+    script = tmp_path / "setup.sh"
+    script.write_bytes(b"exit 0")
+    monkeypatch.setattr(swap.work, "source_lost", lambda *a: False)
+    seen = []
+
+    def proceed(manager, plan, data, item, say):
+        if item["stage"] != "complete":
+            seen.append((item["handle"], plan.setup_script))
+            item.update(stage="complete", outcome="no_better_machine")
+
+    monkeypatch.setattr(swap, "proceed", proceed)
+    swap.command(manager, "--unfit", yes=True, setup_file=script)
+    assert seen == [("second", b"exit 0")]
+    done, retried = plan.read()["sources"]
+    assert done["requested_setup"] == previous != retried["requested_setup"]
+
+
+@pytest.mark.parametrize("requested", [False, True])
+def test_setup_progress_matches_actual_dispatch(monkeypatch, requested):
+    from contextlib import nullcontext
+    from dot_bridge import compute_replace as swap
+
+    item = dict(
+        stage="setup", handle="source", setup="original", requested_setup={"timeout": None} if requested else None
+    )
+    manager = SimpleNamespace(record=lambda h: {})
+    messages = []
+    plan = SimpleNamespace(
+        setup_script=b"exit 0",
+        save=lambda data: None,
+        advance=lambda data, item: item.update(stage="copy" if item["stage"] == "setup" else "complete"),
+    )
+    monkeypatch.setattr(swap.end, "exclusion", lambda *a: nullcontext())
+    monkeypatch.setattr(swap.end, "holdings", lambda *a: None)
+    monkeypatch.setattr(swap.work, "workspace_idle", lambda *a: None)
+    monkeypatch.setattr(swap.work, "copy", lambda *a: messages.append("copied"))
+    monkeypatch.setattr(swap.work, "requested_setup", lambda *a: messages.append("started"))
+    swap.advance(manager, plan, {}, item, messages.append)
+    progress = "source: " + swap.STEPS["setup"]
+    assert messages.count(progress) == int(requested)
+    if requested:
+        assert messages[-3:] == ["copied", progress, "started"]
+
+
+def test_clone_reservation_allows_work(monkeypatch):
+    from contextlib import nullcontext
+    from dot_bridge import compute_replace as r
+
+    row = {"state": "running", "compute": dict(alias="work")}
+    for mod, name, value in [
+        (r, "local", None),
+        (r, "was_admitted", True),
+        (r.end, "identity", row["compute"]),
+        (r.end, "holdings", None),
+        (r, "answers", True),
+        (r.compute_configurations, "places", dict(free=0)),
+    ]:
+        monkeypatch.setattr(mod, name, lambda *a, result=value: result)
+    monkeypatch.setattr(r.work, "workspace_idle", lambda *a: pytest.fail("workspace veto"))
+
+    def active(manager, worker, action, **kw):
+        assert action != "inspection"
+        return nullcontext()
+
+    monkeypatch.setattr(r.end.compute_writers, "activity", active)
+    r.reserve(
+        SimpleNamespace(record=lambda h: row),
+        dict(operation="clone", handle="old", generation="old", disk="d", alias="work"),
+    )

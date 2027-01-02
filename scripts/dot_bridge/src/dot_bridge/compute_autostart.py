@@ -53,7 +53,7 @@ def receipt(home):
     return scheduler.state_dir(name) / "receipt.json"
 
 
-def state(home):
+def state(home, *, strict=False):
     """For the reports, from the files of this PC. `compute autostart status` asks the scheduler itself."""
     if mark(home).exists():
         return OFF
@@ -62,6 +62,8 @@ def state(home):
     except FileNotFoundError:
         return NONE
     except (OSError, ValueError):
+        if strict:
+            raise
         return OUTDATED
     # The check trusts only the command that registered it. Another installation has to register itself.
     from . import autostart
@@ -143,6 +145,13 @@ def register(home, say, *, off=False):
     try:
         if off:
             disable(home)
+            count = len(leases(home))
+            say(
+                f"Lease timer autostart is off for this whole profile, not for this machine alone. After a sign-in or "
+                f"a crash, nothing renews its {count} machine{'s' * (count != 1)} until you run a compute command. "
+                f"To turn it on again, run {hint(home, 'enable')}."
+            )
+            return state(home)
         with lock(home):
             if state(home) == OFF:
                 say(
@@ -243,6 +252,10 @@ def timer_health(home):
         rows = leases(home)
         texts = (held(home, row, alias_of(row["compute"]) or worker) for worker, row in rows.items())
         found = {"leases": len(rows), "running": alive(home), "autostart": state(home)}
+        from .compute_disturbance import contract_findings
+
+        if findings := contract_findings(rows):
+            found["service_drift"] = list(findings.values())
         now = time.time()
         from .compute_fitness import verdict
         from .compute_lifecycle import pause_summary, pause_window, profile_lead

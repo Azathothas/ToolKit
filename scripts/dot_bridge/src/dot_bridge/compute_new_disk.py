@@ -10,7 +10,7 @@ from .errors import BridgeError
 
 EXIT = 79
 # They work with files or programs of the machine, so on a new disk there is nothing for them to do.
-REFUSES = {"copy", "grow", "guest", "measure", "quiet", "repair", "unsaved"}
+REFUSES = {"apply", "copy", "grow", "guest", "measure", "quiet", "repair", "unsaved"}
 # Without a name they are about every machine of the profile that has something of this kind.
 ALL = {"check": None, "unsaved": None, "job": None, "share": "shares", "group": "group"}
 # Their end is the way out of this state, or a client reads their exit code (README, "Connections").

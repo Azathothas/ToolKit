@@ -426,14 +426,14 @@ def test_installer_finishes_a_published_source_without_reinstalling_it(published
         json.dumps(
             {
                 "input": {"source": str(source), "sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
-                "version": "0.2.6",
+                "version": "0.2.7",
                 "receipt": hashlib.sha256((active / "uv-receipt.toml").read_bytes()).hexdigest(),
             }
         )
     )
     executable(
         active / "bin/dot_bridge",
-        """if [ "$1" = version ]; then echo '{"version":"0.2.6"}'
+        """if [ "$1" = version ]; then echo '{"version":"0.2.7"}'
 else echo "finished post-install"; exit "$SETUP_RESULT"; fi
 """,
     )
@@ -620,7 +620,7 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
     bins.mkdir()
     uv_log = tmp_path / "uv-log"
     tree = "c8f57ae84f04fe445ac9" + "513140095313bcc53e0e"  # Git's tree for the fixture below.
-    tag = "dot-bridge-v0.2.6"
+    tag = "dot-bridge-v0.2.7"
     archive_url = updater.archive_url("a" * 40).partition("#")[0]
     with zipfile.ZipFile(tmp_path / "archive.zip", "w") as z:
         z.comment = b"a" * 40
@@ -646,8 +646,8 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
         "def build(argv, **kwargs):\n"
         "    assert (argv[-1] / 'pyproject.toml').read_bytes() == b'approved project'\n"
         "    argv[-2].mkdir()\n"
-        "    with zipfile.ZipFile(argv[-2] / 'dot_bridge-0.2.6-py3-none-any.whl', 'w') as wheel:\n"
-        "        wheel.writestr('dot_bridge-0.2.6.dist-info/METADATA', 'Name: dot-bridge\\nVersion: 0.2.6\\n')\n"
+        "    with zipfile.ZipFile(argv[-2] / 'dot_bridge-0.2.7-py3-none-any.whl', 'w') as wheel:\n"
+        "        wheel.writestr('dot_bridge-0.2.7.dist-info/METADATA', 'Name: dot-bridge\\nVersion: 0.2.7\\n')\n"
         "subprocess.run = build\nurllib.request.OpenerDirector.open = staticmethod(fetch)\nsys.argv = sys.argv[2:]\nexec(sys.stdin.read())\n"
     )
     python.chmod(0o755)

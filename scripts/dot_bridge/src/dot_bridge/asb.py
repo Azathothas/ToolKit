@@ -765,7 +765,40 @@ def _turn_failure(method: str, error: dict[str, Any]) -> BridgeError:
     )
 
 
+def _names_a_turn(raw_body) -> bool:
+    """An error beside a turn or its admission does not prove that a submission was refused."""
+    if isinstance(raw_body, str):
+        try:
+            raw_body = json.loads(raw_body)
+        except ValueError:
+            return False
+    parts, found = [raw_body], False
+    for _ in range(4):  # The body, its error or response, and what these hold.
+        parts = [part for part in parts if isinstance(part, dict)]
+        found = found or any(part.get(key) for part in parts for key in ("turnId", "turn_id", "turn"))
+        found = found or any(
+            part.get(key) and ADMISSION_OUTCOMES.get(str(part[key])) != "refused"
+            for part in parts
+            for key in ("admissionOutcome", "admission_outcome")
+        )
+        parts = [value for part in parts for value in part.values()]
+    return found
+
+
 def _unwrap_asb_error(
+    method: str,
+    status_code: int | None,
+    raw_body: str | dict[str, Any],
+    *,
+    retry_after: float | None = None,
+) -> AsbRpcError:
+    error = _typed_asb_error(method, status_code, raw_body, retry_after=retry_after)
+    if method == RPC_METHODS["ADD_USER_MESSAGE"] and _names_a_turn(raw_body):
+        error.names_a_turn = True
+    return error
+
+
+def _typed_asb_error(
     method: str,
     status_code: int | None,
     raw_body: str | dict[str, Any],
@@ -1807,20 +1840,15 @@ class AsbClient:
     def __exit__(self, *args: object) -> None:
         self.close()
 
-    def _headers(self, *, accept: str = "application/json") -> tuple[dict[str, str], str]:
-        self._pin.check(self.auth.read(refresh_if_expired=False))
-        creds = self._pin.check(self.auth.read(refresh_if_expired=True))
-        names = wire.table("asb.headers")
-        headers: dict[str, str] = {
-            "Authorization": f"Bearer {creds.access_token}",
-            names["account_id"]: creds.account_id,
-            names["product_sku"]: str(wire.value("asb.product_sku")),
-            names["originator"]: self.originator,
-            "User-Agent": self.user_agent,
-            "Content-Type": "application/json",
-            "Accept": accept,
-            "Accept-Encoding": "identity",
-        }
+    def _headers(self, *, accept: str = "application/json", refresh: bool = True) -> tuple[dict[str, str], str]:
+        creds = self._pin.check(self.auth.read(refresh_if_expired=False))
+        if refresh:
+            creds = self._pin.check(self.auth.read(refresh_if_expired=True))
+        settings = wire.active()
+        names = settings.value("asb.headers")
+        headers = asb_headers(settings, self.user_agent, self.originator, accept)
+        headers["Authorization"] = f"Bearer {creds.access_token}"
+        headers[names["account_id"]] = creds.account_id
         if creds.claims.chatgpt_account_is_fedramp:
             headers[names["fedramp"]] = "true"
         return headers, creds.access_token
@@ -1873,10 +1901,21 @@ class AsbClient:
                         self.asb_url,
                         json=payload,
                         headers=headers,
+                        follow_redirects=False,
                         timeout=budget.remaining(change=not safe),
                     ) as resp,
                 ):
                     upstream.require_identity(resp)
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        from .service_drift import redirect
+
+                        change = redirect(self.asb_url, resp.headers.get("Location"))
+                        raise AsbRpcError(
+                            f"HTTP {resp.status_code} for {full_method} at {change['old']}. Redirect destination: {change['seen']}. Run dot_bridge contract.",
+                            method=full_method,
+                            status_code=resp.status_code,
+                            details={"contract_redirect": change},
+                        )
                     check_status(self.auth, resp)
                     if resp.status_code >= 400:
                         diagnostic = _diagnostic_text(resp)
@@ -2358,7 +2397,14 @@ class AsbClient:
                 raise upstream.LocalCancel()
             with (
                 rpc_log.rpc(full_method, 2 if refreshed else 1, "HTTP 401" if refreshed else None, correlation),
-                client.stream("POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()) as resp,
+                client.stream(
+                    "POST",
+                    self.asb_url,
+                    json=payload,
+                    headers=headers,
+                    timeout=budget.remaining(),
+                    follow_redirects=False,
+                ) as resp,
             ):
                 upstream.require_identity(resp)
                 check_status(self.auth, resp)
@@ -3840,6 +3886,7 @@ class AsbTurnDriver:
         self._quick_checks = 0
         # The service reported the end of this turn. An error alone can come before the end.
         self.closed_by_service = False
+        self.stop_confirmed = False  # The service named this turn and said that it is interrupted.
         self._running_seen = False
         self._pinned_running = False
         self._reader_lost = False
@@ -4662,6 +4709,9 @@ class AsbTurnDriver:
                 self._replay_spent()
                 refused = False
         if refused:
+            if self.turn_id:
+                # The read failed. No lookup confirmed a terminal refusal of the submitted turn.
+                exc.submission = "started"
             self.upstream_error = exc
             code, message = classify_turn_error(exc)
             self._finish(TURN_FAILED, code=code, message=message)
@@ -5189,6 +5239,8 @@ class AsbTurnDriver:
             _finish_attached_turn(self.asb, self.thread_id, self.turn_id, self.generated)
             self._finish(TURN_COMPLETED)
         elif status_class == "interrupted":
+            # An end without an ID can be one of an earlier turn that the stream shows again.
+            self.stop_confirmed = bool(self.turn_id) and _scope_id("turn", body) == self.turn_id
             self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")
         elif status_class == "in_progress" and self.turn_id:
             self._running_seen = True
@@ -5302,3 +5354,41 @@ class AsbTurnDriver:
             self._status = TURN_AWAITING_TOOLS
             self._last_tool_at = self._clock()
         self._emit(TurnEvent(type="tool_call", tool_call=call))
+
+
+def asb_headers(settings, user_agent, originator, accept):
+    names = settings.value("asb.headers")
+    return {
+        names["product_sku"]: settings.value("asb.product_sku"),
+        names["originator"]: originator,
+        "User-Agent": user_agent,
+        "Content-Type": "application/json",
+        "Accept": accept,
+        "Accept-Encoding": "identity",
+    }
+
+
+def keeper_tables(user_agent: str) -> list[dict]:
+    """Project the measured and optional replacement ASB contracts, without credentials."""
+    current = wire.active()
+    if current.error:
+        raise wire.WireError(current.error)
+    tables = []
+    for settings in (current, wire.DEFAULT_WIRE):
+        get = settings.value
+        methods = get("asb.methods")
+        generation = dict(
+            base_url=get("asb.base_url"),
+            prefix=get("asb.method_prefix"),
+            read=methods["READ_ENVIRONMENT_SPEC"],
+            resume=methods["RESUME_MANAGED_ENVIRONMENT"],
+            headers=asb_headers(settings, user_agent, get("asb.originator"), "application/json"),
+            account_header=get("asb.headers")["account_id"],
+            fedramp_header=get("asb.headers")["fedramp"],
+            end_path=["spec", *get("asb.lease_end_path").split(".")],
+            running_phase=get("asb.lease_running_phase"),
+            state_path=["spec", *get("asb.lease_state_path").split(".")],
+        )
+        if generation not in tables:
+            tables.append(generation)
+    return tables

@@ -1649,6 +1649,7 @@ def receive_at(
     # Two requests under way on each channel fill the time that an answer needs. One channel asks for a whole window.
     depth = 1 if len(channels) == 1 else 2
     share = max(2, WINDOW // len(channels))
+    depth, share = getattr(channels[0], "request_window", (depth, share))
     left = sum(-(-rows[index][1] // PIECE) for index in large)
 
     def order(file):

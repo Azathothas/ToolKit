@@ -78,7 +78,7 @@ from .errors import (
     redact_text,
     require_sign_in,
 )
-from .fileio import read_shared
+from .fileio import read_shared, settled
 from .input_files import member_files
 from .registry import process as bridge_env
 from .sessions import _atomic_write_json, _utc_now_iso, validate_project_id
@@ -452,18 +452,18 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 },
                 "expected_sha256": {"type": "object", "additionalProperties": {"type": "string"}},
                 "allow_partial": BOOL,
-                "last_completed": told(BOOL, "Latest finished turn."),
+                "last_completed": told(BOOL, "Last finished turn."),
                 "last_successful": BOOL,
                 "ack": told(BOOL, "Mark as read."),
                 "all": BOOL,
                 "turn": {"type": "integer", "minimum": 1, "description": "Default: latest."},
                 "member_turn": {"type": "integer", "minimum": 1},
-                "offset": {"type": "integer", "minimum": 0, "description": "next_offset of a page."},
+                "offset": {"type": "integer", "minimum": 0, "description": "From next_offset."},
                 "limit": {"type": "integer", "minimum": 1},
                 "save_to": told(TEXT, "New file. With offset or limit only that page."),
                 "root_index": root_index,
-                "extract_files": told(BOOL, "Write its FILE blocks to dest."),
-                "export_artifacts": told(BOOL, "Save its files to dest."),
+                "extract_files": told(BOOL, "Write FILE blocks to dest."),
+                "export_artifacts": told(BOOL, "Save files to dest."),
                 "unpublished_only": BOOL,
                 "snapshot": BOOL,
                 "inline_artifacts": BOOL,
@@ -618,7 +618,10 @@ def _queue_left(row):
 def _holder_text(holder):
     who = f"worker {holder['worker']!r} ({holder['holder']})" if holder.get("worker") else holder["holder"]
     age = f" for {holder['age_s']} s" if "age_s" in holder else ""
-    return f"{SLOT_HELD_BY} {who}{age}, state {holder['state']}. {holder['free_with']}"
+    text = f"{SLOT_HELD_BY} {who}{age}, state {holder['state']}. {holder['free_with']}"
+    if holder.get("inspect_command"):
+        text += f" Profile {holder['profile']}, since {holder['acquired_at']}, owner process {holder['owner_liveness']}. Run {holder['inspect_command']}."
+    return text
 
 
 def _schedule_managed(root, order, stop, dispatch, deadline):
@@ -3641,6 +3644,10 @@ class AgentTeam:
             if busy.get("state") not in ("held", "stopping"):
                 return None
             what = "a standalone environment" if busy.get("reason") == "standalone" else "another profile or session"
+            if not self.http and isinstance(busy.get("holder"), dict) and busy["holder"].get("kind") == "worker":
+                from .slot_holders import reservation_text
+
+                what = reservation_text(busy)
             return dict(
                 holder=what,
                 state=busy["state"],
@@ -3651,6 +3658,12 @@ class AgentTeam:
         # The record also has the start of the session name, which no view shows.
         client = held["holder"].partition(" session ")[0]
         out = dict(worker=name, holder=client, age_s=gate.held_s(held), state=held["state"])
+        if not self.http:
+            from .slot_holders import profile_holder, reservation_facts
+
+            home = self.root.parent.parent
+            label = profile_holder(home, held)
+            out.update(profile=label.get("profile") or "unknown", **reservation_facts(home, gate, held, label))
         try:
             row = self._load(self._path(name))
         except BridgeError:
@@ -4000,7 +4013,7 @@ class AgentTeam:
 
     def _managed_slot(self, pool):
         """Report the same profile, queue and registry gates used by managed admission."""
-        from .slot_holders import profile_holder, unknown_holder
+        from .slot_holders import profile_holder, unknown_holder, reservation_facts
 
         lock = self._container_lock()
         held = lock.holder()
@@ -4019,6 +4032,8 @@ class AgentTeam:
                 )
                 if not self.http:
                     detail["operator_only"] = "dot_bridge env gc"
+            if not self.http:
+                detail.update(reservation_facts(self.root.parent.parent, lock, held, detail["holder"]))
             retry = lock._busy(held).retry_after
         elif wait > 0:
             return {"free": False, "state": "cooldown", "retry_after_s": math.ceil(wait)}
@@ -4034,6 +4049,8 @@ class AgentTeam:
                 return {"free": True}
             if "state" in busy:
                 fields = ("state", "reason", "phase", "held_s", "owner_liveness", "holder")
+                if not self.http:
+                    fields += ("acquired_at", "inspect_command")
                 detail = {k: busy[k] for k in fields if k in busy}
             retry = busy["retry_after_s"]
         if holder := self._slot_holder(detail):
@@ -4862,7 +4879,9 @@ class AgentTeam:
                         plan.update(last_remote_observation=_utc_now_iso(), remote_status=state)
                     if guard_args:
                         current["_dispatch_guard"] = model_health.dispatch_guard(*guard_args)
-                    self._save(current)
+                    # After a power cut the state before a submission would allow the same one again.
+                    with settled() if message_id else nullcontext():
+                        self._save(current)
 
             self._persist(job, publish)
             return message_id
@@ -5000,7 +5019,9 @@ class AgentTeam:
                     current["thread_id"] = tid
                 if helper is not None:
                     current["threads"] = {**(current.get("threads") or {}), helper: tid}
-                self._save(current)
+                # The submission follows at once. After a power cut the state before would allow it again.
+                with settled():
+                    self._save(current)
 
         def progress(
             phase,

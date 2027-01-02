@@ -21,6 +21,9 @@ def way_in_use(data):
     if network == "passt":
         return "passt"
     status = data.get("route_status") or {}
+    told = status.get("way")
+    if isinstance(told, dict) and not told.get("refused") and told.get("now") in ("warp", "out"):
+        return told["now"]
     route = status.get("via") or data.get("route") or {"warp": "warp", "podnet": "out"}.get(network)
     fallback = status.get("fallback_in_use", data.get("fallback_in_use"))
     for item in status.get("networks", []):
@@ -41,7 +44,19 @@ def way_in_use(data):
         return "passt" if "out" in skipped else "out" if "warp" in skipped else None
 
 
-def record(member, way, failures=(), *, cause=None, running=False):
+def told_by_router(status, way):
+    """{cause, since} of this way in the words of the router, or nothing from a router before beta.34."""
+    told = (status or {}).get("way")
+    if not isinstance(told, dict) or told.get("now") != way:
+        return {}
+    since, reason = told.get("since"), told.get("reason")
+    return {
+        **({"cause": reason} if isinstance(reason, str) and told.get("fallback_in_use") is True else {}),
+        **({"since": since} if type(since) in (int, float) and 0 < since <= time.time() else {}),
+    }
+
+
+def record(member, way, failures=(), *, cause=None, running=False, since=None):
     """`running`: the guest goes on although it has no network."""
     previous = member.get("guest_route", {})
     if previous.get("way") == way:
@@ -52,7 +67,7 @@ def record(member, way, failures=(), *, cause=None, running=False):
     cause = cause or next(
         (item.get("detail") for item in failures if isinstance(item, dict) and item.get("route") == wish(member)), None
     )
-    route = {"way": way, "since": time.time(), **({"running": True} if running else {})}
+    route = {"way": way, "since": since or time.time(), **({"running": True} if running else {})}
     if isinstance(cause, str):
         route["cause"] = redact_addresses(redact_text(printable(cause)))[:180]
     member["guest_route"] = route

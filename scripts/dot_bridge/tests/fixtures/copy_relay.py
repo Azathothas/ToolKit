@@ -7,27 +7,45 @@ import sys
 from websockets.asyncio.server import serve
 
 
-async def forward(source, target, delay):
-    queue = asyncio.Queue(32)
+LIMIT = 24 << 20
+
+
+async def forward(source, target, delay, stall):
+    queue = asyncio.Queue()
+    queued = 0
     loop = asyncio.get_running_loop()
 
     async def receive():
+        nonlocal queued
         async for frame in source:
+            queued += len(frame)
+            if queued > LIMIT:
+                await source.close(1013, "relay backpressure")
+                break
             await queue.put((loop.time() + delay, frame))
         await queue.put(None)
 
     async def deliver():
+        nonlocal queued, stall
         while item := await queue.get():
             due, frame = item
+            # Delay just the first bulk burst to simulate a stalled downstream.
+            paused = stall and len(frame) >= 65536
+            if paused:
+                due += stall
             await asyncio.sleep(max(0, due - loop.time()))
+            if paused:
+                print(queued, flush=True)
+                stall = 0
             await target.send(frame)
+            queued -= len(frame)
 
     async with asyncio.TaskGroup() as group:
         group.create_task(receive())
         group.create_task(deliver())
 
 
-async def main(delay):
+async def main(delay, stall):
     pending = asyncio.Queue()
 
     async def handle(ws):
@@ -43,7 +61,7 @@ async def main(delay):
         try:
             await other.send("go")
             await ws.send("paired")
-            pumps = [asyncio.create_task(forward(a, b, delay)) for a, b in [(ws, other), (other, ws)]]
+            pumps = [asyncio.create_task(forward(a, b, delay, stall)) for a, b in [(ws, other), (other, ws)]]
             done, rest = await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
             for task in rest:
                 task.cancel()
@@ -57,4 +75,4 @@ async def main(delay):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(float(sys.argv[1])))
+    asyncio.run(main(float(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) > 2 else 0))

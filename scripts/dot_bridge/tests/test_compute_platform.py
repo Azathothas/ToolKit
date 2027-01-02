@@ -1345,3 +1345,90 @@ def test_named_full_portal_explains_the_first_refusal(lease, tunnel, capsys):  #
 
     tunnel.portal.side_effect = connect
     assert session.run_proxy(tunnel.m, HANDLE, "portal") == 0
+
+
+def test_platform_fallback_checks_use_a_current_ticket(admitting):
+    def guest_checks(manager, worker, row, route, **kwargs):
+        assert admission.valid_ticket(row["compute"], session._TICKET.get()), "admission refused its own checks"
+        return {f"R{i}": {"ok": True} for i in range(3, 8)}
+
+    admitting.checks.side_effect = guest_checks
+    certified(admitting)
+
+
+def test_usable_is_published_from_the_first_proven_route(admitting, tunnel, monkeypatch, capsys):
+    from threading import Event
+
+    released = Event()
+    monkeypatch.setattr(platform, "BESIDE_S", 0.05)
+    announced = []
+    row = admitting.m.record(HANDLE)
+    row["compute"]["guest_options"] = {}
+    admitting.m._store(HANDLE, row)
+
+    def certify(manager, worker, row, route, wrong, prepare):
+        prepare()
+        if route == "portal":
+            assert released.wait(2), "platform waited behind portal"
+            raise TimeoutError()
+
+    monkeypatch.setattr(admission, "certify", certify)
+    monkeypatch.setattr(admission.compute_session, "start_portal", lambda *a: None)
+    monkeypatch.setattr(
+        admission, "live_proof", lambda *a: ({"boot_id": row["compute"]["ssh"]["boot_id"]}, time.time() + 9000)
+    )
+
+    def ready(out):
+        from test_compute_routes import args_for
+
+        announced.append(out)
+        try:
+            result, code = admission.connect(admitting.m, args_for(as_json=True))
+            assert code == 0 and result["route_chosen"] == "platform", (result.get("detail"), result.get("cause"))
+            assert session.run_proxy(admitting.m, HANDLE) == 0
+            assert tunnel.pumped == [OPENED] and not tunnel.portal.called
+            assert len(capsys.readouterr().err.splitlines()) <= 1
+        finally:
+            released.set()
+
+    with admission.announcing(ready), session.ticket(admission.issue(row["compute"], "certify")):
+        admission.first_routes(admitting.m, HANDLE, row, Path("wrong"), lambda: None, {"ok": True})
+    assert announced[0]["state"] == "usable" and announced[0]["route_chosen"] == "platform"
+    assert announced[0]["ready_seconds"] is None and announced[0]["usable_seconds"] >= 0
+
+
+def test_check_failure_after_usable_is_visible_in_status_top_and_events(admitting, monkeypatch):
+    from dot_bridge import compute_top, event_sources
+
+    row = admitting.m.record(HANDLE)
+    member = row["compute"]
+    member.update(usable_at=time.time(), guest_options={"enrollment_optional": True})
+    before = dict(member)
+    member["checks"]["R3"] = {"ok": False, "reason": "attach_failed"}
+    member["checks"]["guest_tailnet"] = {"ok": False, "reason": "skipped_unconfigured"}
+    monkeypatch.setattr(admission, "live_proof", lambda *a: ({"boot_id": member["ssh"]["boot_id"]}, time.time() + 9000))
+    admitting.m._store(HANDLE, row)
+    row = admission.commit(admitting.m, HANDLE, row)
+    status = admission.derive(admitting.m, HANDLE, row)
+    assert "R3" in status["condition"] and status["ready_seconds"] is not None
+    top = compute_top.machine(admitting.m.home, "profile", HANDLE, row, time.time())
+    assert "R3" in top["state"]
+    changes = event_sources.lease_changes(HANDLE, before, row["compute"], time.time())
+    assert any(kind == "lease.checks_failed" and "R3" in value["checks"] for kind, _, value in changes)
+
+
+@pytest.mark.parametrize("requested", ["auto", "tailnet"])
+def test_degraded_tailnet_does_not_start_the_ready_clock(admitting, monkeypatch, requested):
+    row = admitting.m.record(HANDLE)
+    member = row["compute"]
+    member.update(usable_at=time.time(), guest_options={"persistent": True}, guest_node={"node_sha": "node"})
+    member["route_requested"] = requested
+    member["checks"]["guest_tailnet"] = (
+        {"ok": True} if requested == "tailnet" else {"ok": False, "error_class": admission.Outcome.TRANSIENT.value}
+    )
+    monkeypatch.setattr(admission, "live_proof", lambda *a: ({"boot_id": member["ssh"]["boot_id"]}, time.time() + 9000))
+    admitting.m._store(HANDLE, row)
+    row = admission.commit(admitting.m, HANDLE, row)
+    status = admission.derive(admitting.m, HANDLE, row)
+    assert status["state"] == "degraded" and bool(status["ssh_argv"]) == (requested == "auto")
+    assert status["ready_seconds"] is None

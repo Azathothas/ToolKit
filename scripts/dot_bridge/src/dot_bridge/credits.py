@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: 0BSD
-"""Credit policy. Operator ruling 2026-12-14: "dots means always use dots credits, never codex/main credit".
+"""Credit policy. An explicit gateway order may select both payers on a usage refusal.
 
 Dot credits pay for the worker plane (forked Dot worker threads, including managed cloud containers on
-them) and the room plane (the Dot itself). These are the defaults and the only automatic choice.
+them) and the room plane (the Dot itself). These are the defaults.
 
 Codex credits pay for the subagent plane: fresh ASB Prewarm threads (`origin="prewarm"`), `delegate --mode
 subagent`, project sessions with `plane=subagent`, MCP `worker_spawn backend=codex` and the gateway plane
-`subagent`. They are never a default and never a fallback. They run only when the operator starts the
+`subagent`. An operator can select them with an explicit credit order. They run only when the operator starts the
 process with the explicit opt-in `--allow-codex-credits` (gateway key `allowCodexCredits: true`).
 
-A pool needs two more steps: `serve --codex-model MODEL` names the models that may spend them, and `gateway share set
---codex --max N` the number of conversations. Only a request for such a model uses them, and the operator can assign a member Dot credits for the same model with --dot-model-member.
+Besides ordered routing, a pool supports named assignments: `serve --codex-model MODEL` names the models that may spend them, and `gateway share set
+--codex --max N` the number of conversations. The operator can assign a member Dot credits for the same model with --dot-model-member. Another way, by name only, is
+`--codex-fallback-model`: it lets new pool requests go on when no member has Dot credits. One gateway uses one of the two ways.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from .errors import CodexCreditsDisabledError, ValidationError, WorkspaceCredits
 
 OPT_IN_FLAG = "--allow-codex-credits"
 GATEWAY_OPT_IN_KEY = "allowCodexCredits"
-RULING = "Dot credits are the default and the only automatic choice; Codex credits are never a default or a fallback."
+RULING = "Without an explicit gateway credit order, Codex credits are never a default or a fallback."
 # Planes, routes and backends whose turns spend Codex credits. Everything else spends Dot credits.
 CODEX_CREDIT_NAMES = frozenset({"subagent", "codex", "codex_prewarm", "prewarm"})
 DOT_FALLBACKS = ("none", "room")
@@ -105,7 +106,7 @@ def refuse_codex_fallback(fallback: str | None, setting: str) -> None:
     """A fallback runs without being asked for, so it never spends Codex credits, opt-in or not."""
     if fallback in CODEX_CREDIT_NAMES:
         raise ValidationError(
-            f"{setting} {fallback!r} is refused: a fallback never spends Codex credits. {RULING} "
+            f"{setting} {fallback!r} is refused: a plane fallback never spends Codex credits. {RULING} "
             f"Use one of {', '.join(DOT_FALLBACKS)} (Dot credits)."
         )
 

@@ -27,6 +27,14 @@ def settings(machine):
     return [line for line in text.splitlines() if not line.startswith(("AllowUsers", "StrictModes", "ListenAddress"))]
 
 
+def understood(lines):
+    """Without the words on penalties where sshd is older than 9.8: it refuses the whole file for one such word."""
+    ask = ["/usr/sbin/sshd", "-G", "-f", "/dev/null", "-o", "PerSourcePenalties=no"]
+    if subprocess.run(ask, capture_output=True, check=False).returncode == 0:
+        return lines
+    return [line for line in lines if not line.startswith("PerSourcePenalt")]
+
+
 @pytest.mark.parametrize("machine", ["plain", "guest"])
 def test_both_kinds_of_machine_look_for_dead_clients(machine):
     lines = settings(machine)
@@ -59,7 +67,9 @@ def test_a_client_that_vanished_frees_its_port_within_a_minute(tmp_path):
     (tmp_path / "keys").write_bytes((tmp_path / "client.pub").read_bytes())
     port, forwarded = free_port(), free_port()
     own = [f"Port {port}", "ListenAddress 127.0.0.1", f"HostKey {tmp_path}/host", f"AuthorizedKeysFile {tmp_path}/keys"]
-    (tmp_path / "conf").write_text("\n".join([*own, "StrictModes no", "PidFile none", *settings("plain")]) + "\n")
+    (tmp_path / "conf").write_text(
+        "\n".join([*own, "StrictModes no", "PidFile none", *understood(settings("plain"))]) + "\n"
+    )
     options = ["BatchMode=yes", "StrictHostKeyChecking=no", "UserKnownHostsFile=/dev/null", "ExitOnForwardFailure=yes"]
     options += ["ServerAliveInterval=0", "LogLevel=ERROR"]
     server = subprocess.Popen(["/usr/sbin/sshd", "-D", "-f", f"{tmp_path}/conf", "-E", f"{tmp_path}/log"])
@@ -87,7 +97,7 @@ def test_60_logins_at_the_same_moment_all_get_an_answer(tmp_path, machine):
     """OpenSSH's default drops some of them as soon as 10 have not finished."""
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / "host")], check=True)
     port, config = free_port(), tmp_path / "sshd_config"
-    lines = [line for line in settings(machine) if not line.startswith("PerSourcePenalty")]
+    lines = [line for line in understood(settings(machine)) if not line.startswith("PerSourcePenalty")]
     if machine == "plain":
         # The image of a plain machine has OpenSSH 10.0, for which `N` is `N:30:N`. Since OpenSSH 10.1 it is `10:30:N`.
         # A guest belongs to its user, who can bring it to a newer Ubuntu, so its settings have to hold there too.

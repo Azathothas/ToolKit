@@ -661,6 +661,8 @@ def condition(row):
         return "repairing"
     if member.get("guest_stopped"):
         return "guest stopped"
+    if member.get("failed_checks"):
+        return "checks failed (" + ", ".join(member["failed_checks"]) + ")"
     return "running" if member.get("admission", "admitted") == "admitted" else member["admission"]
 
 
@@ -905,6 +907,7 @@ def table(report):
                     lines.append(f"{name}: {text}")
     else:
         lines = ["No compute lease. dot_bridge compute up NAME starts one."]
+    lines.extend(item["detail"] for item in report.get("previous_reservations", ()))
     for resource in report["resources"]:
         if resource["kind"] == "ended_machine":
             lines.append(f"WARNING: {resource['reason']}")
@@ -912,6 +915,7 @@ def table(report):
             lines.append(f"{resource.get('configuration') or resource['name']}: {resource['reason']}")
     # The command itself says once that the sign-in was revoked, in place of a line for each source.
     codes = {source: code for source, code in report["errors"].items() if code != "reauth_required"}
+    lines.extend(item["detail"] for item in report.get("service_drift", []))
     if incident := report.get("disturbance"):
         lines.append(incident["detail"])
         for row in leases:

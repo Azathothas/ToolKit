@@ -1055,7 +1055,11 @@ def test_resume_repeats_an_interrupted_admission(machine, monkeypatch):
 
 
 def test_the_gateway_leaves_a_repair_to_the_timer(machine):
+    """No timer has looked at it for a while, so the gateway looks. It notes the restart and repairs nothing."""
     machine.restart("boot-2")
+    row = machine.m.record(HANDLE)
+    row["compute"].pop("timer", None)
+    machine.m._store(HANDLE, row)
     recovery = env_access.ManagedRecovery(machine.m, threading.Event())
     for _ in range(2):
         for task in recovery.tick():
@@ -1439,11 +1443,13 @@ def test_down_still_tells_another_workspace_from_the_files_of_the_lease(lease): 
 GUEST_OFF = "Guest kit operation failed. FileNotFoundError: supervisor.sock"
 
 
-@pytest.mark.parametrize("case", ["restarted", "router", "stopped by the user", "outage", "cannot start"])
+@pytest.mark.parametrize("case", ["restarted", "router", "early", "stopped by the user", "outage", "cannot start"])
 def test_the_final_copy_starts_the_guest_of_a_restarted_container(lease, monkeypatch, case):  # noqa: F811
     m, calls = lease.m, []
     row = admitted_row(lease, guest_options={}, uml_identity={"name": "guest"})
     row["state"] = "cleanup_pending"
+    if case == "early":
+        row["compute"].update(admission="incomplete", admitted_at=None, usable_at=time.time() - 60)
     row["compute"]["ssh"].update(pid=7, birth="1")
     row["compute"]["guest_stopped"] = case == "stopped by the user"
     m._store(HANDLE, row)
@@ -1458,11 +1464,11 @@ def test_the_final_copy_starts_the_guest_of_a_restarted_container(lease, monkeyp
         return {"pid": 9, "birth": "2", "port": 2022}
 
     monkeypatch.setattr(compute_guest, "seen", seen)
-    works = case in ("restarted", "router")
+    works = case in ("restarted", "router", "early")
     expected = nullcontext() if works else pytest.raises(httpx.ConnectError if case == "outage" else BridgeError)
     with expected as failure:
         compute_checkpoint.check_machine(m, HANDLE, row)
-    assert calls == (["ident", "up"] if case in ("restarted", "cannot start") else ["ident"])
+    assert calls == (["ident", "up"] if case in ("restarted", "cannot start", "early") else ["ident"])
     if not works and case != "outage":
         assert failure.value is off  # which bounds the attempts
 

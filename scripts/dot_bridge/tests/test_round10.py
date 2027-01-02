@@ -10,6 +10,7 @@ import pytest
 from conftest import write_auth_json
 from provider_harness import CATALOG, Harness
 from test_fix_f import server, tool, wait_ready
+from test_limit_wait import until
 from test_qa_blind_fixes import answer_script, make_bundle, write_catalog
 from test_worker_plane import FakeAsb
 
@@ -189,7 +190,8 @@ def test_ready_and_room_drift(tmp_path):
         r = h.get("/readyz")
         assert r.status_code == 200 and r.json()["drift"]["ws:reply"] == 2
         ws.flush_room_drift(h.home)
-        assert read_drift(h.home / ".dot_bridge" / "workers") == {"ws:reply": 2}
+        # After half a second the timer of the batch writes it, and this call finds nothing left to write.
+        until(lambda: read_drift(h.home / ".dot_bridge" / "workers") == {"ws:reply": 2})
         assert "unknown_shape" not in r.text
         h.dispatcher._get_clients.assert_not_called()
     finally:

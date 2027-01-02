@@ -28,6 +28,7 @@ cg_profile = "dot_bridge.__main__:cg_profile"
 
 [dependency-groups]
 dev = [
+    "cryptography>=45",
     "pytest>=8",
     "ruff>=0.9",
 ]
