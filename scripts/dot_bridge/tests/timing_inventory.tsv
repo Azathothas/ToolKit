@@ -1006,7 +1006,6 @@ test_fix41_recovery.py	185	test_items_of_a_running_turn_are_not_its_answer	drive
 test_fix41_recovery.py	250	test_quiet_stream_still_delivers_after_a_failed_items_read	started(idle_timeout_s)	0.1
 test_fix41_recovery.py	299	test_running_thread_does_not_explain_a_missing_turn	started(idle_timeout_s)	0.1
 test_fix41_recovery.py	311	test_hanging_list_turns_leaves_time_for_the_other_sources.hang	time.sleep	max(0, current_deadline() - time.monotonic())
-test_fix41_recovery.py	319	test_hanging_list_turns_leaves_time_for_the_other_sources	time.monotonic() + offset	0.6
 test_fix41_recovery.py	372	test_idle_after_another_turn_proves_nothing	started(interrupt_grace_s)	0.1
 test_fix41_recovery.py	427	test_quiet_turn_is_not_stopped_because_lookups_fail	started(idle_timeout_s)	0.1
 test_fix41_recovery.py	428	test_quiet_turn_is_not_stopped_because_lookups_fail	driver.wait	1.5
