@@ -38,7 +38,7 @@ def prepare():
 
 def _command(argv, options):
     if os.name == "nt":
-        from dot_bridge.windows_console import NO_WINDOW, terminal_options
+        from dot_bridge.windows_console import NO_WINDOW, shared_streams, terminal_options
 
         units = len(subprocess.list2cmdline(argv).encode("utf-16-le", "surrogatepass")) // 2 + 1
         if units > 32767:
@@ -52,6 +52,8 @@ def _command(argv, options):
         flags = options.get("creationflags", 0)
         if not (flags & NO_WINDOW):
             flags |= terminal_options().get("creationflags", 0)
+        if flags & NO_WINDOW and not {"stdin", "stdout", "stderr"} & options.keys():
+            options.update(shared_streams())
         options["creationflags"] = flags | 4  # CREATE_SUSPENDED
     elif sys.platform == "linux":
         script = Path(__file__).with_name("ssh_guard.py")
