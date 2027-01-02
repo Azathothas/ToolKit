@@ -54,7 +54,6 @@
 - A message that waits for the other credits asks again at least every five minutes.
 - An idle place goes at once to the message that needs it. Before, it stayed taken for up to three minutes.
 - After a crash nobody pays with credits that nobody chose.
-- A gateway that stops ends each open answer that it writes itself with an error event, also on a full machine. Before, a stream could break off without one.
 
 ## What changes on update
 
@@ -86,6 +85,7 @@
 - `compute up --no-autostart` turns the restart of the lease timer off for the whole profile. `compute autostart enable` turns it on again.
 - If the PC is silent for about a minute, a login to a leased machine ends with exit code 255. A notebook that sleeps is silent too.
 - A program that prints to such a login ends then. One that prints nothing runs on, and nobody watches it. Look on the machine before you start it again, and use tmux or `compute job` for long work.
+- If another program holds a file of one profile, `dot_bridge update` stops with "Documentation update failed". Nothing has changed then. Run the command that it names again.
 - The automatic copy of outputs is slow, about 40 KB a second. `compute copy` is not.
 - A login during the first seconds of `compute guest restart` can say that a command stopped the guest. Wait for the restart to end and try again.
 - `compute status` and `compute keep` refuse machines that version 0.1 made. `dot_bridge env status --worker ID` works on them.
@@ -93,7 +93,10 @@
 - Without a setting, an account serves eight messages at once on Dot credits. The next one is refused with HTTP 503 after about two seconds.
 - `dot_bridge gateway share set --account NAME --max 12` raises that number. A message beyond it then waits for a place.
 - Beyond about 40 messages at once, a gateway refuses with 503 `Server busy`. This room grows with the places that you open.
-- When a gateway stops, a running stream of an MCP tool and a Codex answer that is only passed through can still break off.
+- When a gateway is stopped, or its time to drain is over, an open answer can break off without a closing event. This needs a very busy computer.
+- An answer from a room ends at a stop without that event. So do a running stream of an MCP tool and a Codex answer that is only passed through.
+- Codex sends the same request again by itself. Another client has to send it again, with the `Idempotency-Key` of the first try.
+- Without that key, or a turn ID as Codex sends it, a room can do the same work a second time.
 - On Windows, `compute ssh` with an open input that stays silent can wait for ever. Give it an empty input.
 - This version has no `compute clone` command. Copy files to a second machine yourself.
 - `compute replace` moves no programs, memory, sessions, containers, packages or home folder.

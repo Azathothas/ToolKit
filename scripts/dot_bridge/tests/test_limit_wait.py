@@ -1265,8 +1265,8 @@ def test_held_machine_stream_announces_the_known_reset(h, clock, monkeypatch):
     handler = h.server.RequestHandlerClass
     write = handler._write_frame
 
-    def frame(self, raw, *args, **kwargs):
-        write(self, raw, *args, **kwargs)
+    def frame(self, raw):
+        write(self, raw)
         if raw.startswith(b": dot-bridge limit "):
             if announced.is_set():
                 updated.set()
