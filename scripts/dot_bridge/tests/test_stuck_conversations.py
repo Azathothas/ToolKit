@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from provider_harness import TOKEN, Harness, sse_events
+from provider_harness import ANSWER_S, TOKEN, Harness, sse_events
 from test_cloud_env import EnvAsb
 from test_fix32_g1 import setup_pool
 from test_provider_bridge import codex_turn_script, completed, fixture, follow_up
@@ -406,8 +406,10 @@ def test_outage_cap_ends_with_the_outage(h, monkeypatch):
 
 
 @pytest.mark.parametrize("status", ["IN_PROGRESS", None])
-def test_new_message_after_a_disconnect_stops_the_old_turn(h, status):
+def test_new_message_after_a_disconnect_stops_the_old_turn(h, monkeypatch, status):
     """The client left during a turn, and nobody can show how that turn ended."""
+    # The old reader never gives up by itself. Only the new message can end it.
+    monkeypatch.setattr(replay, "READER_GRACE_S", 24 * 60 * 60)
     h.asb.script = lambda t, u, _: []
     raw = json.dumps(CAP["body"]).encode()
     head = "".join(f"{k}: {v}\r\n" for k, v in {**CAP["headers"], "Authorization": f"Bearer {TOKEN}"}.items())
@@ -418,14 +420,21 @@ def test_new_message_after_a_disconnect_stops_the_old_turn(h, status):
         while not h.asb.added:
             time.sleep(0.01)
     old = h.asb.added[0]["thread"]
+    (reader,) = (stream for (home, _), stream in replay._streams.items() if home == h.home.resolve())
     if status:
         h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_" + status)]
     answer_with(h.asb, "next")
     body = dict(CAP["body"], input=[*CAP["body"]["input"], user("next question")])
     headers = {**CAP["headers"], "x-codex-turn-id": "next", "turn-id": "next"}
-    started = time.monotonic()
-    assert completed(h.post(PATH, body, headers))["output_text"] == "next"
-    assert time.monotonic() - started < 3
+    end = time.monotonic() + ANSWER_S
+    # On a slow disk the stop can outlast its own limit. The gateway then says when to ask again, as clients do.
+    while (reply := h.post(PATH, body, headers)).status_code == 503 and time.monotonic() < end:
+        assert len(h.asb.added) == 1
+        time.sleep(int(reply.headers["retry-after"]))
+    assert reply.status_code == 200, reply.text
+    assert completed(reply)["output_text"] == "next"
+    assert reader.given_up  # Without that the answer comes too, but only after several refusals.
+    assert len(h.asb.added) == 2
     assert h.asb.added[-1]["thread"] != old and "turn-1" in h.asb.interrupts
 
 

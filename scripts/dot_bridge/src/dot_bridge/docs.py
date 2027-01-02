@@ -374,6 +374,8 @@ def exit_codes_text():
     }
     helpers = {
         compute_guest.KIT_CHANGED_EXIT: "The guest kit changed.",
+        compute_guest.KIT_ANOTHER_EXIT: "A newer version on this PC looks after the guest.",
+        compute_guest.KIT_UNCONFIRMED_EXIT: "Another version began to change the guest kit and has not finished.",
         compute_calls.EXIT_SHA_MISMATCH: "File checksum mismatch.",
         compute_calls.EXIT_TARGET_IS_DIR: "The file destination is a directory.",
         compute_calls.EXIT_NOT_A_FILE: "The source is not a regular file.",
@@ -563,11 +565,11 @@ def cli_text(spec, owner=None):
                 "Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. "
                 "The checks cover worker, lease and checkpoint records. "
                 + (
-                    "Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.4`.\n\n"
+                    "Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.5`.\n\n"
                     "First add `--dry-run --json` and inspect `guest_kits` for incompatible or unconfirmed guests across configured profiles. "
                     "Accept the warning interactively or pass `--yes`. Include `--yes` in scripts and JSON mode."
                     if owner
-                    else "To select an older release, use `dot_bridge update --to dot-bridge-v0.2.4`.\n\n"
+                    else "To select an older release, use `dot_bridge update --to dot-bridge-v0.2.5`.\n\n"
                     "Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. "
                     "Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. "
                     "Run the update on the PC where the bridge is installed."
@@ -1466,14 +1468,18 @@ def release_install(known, *, skill=False, profile=False):
         "When install.ps1 reports `publication_deferred`, a launcher is in use. "
         "An update waiting for launcher replacement exits with 13. "
         "`dot_bridge update --json` reports `finished: true` after a successful update. Previews report `false`.\n\n"
+        "The updaters before 0.2.5 have no such field. "
+        "Check that `path_version` names the new version. "
+        "`profile_errors` must be 0. "
+        "`status` must not say `publication_deferred`.\n\n"
         "Preview waiting launchers and their holders with `dot_bridge update --dry-run`. "
         "Use `dot_bridge update` while clients and gateways stay running. "
         "To roll back, use `dot_bridge update --to TAG`. "
         "Launchers forward immediately and finish replacement automatically when free. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
         "If the 0.2.2 guard refuses, get the verified installer. "
-        "Use version 0.2.5 or newer. "
-        "From its folder, run `.\\install.ps1 -Ref dot-bridge-v0.2.5`.\n\n"
+        "Use version 0.2.6 or newer. "
+        "From its folder, run `.\\install.ps1 -Ref dot-bridge-v0.2.6`.\n\n"
         "An update can replace the first installation in the background. "
         "On Linux and macOS, a second update waits for it. "
         "Windows updates and rollbacks continue while a launcher is busy. "

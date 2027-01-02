@@ -54,7 +54,7 @@ For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an
 1. On Windows, use the [verified setup script](#install) and open a new terminal. For a direct uv installation, run this command.
 
    ```sh
-   uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"
+   uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.6#subdirectory=scripts/dot_bridge"
    ```
 
    To install this checkout instead, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the repository root.
@@ -204,9 +204,9 @@ The server cannot disable its own collaboration tools. The worker thread runs wi
 ## Install
 
 <!-- bridge-docs:begin requirements -->
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.6#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-On Windows, open PowerShell in the folder containing the verified installer. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.5`.
+On Windows, open PowerShell in the folder containing the verified installer. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.6`.
 
 The Windows installer and updater use ZIP archives from 0.2.4. Each archive matches the release commit. The 0.2.2 updater still needs Git. Without Git, run the verified `install.ps1` above with `-Yes`. The release page gives the script's hash, not a ZIP's. A ZIP's copy has CRLF line ends and another hash.
 
@@ -220,9 +220,11 @@ Routine cleanup waits at least 24 hours. Explicit uninstall removes idle version
 
 When install.ps1 reports `publication_deferred`, a launcher is in use. An update waiting for launcher replacement exits with 13. `dot_bridge update --json` reports `finished: true` after a successful update. Previews report `false`.
 
+The updaters before 0.2.5 have no such field. Check that `path_version` names the new version. `profile_errors` must be 0. `status` must not say `publication_deferred`.
+
 Preview waiting launchers and their holders with `dot_bridge update --dry-run`. Use `dot_bridge update` while clients and gateways stay running. To roll back, use `dot_bridge update --to TAG`. Launchers forward immediately and finish replacement automatically when free. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-If the 0.2.2 guard refuses, get the verified installer. Use version 0.2.5 or newer. From its folder, run `.\install.ps1 -Ref dot-bridge-v0.2.5`.
+If the 0.2.2 guard refuses, get the verified installer. Use version 0.2.6 or newer. From its folder, run `.\install.ps1 -Ref dot-bridge-v0.2.6`.
 
 An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. Windows updates and rollbacks continue while a launcher is busy. During preparation, retry the printed command after a minute. During rollback, follow the printed recovery instructions.
 
@@ -232,7 +234,7 @@ A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List 
 
 Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
 
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.6#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Upgrading from 0.1.15? If its updater missed a profile, run `dot_bridge update` for that profile. Register older custom Claude profiles again with `install-mcp`. An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`.
 
@@ -244,7 +246,7 @@ Preview client repairs and automatic gateway restarts with `dot_bridge update --
 
 On Windows, the update moves the enabled, unedited gateway check from 0.2.2 to pythonw.exe. The gateway and lease checks run without opening a console window.
 
-For the bootstrap scripts below, use `--ref dot-bridge-v0.2.5` on Unix or `-Ref dot-bridge-v0.2.5` on Windows.
+For the bootstrap scripts below, use `--ref dot-bridge-v0.2.6` on Unix or `-Ref dot-bridge-v0.2.6` on Windows.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Repeat setup for each CLI home after an upgrade.
 
@@ -317,7 +319,7 @@ For removal, preview each CLI home with `dot_bridge post-install --uninstall --d
 
 Stop `serve` with Ctrl-C and close every client before you remove the tool. On Windows a running program leaves half of the tool behind. The uninstall preview names the clients that still need it. Check shortcuts too.
 
-On Windows run `install.ps1 -Uninstall`, because uv does not know the tool any more 24 hours after an update. On Linux and macOS run `install.sh --uninstall`. Without a bootstrap installation or an update, `uv tool uninstall dot-bridge` is enough.
+On Windows run `install.ps1 -Uninstall`, because uv does not know the tool any more 24 hours after an update. On Linux and macOS run `install.sh --uninstall`. Without write access to the command folder or the tool folder it changes nothing and names the folder. If a removal stopped half way, run it again: it removes the commands that are left. Without a bootstrap installation or an update, `uv tool uninstall dot-bridge` is enough.
 
 The bootstrap's `--uninstall` or `-Uninstall` combines the last home's detach and tool removal. It verifies the selected receipt and bin directory before detach and removal. Shared prerequisites stay installed.
 
@@ -1222,7 +1224,7 @@ On leased machines, use `dot_bridge compute each -- uptime` to check every lease
 Choose where to run your commands.
 
 - The Dot has its own workspace. Reach it with `--target dot-workspace`. Workers cannot use it.
-- Bridge limit: one container fork per workspace member across profiles for the bridge host's OS user. Both `worker_spawn environment=managed` and `dot_bridge env start` use this slot. See the [forkprobe results](naming/spec/COMPUTE-ONLY.md#31-fork-capacity-forkprobe-dogf93).
+- Bridge limit: one container fork per workspace member across profiles for the bridge host's OS user. Both `worker_spawn environment=managed` and `dot_bridge env start` use this slot. This cap is ours: in a probe the service started two forks for each of two members at once. See the [forkprobe results](naming/spec/COMPUTE-ONLY.md#31-fork-capacity-forkprobe-dogf93).
 - The bridge tracks a separate draft slot for each owned configuration. Use `dot_bridge env start --draft` to run commands without a model. Stop the draft with `dot_bridge env stop --worker HANDLE`.
 
 `managed_slot.free` reports fork capacity only. A busy fork can leave room for a draft.
@@ -1873,7 +1875,7 @@ Errors and logs are redacted. Bearer tokens, JWTs, API keys, Tailscale keys, acc
 ## Security
 
 - **Loopback and token.** The gateway binds loopback by default and refuses to start without a token. Tokens compare as digests. A browser `Origin` is rejected.
-- **Local permissions.** The managed token, exec control file and ledger use owner-only permissions (0600 on POSIX, a protected owner-only ACL on Windows). The bridge requests 0700 for new profile folders, and on Linux and macOS 0600 for new private files under `$CODEX_HOME/.dot_bridge`. Existing folders keep their permissions. Run `dot_bridge doctor` to list a `chmod` command, or on Windows a PowerShell command, for each path that needs repair. A file system without ACLs is reported.
+- **Local permissions.** The managed token, exec control file and ledger use owner-only permissions (0600 on POSIX, a protected owner-only ACL on Windows). On Linux and macOS the bridge creates a new profile home with 0700, and folders and private files under `$CODEX_HOME/.dot_bridge` with 0700 and 0600. Codex writes its own databases in the home with the mode that your umask gives, so the mode of the home protects them. Existing folders keep their permissions. Run `dot_bridge doctor` to list a `chmod` command, or on Windows a PowerShell command, for each path that needs repair. A file system without ACLs is reported.
 - **Worker data.** The worker route sends prompts, history, developer instructions, tool definitions and results to a forked Dot worker thread. The Dot listing omits this thread. Close archives it. The subagent route sends the same data to a fresh `aeon_child` thread. Gateway bindings store hashes and opaque IDs.
 - **Inherited history.** A new fork must be empty or carry only the inert seed turn. The bridge checks the inherited count and accepts a single turn from its dedicated prewarm seed or a verified seed exchange. It archives other forks before sending work. The same rule applies to `fork_full`.
 - ⛔ **Room messages persist.** The room route and `delegate --mode room` post into the Dot's persistent room. Anyone with the room can read them, and the bridge cannot erase them. Send only material you mean to share there.
@@ -2001,6 +2003,8 @@ The bridge can translate them into a different process exit.
 | `23` | Docker could not select the dot-bridge context. For separate storage, lease a guest with dot_bridge compute up NAME. |
 | `24` | The requested storage driver did not become ready. Details are in dot-bridge-docker/daemon.log under the runtime directory. For separate storage, lease a guest with dot_bridge compute up NAME. |
 | `76` | The guest kit changed. |
+| `78` | A newer version on this PC looks after the guest. |
+| `79` | Another version began to change the guest kit and has not finished. |
 | `86` | File checksum mismatch. |
 | `87` | The file destination is a directory. |
 | `88` | The source is not a regular file. |
@@ -2468,7 +2472,7 @@ A permissions change can happen during the edit. Then review the file and retry.
 
 The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
-Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. To select an older release, use `dot_bridge update --to dot-bridge-v0.2.4`.
+Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. To select an older release, use `dot_bridge update --to dot-bridge-v0.2.5`.
 
 Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. Run the update on the PC where the bridge is installed.
 
@@ -8542,7 +8546,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    Close shares and terminals, stop writers and wait for jobs. Back up work outside `/workspace`.
    Running jobs, active writers, open terminal sessions, containers or volumes can block the purchase.
-   The bridge also stops for incomplete checks, files it cannot move, insufficient archive or disk space, or fewer than four free configurations.
+   The bridge also stops for incomplete checks, files it cannot move, insufficient archive or disk space, or fewer than four free configurations. The number four is our choice and not a limit of the service.
 
    A direct tailnet connection or a group membership change also blocks replacement.
    A silent source, an incompatible lease timer or an unverified setup can also stop the purchase.
@@ -8603,7 +8607,8 @@ $names = ($reply | ConvertFrom-Json).given_out
    ```
 
    Stop if packing, checksumming or listing fails. Fix the error and repeat before copying.
-   It cannot read some files of containers, for example those of a database.
+   The tar of an ordinary user cannot read some files of containers, for example those of a database. A container
+   can: mount the folder into one with `docker run -v` and run tar there.
    The tar file needs as much free room as the workspace. It keeps links and executable bits.
 
    The four entries that tar leaves out belong to the first machine.
@@ -9020,7 +9025,7 @@ registers no device. To join later, run
 
 On the default route, `out`, the platform proxy ends each TLS connection and opens another one to the destination.
 It can read the address, headers and body, including access tokens. We have no evidence that it keeps any of them.
-Plain machines always use this proxy. The passt route also uses it.
+Plain machines use this proxy by default. The passt route also uses it.
 
 On one guest with podnet beta.32, `out` was faster for one large download.
 A single 25 MB download reached 35 to 56 MB/s on `out`.
@@ -9052,7 +9057,7 @@ This guest does not trust the proxy certificate. With `--via out`, `--no-fallbac
 Set `guest_fallback = false` in the same table to disable fallback for new guests.
 A guest without fallback that runs is not ended when its way fails. Its status says offline, and its router is tried again.
 While its router is down the supervisor spaces retries farther apart with a random delay. Between retries it checks the configured proxy every 10 to 15 seconds. A TCP connection starts another attempt immediately.
-A guest on the QEMU kernel cannot take a new router, so it restarts with it.
+This version restarts a guest on the QEMU kernel to give it a new router.
 
 If such a guest is gone, the timer starts it again on the chosen way. It waits longer each time, up to 15 minutes.
 Until it runs, declared outputs are not copied to this PC.
@@ -9127,7 +9132,7 @@ The service grant alone ends a lease; the requested `--ttl` never does. Status a
 
 ### Before you switch the PC off
 
-A kept machine keeps running while this PC is off. Only this PC renews its service grant. If the grant expires,
+A kept machine keeps running while this PC is off. In this version only the computer that runs the lease timer renews its service grant. If the grant expires,
 the machine ends with its files. Copies already saved to this PC survive.
 
 Before a longer pause, run
@@ -9343,7 +9348,7 @@ over:
   access in your tailnet policy.
 - Bob can change what he has, so something of bob's can stay on it: files, containers, services, a key of bob's own. No
   way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
-- While this PC is off, no way through it is open. Sessions still end at their time, and with them the programs that
+- While this PC is off, no way through it is open. A share with `--tailnet` and a group do not need it. Sessions still end at their time, and with them the programs that
   bob left in the background.
 - Each share has a key of its own. After `--off` or its end the old folder opens nothing any more, also not the next
   share with bob, so give bob the new one. A key that bob gave you with `--key` is bob's, and opens each share for it.

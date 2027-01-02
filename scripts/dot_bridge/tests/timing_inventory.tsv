@@ -520,10 +520,8 @@ test_compute_top.py	93	facts	dict(answer_s)	0.6
 test_compute_top.py	179	test_thirty_machines_on_three_profiles_and_one_that_cannot_be_read	dot_bridge.env_access.REGISTRY_READ_WAIT_S	0.0
 test_compute_top.py	310	test_watch_shows_it_again_until_ctrl_c	compute_top.time.sleep	replacement
 test_compute_top.py	444	test_the_growth_of_the_disk_is_never_that_of_a_moment	dict(answer_s)	1.0
-test_compute_top.py	530	test_fleet_capture_deadline_includes_ssh_helpers	embedded time.sleep	60.0
+test_compute_top.py	529	<module>	embedded time.sleep	90.0
 test_compute_top.py	536	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
-test_compute_top.py	537	test_fleet_capture_deadline_includes_ssh_helpers	time.monotonic() - started	2.5
-test_compute_top.py	543	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
 test_compute_top.py	656	test_machine_warning_command_selects_the_affected_lease	dict(observed_seconds_ago)	0.0
 test_concurrency_lifecycle.py	58	test_interrupt_reserves_idle_assignment	started.wait	2.0
 test_concurrency_lifecycle.py	62	test_interrupt_reserves_idle_assignment	replaced.wait	2.0
@@ -1126,6 +1124,7 @@ test_gateway_restart.py	62	test_handoff_preserves_slow_request	time.sleep	0.12
 test_gateway_restart.py	90	test_handoff_preserves_slow_request	time.sleep	0.02
 test_gateway_restart.py	267	test_restart_start_modes	time.sleep	0.05
 test_gateway_restart.py	280	test_restart_start_modes	time.sleep	0.05
+test_gateway_restart.py	309	test_restart_start_modes	time.sleep	0.5
 test_gateway_restart.py	387	served	time.sleep	0.03
 test_gateway_restart.py	411	slow_start	embedded time.sleep	3.0
 test_gateway_restart.py	420	slow_drain	embedded time.sleep	3.5
@@ -1174,7 +1173,6 @@ test_guest_offline.py	93	Machine.boot	embedded time.sleep	600.0
 test_guest_offline.py	119	Machine.spawn	time.sleep	0.01
 test_guest_offline.py	132	Machine.call	time.sleep	0.01
 test_guest_offline.py	235	test_an_installer_is_known_by_its_run_word	embedded time.sleep	60.0
-test_guest_offline.py	240	test_an_installer_is_known_by_its_run_word	time.sleep	0.01
 test_guest_ownership.py	543	enrolled	NODE_WAIT_S	0.0
 test_guest_router_restart.py	52	link	time.sleep	1.0
 test_guest_router_restart.py	67	test_the_guest_connects_its_link_again_once_for_each_new_router	time.sleep	3.0
@@ -1218,7 +1216,7 @@ test_guest_supervisor.py	383	test_the_guest_starts_only_after_the_router_is_read
 test_guest_supervisor.py	385	test_the_guest_starts_only_after_the_router_is_ready	shell sleep	1.5
 test_guest_supervisor.py	385	test_the_guest_starts_only_after_the_router_is_ready	shell sleep	4.0
 test_guest_supervisor.py	432	test_each_end_of_a_life_has_a_time_and_a_cause	shell sleep	1.0
-test_guest_supervisor.py	433	test_each_end_of_a_life_has_a_time_and_a_cause	shell sleep	5.0
+test_guest_supervisor.py	440	test_each_end_of_a_life_has_a_time_and_a_cause	shell sleep	0.1
 test_guest_supervisor.py	455	test_each_exit_code_of_the_kernel_has_its_own_answer	shell sleep	0.1
 test_guest_supervisor.py	471	test_the_word_of_the_life_before_says_nothing_about_this_one	shell sleep	1.0
 test_guest_supervisor.py	471	test_the_word_of_the_life_before_says_nothing_about_this_one	shell sleep	0.2
@@ -1541,6 +1539,7 @@ test_model_return.py	176	test_a_check_never_waits_behind_the_work_of_the_user	sl
 test_native_exe.py	95	test_acceptance_rejects_bad_header_before_any_launch	dict(timeout)	1.0
 test_native_exe.py	147	test_failed_cli_version_preserves_independent_checks	acceptance._codex_cli(timeout)	1.0
 test_network_json.py	23	test_network_failure_json.fail	network.connect(timeout)	1.0
+test_older_programs.py	86	test_a_start_is_refused_where_the_admission_really_changed	time.time() + offset	1.0
 test_open_clients_022.py	285	ready	time.sleep	0.03
 test_open_clients_022.py	307	private_sshd	time.sleep	0.025
 test_open_clients_022.py	385	pods	time.sleep	0.05
@@ -1666,6 +1665,7 @@ test_pool_recovery.py	1810	test_sixteen_clients_survive_three_cuts.cuts	time.sle
 test_pool_recovery.py	1814	test_sixteen_clients_survive_three_cuts.cuts	time.sleep	0.5
 test_pool_recovery.py	1817	test_sixteen_clients_survive_three_cuts.cuts	time.sleep	0.7
 test_pool_recovery.py	1819	test_sixteen_clients_survive_three_cuts.cuts	time.sleep	1.5
+test_pool_recovery.py	1865	test_each_cut_that_hides_a_turn_rebuilds_its_conversation_once	OUTAGE_RETRY_S	1.0
 test_pool_recovery.py	1968	test_a_result_after_the_tool_deadline_goes_on	deadline	2.0
 test_pool_recovery.py	1982	test_a_result_after_the_tool_deadline_goes_on	time.sleep	2.1
 test_pool_recovery.py	2081	test_lost_json_reader_releases_binding_before_delivery	client.patience	0.5
@@ -1696,7 +1696,6 @@ test_posix_install.py	150	test_killed_generation_waits_for_the_inherited_uv_leas
 test_power_cut.py	91	test_power_cut	time.sleep	int(delay)
 test_power_cut.py	123	test_resolve_renews_evidence_wait_without_repeating	MAX_UNCERTAIN_S	0.0
 test_power_cut.py	148	test_pooled_history_without_worker	MAX_UNCERTAIN_S	0.0
-test_power_cut.py	172	test_a_slow_list_of_turns_keeps_no_conversation_closed	one.patience	1.5
 test_power_cut.py	189	test_a_slow_list_of_turns_keeps_no_conversation_closed.slow	end - time.monotonic()	2.5
 test_power_cut.py	219	test_unlisted_acknowledged_turn_without_worker	MAX_UNCERTAIN_S	0.0
 test_process_watch.py	16	<module>	embedded time.sleep	600.0
@@ -1996,7 +1995,7 @@ test_round3_core.py	198	test_room_fallback_survives_extraction_and_compact_pages
 test_round3_core.py	291	test_timeout_alias_and_compact_help	tool(timeout)	0.0
 test_round3_core.py	372	test_online_wait_reports_connecting_then_active	tool(timeout)	0.0
 test_round4_core.py	40	test_long_progress_keeps_redaction_context	time.sleep	0.01
-test_round4_core.py	48	test_long_progress_keeps_redaction_context	timeout	0.12
+test_round4_core.py	50	test_long_progress_keeps_redaction_context	timeout	0.5
 test_round4_core.py	217	test_failed_spare_transfer_and_legacy_alias	other.gc(older_than_s)	0.0
 test_round4_core.py	552	test_direct_shell_gated_during_upload_and_setup_warning	wait	0.02
 test_round4_core.py	589	test_unrelated_stdio_roster_while_env_command_blocks	entered.wait	1.0
@@ -2036,6 +2035,7 @@ test_rv_fleet.py	288	test_the_line_holds_when_its_waiters_are_killed	time.sleep	
 test_rv_fleet.py	292	test_the_line_holds_when_its_waiters_are_killed	time.sleep	0.05
 test_rv_fourth.py	159	test_a_program_that_writes_a_log_ends_the_save_and_does_not_hang_it	shell sleep	0.02
 test_rv_shared_reader.py	102	test_unusual_names	fileio.time.sleep	replacement
+test_rv_shared_reader.py	121	test_ten_thousand_missing_files	fileio.time.sleep	replacement
 test_safe_stop.py	65	box	RETRY_S	0.01
 test_safe_stop.py	218	doubt	ANSWER_S	0.05
 test_safe_stop.py	812	test_unreadable_job_directory_prevents_retirement	shell sleep	60.0
@@ -2130,8 +2130,8 @@ test_small_watcher.py	60	test_a_plain_gateway_has_a_small_watcher_and_restarts	t
 test_ssh_family.py	20	<module>	embedded time.sleep	60.0
 test_ssh_family.py	20	<module>	embedded time.sleep	0.005
 test_ssh_family.py	20	<module>	embedded time.sleep	60.0
-test_ssh_family.py	70	test_hundred_failed_connections	BEAT_S	0.1
-test_ssh_family.py	89	test_hundred_failed_connections.run	asyncio.sleep	0.0
+test_ssh_family.py	70	hundred_failed_connections	supervisor.BEAT_S	0.1
+test_ssh_family.py	88	hundred_failed_connections.run	asyncio.sleep	0.0
 test_ssh_family.py	143	test_supervisor_killed	time.sleep	0.02
 test_ssh_family.py	263	test_cancel_stopped_login.freeze	embedded time.sleep	60.0
 test_ssh_family.py	270	test_cancel_stopped_login.freeze	asyncio.sleep	0.01
@@ -2158,7 +2158,7 @@ test_stuck_conversations.py	134	test_lost_thread_on_the_subagent_plane	Harness(c
 test_stuck_conversations.py	204	test_parallel_calls_with_one_acknowledged	time.sleep	0.5
 test_stuck_conversations.py	320	test_unverified_pause_after_restart_clears_within_the_bound	PAUSE_WAIT_S	0.2
 test_stuck_conversations.py	419	test_new_message_after_a_disconnect_stops_the_old_turn	time.sleep	0.01
-test_stuck_conversations.py	428	test_new_message_after_a_disconnect_stops_the_old_turn	time.monotonic() - started	3.0
+test_stuck_conversations.py	432	test_new_message_after_a_disconnect_stops_the_old_turn	time.sleep	int(reply.headers['retry-after'])
 test_stuck_conversations.py	599	test_receipt_lock_of_another_request_is_retryable.Quick.acquire	acquire(timeout)	0.05
 test_stuck_conversations.py	651	test_closed_call_does_not_hide_the_open_calls	Harness(confirm_wait_seconds)	0.0
 test_stuck_conversations.py	707	test_silent_turn_after_a_closed_call_is_bounded	MAX_OUTAGE_S	1.0
@@ -2177,7 +2177,7 @@ test_timer_handover.py	543	test_check_replaces_only_its_silent_timer	embedded ti
 test_timer_handover.py	669	test_purchase_sees_the_published_timer_from_the_forwarded_command	request_deadline(deadline)	0.0
 test_timer_handover.py	675	test_purchase_sees_the_published_timer_from_the_forwarded_command	request_deadline(deadline)	0.0
 test_timer_liveness.py	82	test_resolver_obeys_deadline	time.monotonic() + offset	0.05
-test_timer_publication.py	196	test_held_original_024_can_serve_a_new_purchase	request_deadline(deadline)	0.0
+test_timer_publication.py	197	test_held_original_024_can_serve_a_plain_machine_and_no_guest	request_deadline(deadline)	0.0
 test_timing_cases.py	8	test_imported_fixture_and_helper_are_attributed	embedded time.sleep	0.1
 test_timing_inventory.py	9	test_inventory_recognises_short_waits	embedded time.sleep	4.0
 test_timing_inventory.py	56	test_inventory_follows_helpers_and_deadline_expressions	embedded time.sleep	0.1
@@ -2372,6 +2372,7 @@ test_worker_durability.py	199	test_pending_archive_of_an_exited_owner_is_retried
 test_worker_durability.py	199	test_pending_archive_of_an_exited_owner_is_retried	SETTLE_RETRY_S	0.05
 test_worker_durability.py	658	quick	CLEANUP_RETRY_S	0.05
 test_worker_durability.py	658	quick	CLEANUP_RETRY_S	0.05
+test_worker_durability.py	691	close_when_free	time.sleep	0.05
 test_worker_durability.py	787	test_stop_verified_by_the_janitor_frees_the_name	pool.gc(older_than_s)	0.0
 test_worker_durability.py	787	test_stop_verified_by_the_janitor_frees_the_name	pool.gc(managed_older_than_s)	0.0
 test_worker_durability.py	800	test_close_reports_the_stop_when_cleanup_finishes_during_admission	team._pool.gc(older_than_s)	0.0

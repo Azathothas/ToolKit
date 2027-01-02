@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import httpx
 import psutil
 import pytest
+from provider_harness import ANSWER_S
 from test_limit_wait import until
 from test_pool_recovery import PATH, TOKEN, h as h, lost
 from test_two_gateways import client, two as two
@@ -169,11 +170,24 @@ def test_a_slow_list_of_turns_keeps_no_conversation_closed(h, monkeypatch, liste
     but needed 1.8 s for it, and each look had 1 s or 2 s. Every retry got 409 recovery_wait_expired."""
     one = client(h, 1).say()
     h.service.steps, h.service.silent = 0, True
-    one.patience = 1.5
-    assert one.post() is None  # The client leaves in the middle of the turn.
-    (turn,) = h.service.turns.values()
     home = h.members[0].profile.codex_home
-    until(lambda: [p for p in (home / ".dot_bridge/replay").glob("?" * 64 + ".json") if '"abandoned"' in p.read_text()])
+
+    def receipts():
+        return [replay.Receipt(p).data for p in (home / ".dot_bridge/replay").glob("?" * 64 + ".json")]
+
+    script = "import httpx,json,sys; httpx.post(**json.load(sys.stdin),timeout=90)"
+    with subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, text=True) as caller:
+        try:
+            headers = one.headers | {"Authorization": "Bearer " + TOKEN}
+            json.dump(dict(url=h.base + PATH, json=one.body, headers=headers), caller.stdin)
+            caller.stdin.close()
+            until(lambda: any(r.get("phase") == "admitted" for r in receipts()), ANSWER_S)
+        finally:  # The client leaves in the middle of the turn, whenever that has begun.
+            for child in psutil.Process(caller.pid).children(recursive=True):
+                child.kill()
+            caller.kill()
+    until(lambda: any(r.get("abandoned") for r in receipts()), ANSWER_S)
+    (turn,) = h.service.turns.values()
     h.stop()
     (path,) = (home / ".dot_bridge/replay").glob("?" * 64 + ".json")
     # The record that 0.2.4 left: its own stop got no answer, and the first refusal is long ago.

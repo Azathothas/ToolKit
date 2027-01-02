@@ -4,19 +4,19 @@ encode/httpcore pull request 1118, encode/httpx issues 3566 and 3895."""
 
 import socket
 import ssl
+import subprocess
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock
 
-import h2.config
 import h2.connection
-import h2.events
 import httpcore
 import httpx
 import pytest
 from conftest import write_auth_json
+from h2_server import Server
 from test_fix_f import finish_batch, server, tool
 from test_qa_blind_fixes import make_bundle
 from test_worker_plane import FakeAsb
@@ -25,68 +25,18 @@ from dot_bridge import asb, rpc_log, runtime_env
 from dot_bridge.auth import AuthManager
 
 
-class Server:
-    """Answers at once, `/slow` after a second, `/never` not at all, and `/stream` with one byte and no end."""
-
-    def __init__(self):
-        self.connections = 0
-        self.listener = socket.create_server(("127.0.0.1", 0), backlog=256)
-        self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}"
-        threading.Thread(target=self.accept, daemon=True).start()
-
-    def accept(self):
-        while True:
-            try:
-                sock, _ = self.listener.accept()
-            except OSError:
-                return
-            self.connections += 1
-            threading.Thread(target=self.serve, args=(sock,), daemon=True).start()
-
-    def serve(self, sock):
-        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False))
-        lock, paths = threading.Lock(), {}
-
-        def answer(stream, end=True):
-            with lock:
-                conn.send_headers(stream, [(":status", "200")])
-                conn.send_data(stream, b"ok", end_stream=end)
-                sock.sendall(conn.data_to_send())
-
-        try:
-            conn.initiate_connection()
-            sock.sendall(conn.data_to_send())
-            while data := sock.recv(65536):
-                ended = []
-                with lock:
-                    for event in conn.receive_data(data):
-                        if isinstance(event, h2.events.RequestReceived):
-                            paths[event.stream_id] = dict(event.headers)[b":path"].decode()
-                        elif isinstance(event, h2.events.DataReceived):
-                            conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
-                        elif isinstance(event, h2.events.StreamEnded):
-                            ended.append(event.stream_id)
-                    sock.sendall(conn.data_to_send())
-                for stream in ended:
-                    if paths[stream] == "/slow":
-                        threading.Timer(1, answer, (stream,)).start()
-                    elif paths[stream] != "/never":
-                        answer(stream, end=paths[stream] != "/stream")
-        except (OSError, h2.exceptions.ProtocolError):
-            pass
-        finally:
-            sock.close()
-
-
 @pytest.fixture
 def lab():
     remote = Server()
-    # Without TLS the client must be told that the server speaks HTTP/2. The limits are those of the bridge.
-    limits = httpx.Limits(max_connections=200, max_keepalive_connections=200)
-    plain = httpx.Client(http1=False, http2=True, base_url=remote.url, timeout=10, trust_env=False, limits=limits)
-    with rpc_log.configure_client(plain) as client:
+    with rpc_log.configure_client(plain_client(remote.url)) as client:
         yield remote, client
     remote.listener.close()
+
+
+def plain_client(url, timeout=10):
+    # Without TLS the client must be told that the server speaks HTTP/2. The limits are those of the bridge.
+    limits = httpx.Limits(max_connections=200, max_keepalive_connections=200)
+    return httpx.Client(http1=False, http2=True, base_url=url, timeout=timeout, trust_env=False, limits=limits)
 
 
 def one(client, path="/", **kwargs):
@@ -101,14 +51,20 @@ def parallel(client, calls, threads=16):
         return list(executor.map(lambda number: one(client, f"/{number}"), range(calls)))
 
 
-def test_forced_thread_switches_break_no_call(lab):
-    _, client = lab
+def test_forced_thread_switches_break_no_call():
+    """On a full computer these switches hold up this whole process for many seconds. So the server has its own one,
+    and the client waits for an answer as long as it takes: only an answer that never comes is a fault."""
+    program = [sys.executable, str(Path(__file__).with_name("h2_server.py"))]
     interval = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)
-    try:
-        assert set(parallel(client, 1500)) == {"ok"}
-    finally:
-        sys.setswitchinterval(interval)
+    with subprocess.Popen(program, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
+        try:
+            plain = plain_client(server.stdout.readline().strip(), timeout=600)
+            with rpc_log.configure_client(plain) as client:
+                sys.setswitchinterval(1e-6)
+                assert set(parallel(client, 1500)) == {"ok"}
+        finally:
+            sys.setswitchinterval(interval)
+            server.stdin.close()
 
 
 def test_a_thread_switch_after_the_stream_id_breaks_no_call(lab, monkeypatch):

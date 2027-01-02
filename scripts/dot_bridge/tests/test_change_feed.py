@@ -34,6 +34,8 @@ def test_rotation_and_expired_cursor(tmp_path, monkeypatch):
     monkeypatch.setattr(events, "LIMIT", 300)
     for i in range(15):
         events.publish(tmp_path, "worker.finished", str(i))
+    if writer := events._writer:
+        writer.join()  # A reader waits half a second for it. Here all fifteen have to be written.
     rows = events.read(tmp_path, None)
     assert 1 < rows[0]["seq"] < 15
     assert [r["seq"] for r in events.read(tmp_path, rows[0]["seq"])] == list(range(rows[0]["seq"] + 1, 16))

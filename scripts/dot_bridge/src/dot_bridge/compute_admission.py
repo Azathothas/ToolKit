@@ -78,6 +78,7 @@ TIMER_FRESH_S = 60
 # Every further lease of the profile shares the timer's process, its connections and the account's request limits.
 TIMER_FRESH_PER_LEASE_S = 15
 R8_WAIT_S = 75
+START_WAITS_S = R8_WAIT_S + 60  # A start whose checks passed waits for the timer and stores its end within this time.
 R1_TRIES = 3
 R1_WAIT_S = 3
 CLOCK_SKEW_S = 5
@@ -670,13 +671,25 @@ TIMER_DOWN = (
 UNFINISHED = "All checks pass now, but the start was never finished"
 
 
-def unfinished(row, name):
-    """A start that ended only because no visit of the lease timer came: what to say about it, or None. Nobody can log
-    in to that machine, and the timer renews no start that was never admitted."""
+def left_behind(member, alone):
+    """Every check of a start has passed, and no command admits it any more: that one ended or was ended. `alone`: the
+    caller holds the work lock, so no other pass runs."""
+    done = member.get("checks_completed_at", 0)
+    if not time.time() - done > START_WAITS_S or (member.get("refusal") or {}).get("at", 0) >= done:
+        return False
+    tickets = (member.get("tickets") or {}).values()
+    return alone or not any(t.get("kind") == "certify" and t.get("expires", 0) > time.time() for t in tickets)
+
+
+def unfinished(row, name, *, alone=False):
+    """A start whose checks passed and that nobody finished, for example because no visit of the lease timer came: what
+    to say about it, or None. Nobody can log in to that machine, and the timer renews no start that was never
+    admitted."""
     member = row["compute"]
     # Its checks are those of the machine before a restart.
     other = any(member.get(key) for key in ("admitted_at", "replaced", "restart"))
-    if member.get("admission") != "incomplete" or other:
+    ended = member.get("admission")
+    if other or not (ended == "incomplete" or ended == "certifying" and left_behind(member, alone)):
         return None
     checks = {**member.get("checks", {}), "R8": timer_check(member, row)}
     if not all(checks.get(key, {}).get("ok") for key in core_names(member)) or not guest_checks_pass(member, checks):
@@ -908,8 +921,18 @@ def replaced_error(member):
     return compute_session.replacement(found.get("changed", []), found.get("unmarked") is True)
 
 
+def not_ours(exc):
+    """Another version of dot_bridge on this PC looks after this guest, or had begun to. This program can say nothing
+    about the guest, neither for nor against it."""
+    return reason_of(exc) in ("guest_kit_of_another_version", "guest_kit_unconfirmed")
+
+
 class AdmissionChanged(LeaseRowChanged):
     """Another observer recorded a refusal while this one read. The caller may ask again; this read is void."""
+
+
+class StartOvertaken(AdmissionChanged):
+    """The checks of a start do not stand any more. Asking again does not help; `up --resume` checks the machine."""
 
 
 def _partial_grant(exc):
@@ -960,6 +983,7 @@ class AdmissionEvidence:
             self.failure is not None
             and classify_failure(self.failure) != Outcome.TRANSIENT
             and not isinstance(self.failure, LeaseRowChanged)
+            and not not_ours(self.failure)
         )
 
     def commit_read(self, manager, worker, sampled, *, session=False, any_lifetime=False):
@@ -1047,6 +1071,7 @@ class AdmissionEvidence:
                 kept |= certifying
             else:
                 member["admission_revision"] = revision + 1
+                member["refusal"] = {"revision": revision + 1, "reason": reason_of(exc), "at": time.time()}
             member.pop("tickets", None)
             if kept:
                 member["tickets"] = kept
@@ -1063,7 +1088,8 @@ class AdmissionEvidence:
         if row["compute"].get("replaced"):
             raise replaced_error(row["compute"])
         if self.failure is not None and not (
-            unavailable(self.failure) and recent(row["compute"], worker, time.time(), time.monotonic())
+            (unavailable(self.failure) or not_ours(self.failure))
+            and recent(row["compute"], worker, time.time(), time.monotonic())
         ):
             raise self.failure
         return grant
@@ -1222,6 +1248,7 @@ PARALLEL = (
     "host_revision",
     "platform",
     "admission_revision",
+    "refusal",
     "direct_tailnet",
     "shares",
     "shares_revision",
@@ -1238,9 +1265,21 @@ PARALLEL = (
     "guest_retry",
     "guest_net",
     "guest_engine",
+    # What the timer and `compute measure` measure, with the addresses that the user chose for it.
     "network_history",
     "network_cursor",
     "network_hours",
+    "network_trials",
+    "network_measurements",
+    "network_evidence",
+    "network_fault",
+    "last_network_probe",
+    "download_attempt_at",
+    "download_history",
+    "speed",
+    "slow_cpu",
+    "probe_urls",
+    "download_url",
 )
 
 # What a look at this same machine by another process stores, for example by an app from before an update. A pass that
@@ -2019,14 +2058,29 @@ def wait_for_timer(manager, worker, timer):
         time.sleep(1)
 
 
+def still_passed(member, before):
+    """If the checks of a start stand although the revision moved on. A program from before an update does not know the
+    guest kit of this one. It takes that for a refusal and leaves no note of it. Then nothing is known against the
+    machine, and the live proof of the commit decides. A refusal of this version has a note."""
+    if (member.get("refusal") or {}).get("revision", 0) > before.get("admission_revision", 0):
+        return False
+
+    def passed(record):
+        checks = {key: check for key, check in record.get("checks", {}).items() if key != "R8"}
+        return checks, *(record.get(key) for key in ("routes", "checks_completed_at", "restart", "replaced"))
+
+    return member.get("admission") in (before.get("admission"), "admitted") and passed(member) == passed(before)
+
+
 def commit(manager, worker, before):
     """Admit the generation only with a complete core pass and a current profile timer."""
     row = current_observation(manager, worker, before, beside=OF_ANOTHER_LOOK)
     member = row["compute"]
-    require(
-        member.get("admission_revision", 0) == before["compute"].get("admission_revision", 0),
-        "Compute admission changed.",
-    )
+    same = member.get("admission_revision", 0) == before["compute"].get("admission_revision", 0)
+    if not same and member.get("replaced"):
+        raise replaced_error(member)
+    if not same and not still_passed(member, before["compute"]):
+        raise StartOvertaken("Compute admission changed.", code="environment_unverified")
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     r8 = lease_timer_check(manager, worker, row)
     passed = all(checks.get(key, {}).get("ok") for key in core_names(member) if key != "R8") and r8["ok"]
@@ -2100,7 +2154,7 @@ def commit(manager, worker, before):
 
 def commit_beside_others(manager, worker, before, timer):
     """`commit`, again if another process stored something in between. The pass before it took minutes. A machine, a
-    guest, an end or a replacement that changed is refused each time, and a refusal of the admission at once."""
+    guest, an end or a replacement that changed is refused each time, and a refusal of this version at once."""
     for attempt in range(1, compute_lifecycle.ROW_CHANGE_TRIES + 1):
         seen = (manager.record(worker) or before)["compute"].get("checks_completed_at")
         if seen != before["compute"].get("checks_completed_at"):
@@ -2111,7 +2165,7 @@ def commit_beside_others(manager, worker, before, timer):
                 row = wait_for_timer(manager, worker, timer) or row
             return row
         except LeaseRowChanged as exc:
-            if isinstance(exc, AdmissionChanged) or attempt == compute_lifecycle.ROW_CHANGE_TRIES:
+            if isinstance(exc, StartOvertaken) or attempt == compute_lifecycle.ROW_CHANGE_TRIES:
                 raise
         time.sleep(0.2 * attempt)
 
@@ -2243,6 +2297,7 @@ def fenced(manager, worker):
 
 
 LEASE_CHANGED_RETRY_S = 15
+ADMISSION_CHANGED = "admission_changed"
 JOIN_S = 2700  # As long as the timer's own repair may take.
 OTHER_BUILD_S = compute_maintenance.HAND_OVER_S + compute_maintenance.SUCCESSOR_S
 FIRST_TICK_S = 20
@@ -2425,7 +2480,8 @@ def launch(manager, args):
     out.setdefault("usable_seconds", None)
     out.setdefault("ready_seconds", None)
     following = out.get("next_argv") or []
-    if code and args.resume is not None and following[-3:-1] == ["up", "--resume"]:
+    again = out.get("cause") == ADMISSION_CHANGED  # The one failure after which the same command helps.
+    if code and args.resume is not None and following[-3:-1] == ["up", "--resume"] and not again:
         out["next_argv"] = [*following[:-3], "status", following[-1]]
         refused = out.get("error_class") == Outcome.REFUSED.value and out.get("state") == "refused"
         told = "compute down" in (out.get("detail") or "")
@@ -2612,13 +2668,14 @@ def launched(manager, args):
                     request["tailscale_credential_file"] = str(path)
                 request["direct_tailnet"] = True
             announce = getattr(args, "announce", None) or say
+            guest = "guest_options" in request
             if adding:  # Building another configuration can itself take several minutes.
-                compute_maintenance.before_purchase(manager.home, announce)
+                compute_maintenance.before_purchase(manager.home, announce, guest=guest)
             say("allocating the machine")
             from .compute_configurations import allocate
 
             def begin(config):
-                compute_maintenance.before_purchase(manager.home, announce)
+                compute_maintenance.before_purchase(manager.home, announce, guest=guest)
                 compute_repeat.phase("starting the machine", start_time("guest_options" in request))
                 options = {"on_compute_claim": args.on_compute_claim} if getattr(args, "on_compute_claim", None) else {}
                 return manager.start(draft=True, compute_config=config, compute_request=request, **options)
@@ -2676,6 +2733,10 @@ def launched(manager, args):
                 if group and not joined[1]:
                     arrive(manager, worker, group, say, joined[0])
                 return joined
+            member = (manager.record(worker) or {}).get("compute") or {}
+            if "guest_options" in member:
+                called = compute_session.alias_of(member) or worker
+                compute_maintenance.before_purchase(manager.home, say, resumed=called)
         with (
             compute_lifecycle.warn_during_command(manager, worker),
             operation(manager, worker, ADMISSION_WAIT_S, compute_lifecycle.ADMISSION_WORK),
@@ -2743,6 +2804,8 @@ def launched(manager, args):
             before = manager.record(worker)
         if checked:
             say("checks passed; waiting for the first visit of the lease timer")
+            if "guest_options" in before["compute"] and compute_maintenance.in_the_way(manager.home, worker):
+                say("The lease timer that runs is of an older version. Waiting for it to hand over.")
             if wait_for_timer(manager, worker, timer) is None:
                 return fenced(manager, worker), 1
             current = manager.record(worker)
@@ -2761,6 +2824,14 @@ def launched(manager, args):
                 return fenced(manager, worker), 1
         publish_names(manager)
         out = derive(manager, worker, row)
+        refuses, member = None, row["compute"]
+        needed = [key for key in core_names(member) if key != "R8"]
+        done = [member.get("checks", {}).get(key, {}).get("ok") for key in needed]
+        if "guest_options" in member and member.get("admission") != "admitted" and all(done):
+            # Only the timer is missing. Another check that failed is the news, and its words stay.
+            refuses = compute_maintenance.in_the_way(manager.home, out.get("name") or worker)
+        if refuses:
+            out.update(detail=refuses[0], next_argv=refuses[1], cause="lease_timer_incompatible")
         if out["state"] != "ready" and not out["ssh_argv"] and (stays := what_stays(manager, worker, added)):
             out["detail"] = f"{out.get('detail') or 'The checks did not pass.'} {stays}"
         if checked and (group := group or (row["compute"].get("group") or {}).get("name")):
@@ -2809,6 +2880,15 @@ def launched(manager, args):
             out["configurations"] = configurations
         if cause and cause != reason:
             out["cause"] = cause  # A code that tells this fault from others with the same reason.
+        overtaken = isinstance(exc, AdmissionChanged) and worker
+        if overtaken:
+            row = manager.record(worker) or {}
+            called = compute_session.alias_of(row.get("compute") or {}) or worker
+            out["cause"] = ADMISSION_CHANGED
+            out["detail"] = (
+                "Compute admission changed: another program refused the machine while this start waited. "
+                f"Run dot_bridge compute up --resume {called}"
+            )
         if tries := getattr(exc, "compute_tries", None):
             out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. Tried {tries} times."
         if args.resume is None and worker and (lost := unconfirmed_start(manager, worker)):
@@ -2821,7 +2901,7 @@ def launched(manager, args):
                 error_class=Outcome.TRANSIENT.value,
                 retry_after_s=LEASE_CHANGED_RETRY_S,
                 detail=(out["detail"] or "Compute lease changed.")
-                + " A concurrent update changed the lease record; retry the same command.",
+                + ("" if overtaken else " A concurrent update changed the lease record; retry the same command."),
             )
         if reason == "lease_busy":
             out["state"] = "pending"

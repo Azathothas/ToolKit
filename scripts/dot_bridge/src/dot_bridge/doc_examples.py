@@ -146,7 +146,7 @@ def bind_profiles(commands):
         capture_output=True,
         text=True,
         encoding="utf8",
-        timeout=40,
+        timeout=600,  # Against a hang only, as in doc_spec.profile.
         **BACKGROUND,
     )
     if proc.returncode:

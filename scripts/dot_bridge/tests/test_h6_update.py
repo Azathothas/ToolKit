@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: 0BSD
+import argparse
 import json
 import os
+import re
+import shlex
 import shutil
 import sys
 from io import BytesIO
@@ -140,6 +143,68 @@ def update(tmp_path, monkeypatch):
 def test_update_fixture_refuses_an_unpublished_tag(update):
     with pytest.raises(ValueError, match="HTTP 404"):
         updater.release("dot-bridge-v9.9.9")
+
+
+def words_of(command):
+    """The words that the shell of this system makes of a printed command."""
+    if os.name != "nt":
+        return shlex.split(command)
+    return [quoted.replace("''", "'") or bare for quoted, bare in re.findall(r"'((?:[^']|'')*)'|(\S+)", command)]
+
+
+def test_retry_repeats_every_option_of_the_update(tmp_path):
+    from dot_bridge.cli import _build_parser
+
+    parser = _build_parser()
+    commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    given = ["update"]
+    for action in commands.choices["update"]._actions:
+        if not isinstance(action, argparse._HelpAction):
+            given.append(action.option_strings[-1])
+            if action.nargs != 0:
+                given.append(list(action.choices)[0] if action.choices else str(tmp_path / "it's a home"))
+    args = parser.parse_args(given)
+    assert args.unattended and args.as_json and args.to
+    program, *repeated = words_of(updater.repeat_command(args))
+    assert program == "dot_bridge" and vars(parser.parse_args(repeated)) == vars(args)
+
+
+def test_retry_of_a_refused_update_keeps_its_safety_check(update, monkeypatch):
+    args, root, home, _ = update
+    args.as_json = True
+
+    def refuse(*args, **options):
+        raise ValueError("Review modified skills")
+
+    monkeypatch.setattr(updater, "clients", refuse)
+    report = updater.update_release(args)
+    assert "modified skills" in report["error"] and not report["finished"]
+    words = words_of(report["retry"])
+    assert {"--unattended", "--json", "--to", args.to, str(home)} <= set(words)
+    assert selected(root / VERSIONS) is None
+
+
+@pytest.mark.parametrize(
+    ("pin", "full"),
+    [
+        ("v1.0.0", "dot-bridge-v1.0.0"),
+        ("1.0.0", "dot-bridge-v1.0.0"),
+        ("abc", None),
+        ("c325f3a", None),
+        ("", None),
+    ],
+)
+def test_wrong_tag_never_suggests_the_newest_release(update, monkeypatch, pin, full):
+    args, _, _, _ = update
+    args.to = pin
+    monkeypatch.setattr(updater, "release", lambda _: pytest.fail("looked for a release"))
+    report = updater.update_release(args)
+    assert "dot-bridge-vX.Y.Z" in report["error"] and not report["finished"]
+    if full:
+        words = words_of(report["retry"])
+        assert words[words.index("--to") + 1] == full and "--unattended" in words
+    else:
+        assert "retry" not in report
 
 
 def test_publish_then_recover_and_clean(update):
@@ -638,8 +703,9 @@ def test_preview_survives_a_library_that_a_gateway_has_loaded(update, monkeypatc
 
             os.link(loaded.__file__, folder / "loaded.pyd")
 
-    def denied(path, *_args, **_kwargs):
-        raise PermissionError(13, "Access is denied", str(path))
+    def denied(path, ignore_errors=False, **_kwargs):
+        if not ignore_errors:
+            raise PermissionError(13, "Access is denied", str(path))
 
     monkeypatch.setattr(updater, "install_version", install_version)
     if not native:
@@ -813,7 +879,10 @@ def test_keep_gateways_checks_recovery_before_probing_path_wrapper(update, monke
     wrapper.touch()
     monkeypatch.setattr(updater, "path_launcher", lambda: wrapper)
     monkeypatch.setattr(updater, "launcher_info", lambda *_: pytest.fail("wrapper can trigger gateway recovery"))
-    assert "--keep-gateways" in updater.update_release(args)["error"]
+    report = updater.update_release(args)
+    advice, command = report["error"].split(": ")
+    assert "--keep-gateways" in advice and "--keep-gateways" not in command
+    assert command == report["retry"].replace(" --keep-gateways", "")
 
 
 def test_preview_of_old_first_installation_preserves_its_dispatcher(update, monkeypatch):
@@ -994,7 +1063,7 @@ def test_publication_failure_retries_the_update_with_its_gateway_policy(update, 
     report = updater.update_release(args)
     assert "No space left" in report["error"]
     assert selected(root / VERSIONS) == args.to
-    assert report["retry"] == f"dot_bridge update --to {args.to} --keep-gateways"
+    assert f"--to {args.to} --keep-gateways" in report["retry"]
     assert report["error"].endswith(report["retry"])
 
 
@@ -1177,7 +1246,7 @@ def test_update_uses_release_archive(update):
 def test_install_pins_archive_before_starting_uv(tmp_path, monkeypatch, sha):
     from io import BytesIO
 
-    tag = "dot-bridge-v0.2.5"
+    tag = "dot-bridge-v0.2.6"
     calls = []
 
     monkeypatch.setattr(
@@ -1216,7 +1285,7 @@ def test_failed_installer_reports_redacted_diagnostic(tmp_path):
         "import sys; print('error: archive unavailable token=example-private',file=sys.stderr); sys.exit(2)",
     ]
     with pytest.raises(ValueError, match="archive unavailable") as failure:
-        updater.install_version(tmp_path / "dot-bridge-v0.2.5", cmd)
+        updater.install_version(tmp_path / "dot-bridge-v0.2.6", cmd)
     assert "example-private" not in str(failure.value)
 
 
@@ -1224,7 +1293,7 @@ def test_rollback_keeps_archive_updater(update, monkeypatch):
     import sys
     from dot_bridge import release_layout
 
-    monkeypatch.setattr("dot_bridge.__version__", "0.2.5")
+    monkeypatch.setattr("dot_bridge.__version__", "0.2.6")
 
     _, root, _, launcher = update
     versions = root / VERSIONS
@@ -1251,7 +1320,7 @@ def test_install_diagnostics_scrub_both_streams_and_multiline_values(tmp_path, c
         output += "\n" + footer + "\ncheck the archive"
     command = [sys.executable, "-c", f"import sys; print({output!r}, flush=True); sys.exit(2)"]
     with pytest.raises(ValueError) as failure:
-        updater.install_version(tmp_path / "dot-bridge-v0.2.5", command)
+        updater.install_version(tmp_path / "dot-bridge-v0.2.6", command)
     diagnostic = capfd.readouterr().err + str(failure.value)
     assert "invalid archive" in diagnostic
     assert "private-fixture" not in diagnostic and "fixture-body" not in diagnostic
@@ -1300,7 +1369,7 @@ def test_preview_then_apply_reuses_the_verified_archive(tmp_path, monkeypatch):
     import zipfile
     import sys
 
-    tag = "dot-bridge-v0.2.5"
+    tag = "dot-bridge-v0.2.6"
     tree = "tree-c8f57ae84f04fe445ac9" + "513140095313bcc53e0e"
     archive = tmp_path / "snapshot.zip"
     with zipfile.ZipFile(archive, "w") as package:
@@ -1319,8 +1388,8 @@ def test_preview_then_apply_reuses_the_verified_archive(tmp_path, monkeypatch):
     def build(argv, **kwargs):
         output = argv[-2]
         output.mkdir()
-        with zipfile.ZipFile(output / "dot_bridge-0.2.5-py3-none-any.whl", "w") as wheel:
-            wheel.writestr("dot_bridge-0.2.5.dist-info/METADATA", "Name: dot-bridge\nVersion: 0.2.5\n")
+        with zipfile.ZipFile(output / "dot_bridge-0.2.6-py3-none-any.whl", "w") as wheel:
+            wheel.writestr("dot_bridge-0.2.6.dist-info/METADATA", "Name: dot-bridge\nVersion: 0.2.6\n")
 
     monkeypatch.setattr(updater.release_archive.subprocess, "run", build)
 

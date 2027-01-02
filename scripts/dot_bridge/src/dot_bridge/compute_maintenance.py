@@ -11,6 +11,7 @@ starts the new program. If that one does not come, the old one goes on.
 
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -480,7 +481,7 @@ def held_original(owner, home):
     return False
 
 
-def may_look_after(owner, home):
+def may_look_after(owner, home, *, guest=True):
     """This timer can take a machine of this program, whoever started it and from whichever copy of the release."""
     from .compute_draft import SCHEMA
     from .distribution import running_build
@@ -489,10 +490,36 @@ def may_look_after(owner, home):
         return False
     if owner.get("version") == __version__:
         return owner.get("build") == running_build() or timer_place(owner, home) is not None
-    return held_original(owner, home)
+    return not guest and held_original(owner, home)  # It does not know the kit of a guest and refuses the machine.
 
 
-def before_purchase(home, say):
+def before_our_kit(owner):
+    """This timer is of a release that does not know the kit of our guests, so it refuses each of them. Any other one
+    looks after them, also that of a newer release or of another installation."""
+    from .compute_guest import KIT_SINCE
+
+    version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(owner.get("version")))
+    return bool(version) and tuple(map(int, version.groups())) < KIT_SINCE
+
+
+def in_the_way(home, name):
+    """(why no visit of the timer that runs can end the start of a guest, the command that stops it), or None."""
+    from .compute_session import command_text
+    from .install_mcp import launcher_command
+
+    owner = holder(timer_lock(home).lock_file)
+    if not owner or owner.get("action") != "lease timer" or not before_our_kit(owner):
+        return None
+    argv = [launcher_command(), "--codex-home", str(home.resolve()), "compute", "autostart", "stop"]
+    return (
+        f"The lease timer of this profile (process {owner['pid']}) runs dot_bridge {owner.get('version') or 'unknown'}. "
+        f"It refuses a guest of {__version__}, so this start cannot end beside it. Stop it with {command_text(argv)}, "
+        f"then run dot_bridge compute up --resume {name}.",
+        argv,
+    )
+
+
+def before_purchase(home, say, *, guest=True, resumed=None):
     """Return when a timer runs that can look after a new machine, or when none ever ran or the last one ended in
     order: the purchase starts it then.
 
@@ -519,7 +546,7 @@ def before_purchase(home, say):
         owner = holder(lock.lock_file)
         if owner and owner.get("action") != "lease timer":
             owner = None
-        if owner and may_look_after(owner, home):
+        if owner and (may_look_after(owner, home, guest=guest) or resumed and not before_our_kit(owner)):
             return
         foreign = bool(owner) and timer_place(owner, home) == "elsewhere"
         held = bool(owner) or alive(home)
@@ -540,24 +567,26 @@ def before_purchase(home, say):
                 break
             starts += 1
         if not announced:
-            say("Waiting for lease timer handover before allocating a machine.")
+            what = f"checking {resumed}" if resumed else "allocating a machine"
+            say(f"Waiting for lease timer handover before {what}.")
             announced = True
         time.sleep(0.2)
 
     command = [launcher_command(), "--codex-home", str(home.resolve()), "compute", "autostart"]
+    nothing = f"The checks of {resumed} did not begin." if resumed else "No machine was requested."
     if owner:
         next_argv = [*command, "stop"]
         detail = (
-            f"Lease timer process {owner['pid']} has not handed this profile to {__version__}. No machine was requested. "
+            f"Lease timer process {owner['pid']} has not handed this profile to {__version__}. {nothing} "
             f"After its active work finishes, stop that timer with {command_text(next_argv)}, then repeat the command."
         )
     elif alive(home):
         next_argv = None
         find = FIND_TIMER.get(sys.platform, "pgrep -af dot_bridge.compute_maintenance")
-        detail = f"The timer lock for {home} has no verified owner. No machine was requested. Identify the process with {find}."
+        detail = f"The timer lock for {home} has no verified owner. {nothing} Identify the process with {find}."
     else:
         next_argv = [*command, "check"]
-        detail = f"The replacement lease timer did not start{fault}. No machine was requested. Run {command_text(next_argv)}."
+        detail = f"The replacement lease timer did not start{fault}. {nothing} Run {command_text(next_argv)}."
     raise BridgeError(detail, code="lease_busy", details={"reason": "lease_timer_incompatible", "next_argv": next_argv})
 
 

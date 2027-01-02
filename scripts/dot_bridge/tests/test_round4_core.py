@@ -45,8 +45,9 @@ def test_long_progress_keeps_redaction_context(dispatcher, kind, prefix, http):
     ctx = Mock(cancel_event=threading.Event(), http_client=("host", "") if http else None, progress_token=1)
     ctx.emit_progress.side_effect = lambda p, t, msg: messages.append(msg)
     try:
-        d.team.call("wait", {"timeout": 0.12}, ctx)
-        assert kind + " active" in str(messages)
+        # On a loaded machine the first look alone can take a whole wait. So wait for the report and not for a time.
+        while f"{kind} active" not in str(messages):
+            d.team.call("wait", {"timeout": 0.5}, ctx)
         assert "SENTINEL" not in str(messages)
     finally:
         tool(d, "close", name="live")

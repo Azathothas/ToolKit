@@ -21,7 +21,10 @@ from dot_bridge import fileio, gateway
 
 
 @pytest.mark.parametrize("managed", [False, True])
-def test_handoff_preserves_slow_request(tmp_path, managed):
+def test_handoff_preserves_slow_request(tmp_path, monkeypatch, managed):
+    # The start of a new gateway took longer than the usual 30 s once, on a server at full load. What counts here is
+    # the request. A gateway that never gets ready still ends the test.
+    monkeypatch.setattr("dot_bridge.gateway_restart.HANDOFF_SECONDS", 120.0)
     from dot_bridge.gateway_restart import request_restart
 
     root = tmp_path / ".dot_bridge"
@@ -283,26 +286,35 @@ def test_restart_start_modes(tmp_path, kind, options, monkeypatch):
                 with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=60)) as slow:
                     if held:
                         bearer = (root / "managed-token.txt" if managed else token).read_text().strip()
-                        body = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+                        ping = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+                        body = ping + b" " * 1000
                         slow.putrequest("POST", "/mcp")
                         slow.putheader("Authorization", "Bearer " + bearer)
                         slow.putheader("Content-Type", "application/json")
                         slow.putheader("Content-Length", str(len(body)))
                         slow.putheader("Expect", "100-continue")
-                        slow.endheaders(body[:-1])
+                        slow.endheaders(ping)
                         with slow.sock.makefile("rb") as reply:
                             assert reply.readline().startswith(b"HTTP/1.1 100 ")
                             assert reply.readline() == b"\r\n"
                         if "--pool-profiles" in options:
                             # The candidate must save a new grant, not just read the old pool.
                             token.write_text("replacement-test-client")
-                    subprocess.run(
-                        [*cli, "gateway", "restart", "--port", str(port), "--graceful"], check=True, env=env, timeout=50
-                    )
+                    sent, end = 0, time.monotonic() + 120
+                    with subprocess.Popen(
+                        [*cli, "gateway", "restart", "--port", str(port), "--graceful"], env=env
+                    ) as restart:
+                        while restart.poll() is None:
+                            assert time.monotonic() < end
+                            if held:  # A slow client. The gateway ends one that sends nothing for a while.
+                                slow.send(b" ")
+                                sent += 1
+                            time.sleep(0.5)
+                    assert restart.returncode == 0
                     assert json.loads(fileio.read_shared(marker))["generation"] != generation
                     assert httpx.get(f"http://127.0.0.1:{port}/healthz", trust_env=False).status_code == 200
                     if held:
-                        slow.send(body[-1:])
+                        slow.send(body[len(ping) + sent :])
                         response = slow.getresponse()
                         assert response.status == 200 and json.loads(response.read())["id"] == 1
                         if "--pool-profiles" in options:
@@ -596,7 +608,9 @@ for number in range(1000):
     writers = [subprocess.Popen([sys.executable, "-c", script, str(log), str(go), name]) for name in "abcd"]
     try:
         go.touch()
-        assert [writer.wait(60) for writer in writers] == [0] * 4
+        # 4,000 rows took more than 60 s on a server at full load with a virus scanner. A writer that waits for
+        # another one each time would need 4,000 times the pause between two tries.
+        assert [writer.wait(240) for writer in writers] == [0] * 4
     finally:
         for writer in writers:
             writer.kill()

@@ -3,9 +3,11 @@
 
 import hashlib
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from provider_harness import ANSWER_S
 from test_fix_f import poll, tool, wait_ready
 from test_mcp_remote import call
 from test_mcp_remote import remote as remote
@@ -65,7 +67,9 @@ def test_remote_spans(remote):
     client, _, asb = remote
     asb.script = respond(ANSWER)
     call(client, "spawn", name="one", prompt="emit")
-    assert call(client, "wait", names=["one"], timeout=4)["ready"]
+    end = time.monotonic() + ANSWER_S
+    while not call(client, "wait", names=["one"], timeout=4).get("ready"):
+        assert time.monotonic() < end
     items = call(client, "result", name="one", extract_files=True)["files"]
     verify_spans(items, "one", [item["content"].encode() for item in items])
 

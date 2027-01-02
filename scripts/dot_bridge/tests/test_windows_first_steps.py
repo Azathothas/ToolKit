@@ -100,6 +100,11 @@ def test_the_store_is_asked_only_when_the_registry_cannot_tell(monkeypatch, pack
 
 @windows
 def test_the_registry_names_the_packages_of_this_user():
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+        if winreg.QueryValueEx(key, "InstallationType")[0] == "Server Core":
+            pytest.skip("a Windows without a desktop keeps no app packages")
     assert runtime_env._package_repository_readable()
 
 

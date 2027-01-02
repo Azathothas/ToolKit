@@ -235,6 +235,7 @@ RULES = {
     # Its binding names the revision, so a proof from before a refusal of the container never holds.
     "host_proof": _latest("wall"),
     "host_revision": lambda mine, theirs, before: max(v for v in (mine, theirs) if v is not _NONE),
+    "refusal": _latest("revision"),
     "platform": _latest("at"),
     # Notes for the feed of changes. Each store works them out again from the stored ones, so they never collide.
     "event_state": lambda mine, theirs, before: theirs,

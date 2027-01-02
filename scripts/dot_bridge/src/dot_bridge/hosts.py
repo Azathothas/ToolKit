@@ -181,13 +181,46 @@ def claude_entry(
     return {"type": "stdio", "command": sys.executable, "args": ["-P", "-m", "dot_bridge", *args]}
 
 
-def _all_servers(doc):
-    """Every MCP server that a Claude file names, for the user and for each project."""
+def _claude_places(doc):
+    """The MCP servers that a Claude file names and those that it turns off, for the user and for each project."""
     projects = doc.get("projects")
     places = {None: doc, **(projects if isinstance(projects, dict) else {})}
-    return {
-        key: place["mcpServers"] for key, place in places.items() if isinstance(place, dict) and place.get("mcpServers")
-    }
+    for key, place in places.items():
+        if isinstance(place, dict):
+            servers = place.get("mcpServers")
+            off = {
+                setting
+                for setting, names in place.items()
+                if setting.startswith("disabled") and isinstance(names, list) and MCP_SERVER_NAME in names
+            }
+            yield key, servers if isinstance(servers, dict) else {}, off
+
+
+def _entry_holds(found, asked):
+    """The client may add a note of its own to our entry, but nothing that changes how the server runs."""
+    if not isinstance(found, dict) or not isinstance(asked, dict):
+        return same(found, asked)
+    if not all(key in found and same(found[key], value) for key, value in asked.items()):
+        return False
+    added = {key: value for key, value in found.items() if key not in asked}
+    changes = any(added.get(key) for key in ("type", "command", "args", "env", "cwd", "url", "headers", "disabled"))
+    return not changes and added.get("enabled", True) is True
+
+
+def _install_holds(found, asked):
+    """Whether a file that the client wrote has our entry as asked, and still names every other server.
+
+    How the client writes the other servers and its own settings is its matter and can change with each version."""
+    now = {key: (servers, off) for key, servers, off in _claude_places(found)}
+    before = {key: (servers, off) for key, servers, off in _claude_places(asked)}
+    for key in now.keys() | before.keys():
+        servers, off = now.get(key, ({}, set()))
+        wanted, was_off = before.get(key, ({}, set()))
+        if not _entry_holds(servers.get(MCP_SERVER_NAME), wanted.get(MCP_SERVER_NAME)):
+            return False
+        if off - was_off or wanted.keys() - servers.keys():
+            return False
+    return True
 
 
 def _cli_version_key(folder):
@@ -496,7 +529,7 @@ def install_claude(
             # exact numeric values before restoring the original tokens.
             found, asked = (_config(path, text, exact_numbers=True) for text in (raw, rendered.encode()))
             if not same(found, asked):
-                if not same(_all_servers(found), _all_servers(asked)):
+                if not _install_holds(found, asked):
                     raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
                 # At its first start, or with the file of an older version, the client also writes and removes settings
                 # of its own (MEASURED with 2.1.352). They belong to it, so they stay as it left them.
@@ -522,7 +555,7 @@ def install_claude(
                 else legacy_original is not None and "mcpServers" not in legacy_original[1]
             )
             if created_servers and not servers:
-                host.pop("mcpServers")
+                host.pop("mcpServers", None)  # The client can have removed the empty one.
             if project and record and not host and record.get("project_existed") is False:
                 del doc["projects"][project]
                 if not doc["projects"] and record.get("projects_existed") is False:
@@ -534,7 +567,7 @@ def install_claude(
         else:
             settings.write(rendered.encode(), raw if existed else None)
         applied = read_servers(_config(path))
-        if MCP_SERVER_NAME in applied if uninstall else applied.get(MCP_SERVER_NAME) != entry:
+        if MCP_SERVER_NAME in applied if uninstall else not _entry_holds(applied.get(MCP_SERVER_NAME), entry):
             raise ValidationError(
                 "Claude entry verification failed. Check the project and config directory before retrying."
             )

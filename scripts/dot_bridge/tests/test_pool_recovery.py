@@ -1812,22 +1812,37 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
     for client in clients:
         client.give_up, client.patience = (2, 12.0) if client.number % 2 else (0, 30.0)
 
+    over, ended = threading.Event(), []
+
     def job(client):
-        return [client.say().work(600) for _ in range(2)]
+        answers = [client.say().work(600)]
+        while len(answers) < 2 or not over.is_set():  # On a slow machine too, every cut finds work to interrupt.
+            answers.append(client.say().work(600))
+        return answers
+
+    def strike():
+        """The service goes away in the moment in which turns run. Every third one ends without an answer."""
+        with h.service.lock:
+            if turns := len(h.service.running()[::3]):
+                h.service.down = True
+                h.service.fail(3)
+                ended.append(turns)
+            return turns
 
     def cuts():
-        for unlisted in (False, True, True):
-            time.sleep(1.5)
-            until(lambda: len(h.service.running()) >= 3 or all(reply.done() for reply in replies), 600)
-            h.service.lose.update(ADD_USER_MESSAGE=3, RESPOND_SERVER_REQUEST=3)
-            h.service.unlisted = unlisted
-            time.sleep(0.5)
-            h.service.down = True
-            h.service.fail(3)
-            time.sleep(0.7)
-            h.service.down = False
-            time.sleep(1.5)
-            h.service.unlisted = False
+        try:
+            for unlisted in (False, True, True):
+                time.sleep(1.5)
+                h.service.lose.update(ADD_USER_MESSAGE=3, RESPOND_SERVER_REQUEST=3)
+                h.service.unlisted = unlisted
+                time.sleep(0.5)
+                until(strike, 600)
+                time.sleep(0.7)
+                h.service.down = False
+                time.sleep(1.5)
+                h.service.unlisted = False
+        finally:
+            over.set()
 
     breaker = threading.Thread(target=cuts)
     with ThreadPoolExecutor(16) as pool:
@@ -1835,12 +1850,32 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
         breaker.start()
         answers = [reply.result(1300) for reply in replies]
     breaker.join()
-    assert answers == [["finished after 6"] * 2] * 16
-    for client in clients:
-        steps = [f"task-{client.number}-{turn} step {step}" for turn in (1, 2) for step in range(6)]
-        assert client.ran == steps
+    assert len(ended) == 3
+    for client, replied in zip(clients, answers, strict=True):
+        assert replied == ["finished after 6"] * client.turn
+        turns = range(1, client.turn + 1)
+        assert client.ran == [f"task-{client.number}-{turn} step {step}" for turn in turns for step in range(6)]
     assert not intents(h) and not h.service.running()
-    assert sum(row.get("replay_outcome") == "isolated_rebuild" for row in h.log(1)) >= 3
+    assert any(row.get("replay_outcome") == "isolated_rebuild" for row in h.log(1))
+
+
+def test_each_cut_that_hides_a_turn_rebuilds_its_conversation_once(h, monkeypatch):
+    """Such a cut made on purpose, twice. The test above cannot count this, because there the clients decide by their
+    own speed whether they repeat a request or start a new turn."""
+    monkeypatch.setattr(replay, "OUTAGE_RETRY_S", 1)
+    for cut in (1, 2):
+        client = Client(h, cut).say()
+        # The service took the message, but its reply is lost, and its list of turns is empty.
+        h.service.lose["ADD_USER_MESSAGE"], h.service.unlisted = 1, True
+        assert client.post() is None and len(h.service.running()) == 1
+        h.service.down = True
+        assert client.post() is None and not h.service.lose["ADD_USER_MESSAGE"]
+        h.service.down = h.service.unlisted = False
+        assert client.say().work(600) == "finished after 1"
+        assert client.ran == [f"task-{cut}-2 step 0"]
+        outcomes = [row.get("replay_outcome") for row in h.log(0)]
+        assert outcomes.count("isolated_rebuild") == cut, outcomes
+    assert not intents(h) and not h.service.running()
 
 
 def test_unkeyed_delivery_outage_expires(tmp_path):

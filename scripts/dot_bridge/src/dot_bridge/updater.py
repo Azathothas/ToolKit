@@ -9,7 +9,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 import urllib.error
@@ -69,6 +68,29 @@ LAUNCHERS = NAMES | {name.removesuffix(".exe") for name in NAMES}
 WITHDRAWN = {"dot-bridge-v0.2.3"}
 
 
+# The label of the release page. The notes of a release can hold the word, but the site strips such an element there.
+PAGE_LABEL = re.compile(rb'<span[^>]*\bclass="Label\b[^"]*"[^>]*>\s*(?:Pre-release|Draft)\s*</span>')
+
+
+def page_state(tag):
+    """What the public page says of a tag: released, withdrawn, or only tagged. It has no hourly limit."""
+    with release_archive.open_release(f"{REPO}/releases/tag/{tag}", timeout=20) as response:
+        page = response.read(8 * 1024**2)
+    if PAGE_LABEL.search(page):
+        return "withdrawn"
+    released, tagged = b"released this" in page, b"tagged this" in page
+    if released == tagged:
+        raise ValueError("The release page has another form.")
+    return "released" if released else "tagged"
+
+
+def newest_by_page(tags):
+    # The page is made for people. Trust its silence only while it still marks a release that we know as withdrawn.
+    if not all(page_state(tag) == "withdrawn" for tag in WITHDRAWN):
+        raise ValueError("The release page has another form.")
+    return next((tag for tag in sorted(tags, key=number, reverse=True) if page_state(tag) == "released"), None)
+
+
 def release_by_git(pin, refusal):
     """The release API has an hourly limit for an address. The list of refs has none, and needs no Git program."""
     try:
@@ -89,6 +111,13 @@ def release_by_git(pin, refusal):
         raise ValueError(f"Cannot confirm a published stable release {pin}. {why} {refusal}")
     way = ""
     if tags:
+        try:
+            tag = newest_by_page(tags)
+        except (ValueError, HTTPException, OSError):
+            tag = None
+        if tag:
+            print(f"The release API did not answer. The public release pages name {tag} as the newest.", file=sys.stderr)
+            return tag
         tag = max(tags, key=number)
         way = (
             f" Or go on without the API: Git lists {tag} as the newest. If {REPO}/releases/tag/{tag} does not call it a "
@@ -143,6 +172,45 @@ def command_line(args):
     words = list(map(str, args))
     if os.name == "nt":
         return "& " + " ".join("'" + word.replace("'", "''") + "'" for word in words)
+    return shlex.join(words)
+
+
+# Every option of `dot_bridge update`. A retry that loses one does something else than the person asked for.
+UPDATE_OPTIONS = {
+    "cg_config": "--config",
+    "profile": "--profile",
+    "codex_home": "--codex-home",
+    "address_family": "--address-family",
+    "log_level": "--log-level",
+    "diagnostic_log_file": "--log-file",
+    "base_url": "--base-url",
+    "asb_url": "--asb-url",
+    "allow_cross_profile": "--allow-cross-profile",
+    "allow_direct_refresh": "--allow-direct-refresh",
+    "to": "--to",
+    "keep_gateways": "--keep-gateways",
+    "dry_run": "--dry-run",
+    "unattended": "--unattended",
+    "yes": "--yes",
+    "force": "--force",
+    "as_json": "--json",
+}
+
+
+def repeat_command(args, **changes):
+    """The update command with each option that it was given. Only the named changes differ."""
+    given = {**vars(args), **changes}
+    words = ["dot_bridge", "update"]
+    for name, option in UPDATE_OPTIONS.items():
+        value = given.get(name)
+        if value is True:
+            words.append(option)
+        elif value is not None and value is not False:
+            words += [option, str(value)]
+    if os.name == "nt":
+        return " ".join(
+            word if re.fullmatch(r"[\w.:/\\=+-]+", word) else "'" + word.replace("'", "''") + "'" for word in words
+        )
     return shlex.join(words)
 
 
@@ -246,7 +314,12 @@ def python_for(root):
 
 def clients(python, homes, launcher, args, apply=False, documents=None):
     params = dict(
-        homes=list(map(str, homes)), launcher=str(launcher), apply=apply, force=args.force, unattended=args.unattended
+        homes=list(map(str, homes)),
+        launcher=str(launcher),
+        apply=apply,
+        force=args.force,
+        unattended=args.unattended,
+        to=getattr(args, "to", None),
     )
     result = subprocess.run(
         [python, "-IB", Path(__file__).with_name("update_clients.py")],
@@ -931,7 +1004,7 @@ def released_writer_active(root):
 def verify_released_base(root, base):
     version, _ = base_version(root, public_launcher(root))
     if base != "dot-bridge-v" + version:
-        raise ValueError("The first installation changed during verification. Retry dot_bridge update.")
+        raise ValueError("The first installation changed during verification. Repeat the update.")
 
 
 def prepare_first_checks(root):
@@ -1163,15 +1236,17 @@ def leftovers(tools, launcher):
 @contextmanager
 def preview_folder():
     """A temporary place for the release that a preview reads. What cannot be deleted never fails the preview."""
-    folder = Path(tempfile.mkdtemp(prefix="dot-bridge-preview-"))
-    try:
-        yield folder
-    finally:
+    with release_archive.scratch_folder("dot-bridge-preview-") as folder:
         try:
-            # uv links the files to its cache, and a running gateway can have loaded one of them through another name.
-            remove_tree(folder)
-        except OSError:
-            pass
+            yield folder
+        finally:
+            for path in folder.iterdir():
+                try:
+                    # uv links the files to its cache, and a running gateway can have loaded one through another name.
+                    if path.is_dir():
+                        remove_tree(path)
+                except OSError:
+                    pass
 
 
 def left_behind(tag, homes, launcher):
@@ -1405,19 +1480,23 @@ def update_release(args, *, ask=None):
 
 
 def _update_release(args, *, ask=None):
-    report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
+    if args.to is not None and not TAG.fullmatch(args.to):
+        # A retry without the tag would go to the newest release, and that can be the other direction.
+        error = "--to requires a stable dot-bridge-vX.Y.Z tag"
+        full = "dot-bridge-v" + args.to.removeprefix("v")
+        if TAG.fullmatch(full):
+            return {"retry": repeat_command(args, to=full), "error": f"{error}. The full tag is {full}."}
+        return {"error": f"{error}. Nothing was changed."}
+    report = {"retry": repeat_command(args)}
     keep_gateways = getattr(args, "keep_gateways", False)
-    if keep_gateways:
-        report["retry"] += " --keep-gateways"
-    if args.dry_run:
-        report["retry"] += " --dry-run"
 
     def check_recovery(versions):
         if keep_gateways and (versions / "previous").exists():
             previous = read_shared(versions / "previous")
             if previous.startswith("{") and json.loads(previous).get("stops"):
                 raise ValueError(
-                    "An interrupted gateway restart needs recovery. Run dot_bridge update without --keep-gateways."
+                    "An interrupted gateway restart needs recovery, and --keep-gateways prevents it. "
+                    f"Leave that option out once: {repeat_command(args, keep_gateways=False)}"
                 )
 
     try:
@@ -1688,7 +1767,10 @@ def _update_release(args, *, ask=None):
             if args.unattended and any(
                 busy_workers(h) or (gateways[str(h)].get("owned") and gateways[str(h)]["in_flight"] != 0) for h in homes
             ):
-                raise ValueError("Worker or gateway activity prevents unattended update.")
+                raise ValueError(
+                    "Worker or gateway activity prevents unattended update. Repeat it when they are idle. "
+                    "Without --unattended the update does not wait for them."
+                )
             report["profiles"] = clients(python, homes, launcher, args)
             report.pop("serve_gateways", None)
             if (lines := serve_gateways(python, homes))["gateways"]:
@@ -1729,7 +1811,7 @@ def _update_release(args, *, ask=None):
         preflight(python_for(versions / active / "tools/dot-bridge" if active else root))
         with public_writer(launcher.parent), writer(root):
             if install_root() != root:
-                raise ValueError("Another update replaced the first installation. Retry dot_bridge update.")
+                raise ValueError("Another update replaced the first installation. Repeat the update.")
             if selected(versions) != active:
                 raise ValueError("Another update changed the selected release. Repeat the update to check its guests.")
             recheck_guests()
@@ -1760,7 +1842,7 @@ def _update_release(args, *, ask=None):
                     (folder / "installing").exists()
                     or (os.name == "posix" and posix_install.stage_marker(folder) is not None)
                 ):
-                    raise ValueError("The target installation is still in use or incomplete. Retry dot_bridge update.")
+                    raise ValueError("The target installation is still in use or incomplete. Repeat the update.")
                 report["install_required"] = target is not None and target != active and not folder.exists()
                 if report["install_required"]:
                     # This install writes only into the new release. Retirement checks the old files later.

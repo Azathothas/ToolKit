@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pytest
+from provider_harness import ANSWER_S
 from test_dots_workers import _UnavailablePool
 from test_fix_f import server, tool, wait_ready
 from test_mcp_remote import call, initialize, rpc
@@ -357,7 +358,7 @@ def test_online_wait_reports_connecting_then_active(tmp_path, monkeypatch):
             return
         if calls == 2:
             paused.set()
-            resume.wait(5)
+            resume.wait(ANSWER_S)
         yield from original(handle, timeout=timeout)
 
     monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
@@ -368,7 +369,7 @@ def test_online_wait_reports_connecting_then_active(tmp_path, monkeypatch):
     d = server(tmp_path, make_bundle(asb), allow_codex=False)
     try:
         tool(d, "spawn", name="online", prompt="go", environment="managed", network=True)
-        assert paused.wait(4)
+        assert paused.wait(ANSWER_S)
         row = tool(d, "wait", timeout=0)["structuredContent"]["agents"][0]
         assert "connecting" in row["phase"] and "offline" not in row["phase"]
         assert row["retry_after_s"] == 5 and row["route"] == "dot_worker"

@@ -138,7 +138,7 @@ def test_private_input_never_shared(dispatcher, monkeypatch):
             dict(name="b", prompt="go"),
         ],
     )
-    until(lambda: not d.team.jobs)
+    settled(d)
     room.assert_not_called()
     assert call(d, "result", name="team")["error_code"] == "worker_unavailable"
 
@@ -166,7 +166,7 @@ def test_interrupt_during_acquisition(dispatcher, monkeypatch):
         call(d, "send", name="two", message="again", interrupt=True)
     finally:
         release.set()
-    until(lambda: not d.team.jobs)
+    settled(d)
     assert sorted(item["text"] for item in b.asb.added) == ["again", "one", "three"]
 
 
@@ -199,7 +199,7 @@ def test_interrupt_rpc(dispatcher, replace):
     finally:
         for item in b.asb.added:
             b.asb.feed(item["thread"]).put(done(item["thread"], item["turn"]))
-    until(lambda: not d.team.jobs)
+    settled(d)
     for member in ("one", "three"):
         assert call(d, "result", name=member)["status"] == "completed"
     assert call(d, "close", name="team", discard_unread=True)["name_free"]
@@ -216,7 +216,7 @@ def test_discard_frees_names(dispatcher):
     until(lambda: not d.team._path("team").exists())
     b.asb.script = original
     call(d, "spawn", name="one", prompt="again")
-    until(lambda: not d.team.jobs)
+    settled(d)
 
 
 def test_private_error_location(dispatcher, monkeypatch):
@@ -263,7 +263,7 @@ def test_spawn_file_receipt_replay(dispatcher):
         running = call(d, "spawn", **args)
     finally:
         release.set()
-    until(lambda: not d.team.jobs)
+    settled(d)
     finished = call(d, "spawn", **args)
     for reply in (finished, running):
         assert reply["replayed"] and reply.get("assignment_files") == expected
@@ -272,10 +272,18 @@ def test_spawn_file_receipt_replay(dispatcher):
     assert "private-body" not in saved and "common-body" not in saved
     follow = dict(name="a", message="more", request_key="follow")
     call(d, "send", **follow)
-    until(lambda: not d.team.jobs)
+    settled(d)
     assert "assignment_files" not in call(d, "send", **follow)
     assert call(d, "spawn", **args)["assignment_files"] == expected
     assert len(b.asb.added) == 3
+
+
+def settled(d):
+    """Wait for the jobs themselves: on a full computer they need longer than any fixed time."""
+    while jobs := dict(d.team.jobs):
+        for _, thread, _ in jobs.values():
+            thread.join()
+        assert not jobs.keys() & d.team.jobs.keys()
 
 
 @pytest.mark.parametrize("with_private", ["abcd", "ac"])
@@ -298,7 +306,7 @@ def test_common_png_prepared_once(dispatcher, with_private):
         patch.object(d.team.artifacts, "persist", wraps=d.team.artifacts.persist) as persist,
     ):
         original = call(d, "spawn", **args)
-        until(lambda: not d.team.jobs)
+        settled(d)
         replay = call(d, "spawn", **args)
         assert normalize.call_count == 1
         snapshots = [(c.args[2]["path"], c.args[3]) for c in persist.call_args_list]
@@ -367,7 +375,7 @@ def test_private_and_empty(dispatcher, tmp_path):
         assignments=[dict(name="a", prompt="a", files=["item"]), dict(name="b", prompt="b")],
     )
     assert call(d, "spawn", **args)["assignment_files"] == {"a": ["item"], "b": []}
-    until(lambda: not d.team.jobs)
+    settled(d)
     assert "b" in [item["text"] for item in b.asb.added]
     replay = call(d, "spawn", **args)
     assert replay["replayed"] and replay.get("assignment_files") == {"a": ["item"], "b": []}
@@ -414,7 +422,7 @@ def test_batch_inputs(dispatcher):
     d, b = dispatcher
     tasks = [dict(name=n, prompt=n, files=[dict(path="own", content=n + "-private")]) for n in ("left", "right")]
     receipt = call(d, "spawn", name="team", assignments=tasks, files=[dict(path="all", content="shared")])
-    until(lambda: not d.team.jobs)
+    settled(d)
     assert receipt["assignment_files"] == {n: ["all", "own"] for n in ("left", "right")}
     assert len(b.asb.added) == 2
     for item in b.asb.added:
@@ -455,8 +463,8 @@ def test_stop_one(dispatcher, monkeypatch, action):
         assert {n for n, e in entered.items() if e.is_set()} == {"two"}
     finally:
         release.set()
-    until(lambda: not d.team.jobs)
+    settled(d)
     if action == "close":
         call(d, "spawn", name="two", prompt="replacement")
-        until(lambda: not d.team.jobs)
+        settled(d)
     assert sorted(x["text"] for x in b.asb.added) == ["one", "replacement", "three"]

@@ -683,6 +683,15 @@ def stuck_container(d, managed, name="ci", **close):
     return next(iter(managed.asb.container_of.values()))
 
 
+def close_when_free(d, name="ci"):
+    """The idle watcher can release the same slot at this moment. Then a close answers "busy", and a client asks again."""
+    end = time.monotonic() + 60
+    while "busy" in ((page := tool(d, "close", name=name)["structuredContent"]).get("code"), page.get("error_code")):
+        assert time.monotonic() < end, page
+        time.sleep(0.05)
+    return page
+
+
 def test_pending_container_stop_finishes(managed_client, managed, quick):
     d = managed_client
     container = stuck_container(d, managed)
@@ -852,8 +861,8 @@ def test_a_later_look_after_the_janitor_still_ends_the_worker(managed_client, ma
         seen = release_dot_workers(pool, row)
         assert (seen["remote_archive"], seen["container"]) == ("confirmed", "stopped")
         row["released"] = seen
-    closed = tool(d, "close", name="ci")["structuredContent"]
-    assert (closed["status"], closed["container"]) == ("closed", "stopped")
+    closed = close_when_free(d)
+    assert (closed.get("status"), closed.get("container")) == ("closed", "stopped"), closed
     assert d.team._container_lock().holder() is None
 
 
@@ -878,8 +887,8 @@ def test_a_janitor_during_the_close_keeps_the_confirmed_archive(managed_client, 
         return wait(*args, **kwargs)
 
     monkeypatch.setattr(worker_plane, "wait_stopped", crossed)
-    first = tool(d, "close", name="ci")["structuredContent"]
-    assert seen and first["remote_archive"] == "confirmed", first
+    first = close_when_free(d)
+    assert seen and first.get("remote_archive") == "confirmed", first
     if stopped:
         assert not pool.list_registry()
     else:

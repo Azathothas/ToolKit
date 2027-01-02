@@ -75,6 +75,7 @@ import ntpath
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,7 @@ import urllib.error
 import urllib.request
 import zipfile
 import zlib
+from contextlib import contextmanager
 from threading import Lock
 from datetime import datetime, timezone
 from email.parser import BytesParser
@@ -329,6 +331,16 @@ def checked_identity(tag, commit, tree, source):
     return archive_identity(commit, tree)
 
 
+def public_commit(prefix):
+    """The public page of a commit takes a short number and begins with the full one. It has no hourly limit."""
+    with open_release(f"{REPOSITORY}/commit/{prefix}.patch", timeout=20) as response:
+        found = re.match(rb"From ([0-9a-f]{40}) ", response.read(64))
+    # The page of a merge begins with another commit.
+    if not found or not found[1].decode("ascii").startswith(prefix):
+        raise ValueError("The release site names no such commit.")
+    return found[1].decode("ascii")
+
+
 def resolve_archive(ref, read=None):
     if not re.fullmatch(r"[a-zA-Z0-9._/-]+", ref):
         raise ValueError("Invalid release revision. Check the requested tag.")
@@ -343,12 +355,18 @@ def resolve_archive(ref, read=None):
             if tag:
                 commit = git_tag_commit(ref)
             elif commit_prefix:
-                # Git advertises no short commit, and a branch or tag of that name can hold another one.
-                if len(commit_prefix) != 40:
-                    raise ValueError(
-                        f"{ref} can be a short commit. Write the full commit, refs/heads/{ref} or refs/tags/{ref}."
-                    )
                 commit = commit_prefix
+                if len(commit_prefix) != 40:
+                    unclear = f"{ref} can be a short commit. Write the full commit, refs/heads/{ref} or refs/tags/{ref}."
+                    # A branch or tag of that name can hold another commit.
+                    if git_ref_commits("refs/heads/" + ref, "refs/tags/" + ref):
+                        raise ValueError(unclear)
+                    try:
+                        commit = public_commit(commit_prefix)
+                    except ReleaseUnavailable:
+                        raise
+                    except ValueError:
+                        raise ValueError(unclear) from None
             else:
                 # As the API does, a bare name can be a branch or a tag.
                 names = [ref] if ref.startswith("refs/") else ["refs/heads/" + ref, "refs/tags/" + ref]
@@ -465,6 +483,60 @@ def unpack_project(archive_file, tree, expected_tree=None, expected_commit=None)
     return tree / "scripts/dot_bridge"
 
 
+def lock_scratch(stream):
+    """Fails while another process holds it. The system frees it when that process ends, however it ends."""
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def clear_scratch(parent, prefix):
+    """Remove the scratch folders that a killed process left. A folder without a lock file gets a day to become one."""
+    for folder in parent.glob(prefix + "*"):
+        try:
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or (os.name == "posix" and info.st_uid != os.getuid()):
+                continue
+            guard = folder / "in-use"
+            if guard.is_file():
+                with guard.open("r+b") as stream:
+                    lock_scratch(stream)
+            elif time.time() - info.st_mtime < 86400:
+                continue
+            # The lock file goes last. A build child that outlives its parent can still write, and the next run cleans.
+            for path in folder.iterdir():
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path, ignore_errors=True)
+                elif path != guard:
+                    path.unlink()
+            if not any(path != guard for path in folder.iterdir()):
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue  # In use, or another process removes it now.
+
+
+@contextmanager
+def scratch_folder(prefix, parent=None):
+    """A temporary folder that a later run can recognize and remove if this process is killed."""
+    parent = Path(parent or tempfile.gettempdir())
+    clear_scratch(parent, prefix)
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    try:
+        with (folder / "in-use").open("xb") as stream:
+            try:
+                lock_scratch(stream)
+            except OSError:
+                pass  # A file system without locks. Nobody else can take it there either.
+            yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def prepared_wheel(uv, source, expected, cache, revision=""):
     try:
         return _prepare(uv, source, expected, cache, revision)
@@ -505,8 +577,10 @@ def _prepare(uv, source, expected, cache, revision):
         if not remote and not tree and file_hash(Path(source)) != expected:
             raise ValueError("Release ZIP SHA-256 mismatch. Check the archive against the published checksum.")
         return cached()
-    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir=cache) as stage:
-        scratch, output = Path(tmp), Path(tmp) / "wheel"
+    clear_scratch(cache, "tmp")  # The name until 0.2.5.
+    # A short name, because Windows limits the length of the paths below it.
+    with scratch_folder("dbr-b-") as scratch, scratch_folder("stage-", cache) as stage:
+        output = scratch / "wheel"
         archive_file = scratch / "release.zip"
         stream = open_release(source.partition("#")[0], timeout=60) if remote else open(source, "rb")
         with stream, archive_file.open("xb") as destination:
@@ -528,7 +602,7 @@ def _prepare(uv, source, expected, cache, revision):
         )
         wheel = wheel_in(output, revision)
         # The build child can outlive a killed installer. Only the parent writes into the cache.
-        complete = Path(stage) / "complete"
+        complete = stage / "complete"
         complete.mkdir()
         shutil.copy2(wheel, complete / wheel.name)
         (complete / "wheel.sha256").write_text(file_hash(wheel), encoding="ascii")
@@ -1045,7 +1119,7 @@ def publish_generation(root, bins, install, verify, rename, *, expected=None):
     store = publication_directory(root)
     active = active_prefix(root, bins)
     if expected is not None and active != expected:
-        raise ValueError("The first installation changed while preparing publication. Retry dot_bridge update.")
+        raise ValueError("The first installation changed while preparing publication. Repeat the command.")
     scripts = active / "bin"
     receipts = [public_receipt(prefix, bins) for prefix in (root, active)]
     original = {bins / n: (bins / n).lstat() for n in NAMES}
@@ -1479,7 +1553,7 @@ needs_uv() (
     [ "${version%%.*}" -eq 0 ] && [ "${tail%%.*}" -lt 12 ]
 )
 hint=${UV_TOOL_DIR:-"${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools"}
-hint_bin=${UV_TOOL_BIN_DIR:-"${XDG_BIN_HOME:-$HOME/.local/bin}"}
+hint_bin=${UV_TOOL_BIN_DIR:-"${XDG_BIN_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/../bin}"}
 if [ -n "$uv" ]; then
     if found=$("$uv" tool dir 2>/dev/null); then hint=$found
     elif ! needs_uv; then fail "Cannot identify the uv tool directory." 5; fi
@@ -1487,6 +1561,25 @@ if [ -n "$uv" ]; then
     elif ! needs_uv; then fail "Cannot identify the public bin directory." 5; fi
 fi
 lock_existing "$hint" "$hint_bin"
+# uv removes the tool first and its commands after that, and it installs the commands last. In a folder that it
+# cannot write, a removal would leave dead links and an installation half a tool. Ask before the first change.
+writable() {
+    folder=$1
+    while [ ! -e "$folder" ] && [ ! -L "$folder" ]; do folder=$(dirname "$folder"); done
+    if [ ! -d "$folder" ] || [ ! -w "$folder" ] || [ ! -x "$folder" ]; then
+        fail "Cannot write in $folder. Nothing was changed. Restore write access to it, then repeat this command." 5
+    fi
+}
+if [ -f "$hint/dot-bridge/uv-receipt.toml" ]; then
+    # A published installation switches inside its own folder, and its commands stay as they are.
+    if [ "$remove" = yes ] || [ "$(readlink "$hint_bin/dot_bridge")" != "$hint/dot-bridge/.bridge-first/commands/dot_bridge" ]; then
+        writable "$hint_bin"
+    fi
+    if [ "$remove" = yes ]; then writable "$hint"; fi
+elif [ "$remove" = no ]; then
+    writable "$hint_bin"
+    writable "$hint"
+fi
 if [ "$dry" = yes ]; then
     echo "Preview only. uv ${version:-missing}."
     if [ -n "$sha256" ]; then echo "Required release ZIP SHA-256: $sha256"; fi
@@ -1509,6 +1602,7 @@ elif needs_uv; then
         x86_64-apple*) PINNED_SHA256=75e3ab5a3697d6dcc63c1a164d22e1737b7f3d14f81ee0a139eae6727f95def5 ;;
         aarch64-apple*) PINNED_SHA256=fd5de59c5e2bb987ee79ecfc4176973a0ad0befa8a8833e2dbf09a17678a6c21 ;;
     esac
+    writable "$root/tools"
     mkdir -p "$root/tools"
     tmp=$(mktemp -d "$root/tools/stage.XXXXXXXX")
     trap 'rm -rf "$tmp"' EXIT
@@ -1594,9 +1688,36 @@ if [ -f "$tools/dot-bridge/uv-receipt.toml" ]; then
     published_by_installer=yes
     receipt=
 else
-    if [ "$remove" = yes ]; then echo "No installed tool to remove."; exit 0; fi
+    # Without a receipt uv knows no tool. A command that leads into its folder is what an interrupted run left.
+    ours() { case $(readlink "$bin/$1") in "$tools/dot-bridge/"*) return 0 ;; *) return 1 ;; esac; }
+    drop_commands() { for name in cg_profile dot-bridge dot_bridge; do if ours "$name"; then rm -f "$bin/$name"; fi; done; }
+    left=
+    for name in cg_profile dot-bridge dot_bridge; do
+        if ours "$name"; then left="$left $bin/$name"
+        elif [ "$remove" = no ] && { [ -e "$bin/$name" ] || [ -L "$bin/$name" ]; }; then
+            fail "$bin/$name belongs to another program. Nothing was changed. Move it away, then repeat this command." 5
+        fi
+    done
+    if [ "$remove" = yes ]; then
+        if [ -d "$tools/dot-bridge" ]; then left="$left $tools/dot-bridge"; fi
+        if [ -z "$left" ]; then echo "No installed tool to remove."; exit 0; fi
+        echo "An earlier run stopped before its end. Left over:$left"
+        if [ "$dry" = yes ]; then echo "Would remove them."; exit 0; fi
+        if [ -d "$tools/dot-bridge/.bridge-first" ]; then
+            fail "$tools/dot-bridge has no receipt, and programs can still use its versions. Inspect it before you delete it." 5
+        fi
+        writable "$bin"
+        writable "$tools"
+        confirm "Remove them?"
+        if [ -d "$tools/dot-bridge" ]; then UV_TOOL_DIR="$tools" UV_TOOL_BIN_DIR="$bin" "$uv" tool uninstall dot-bridge; fi
+        drop_commands
+        echo "Removed."
+        exit 0
+    fi
+    if [ -n "$left" ]; then echo "An earlier run stopped before its end. This installation replaces:$left"; fi
     if [ "$dry" = yes ]; then echo "Initial install planned. Setup preview requires an installed tool."; exit 0; fi
     resolve_source
+    drop_commands
     "$uv" tool install --python 3.13 "$source"
     lock_existing "$tools" "$bin"
 fi

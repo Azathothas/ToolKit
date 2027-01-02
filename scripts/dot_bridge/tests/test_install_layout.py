@@ -397,7 +397,9 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell, windows_installer)
         (broken / "pyproject.toml").write_text("[project]\nname = 'dot-bridge'\n")
         installer("-Source", broken, "-Yes", expected=(1,))
     else:
-        # Windows cannot replace the launcher of a running client. The update stops and the client goes on.
+        # Older builds of Windows refuse to replace the launcher of a running client: the update stops. Build 26100 does
+        # it, because the installer first gives the old file a second name: the update is complete, and only the setup
+        # check has something left. The client goes on in both cases.
         client = subprocess.Popen(
             [bridge, "mcp", "--tool-set", "workers"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env
         )
@@ -409,7 +411,12 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell, windows_installer)
 
         try:
             before = count()
-            assert "publication_deferred" in installer("-Source", ROOT, "-Yes", expected=(1,)).stderr
+            said = installer("-Source", ROOT, "-Yes", expected=(1, 10))
+            if said.returncode == 1:
+                assert "publication_deferred" in said.stderr
+            else:
+                assert "The installation is complete" in said.stdout
+                assert "still runs the previous version" in said.stdout
             assert count() == before
         finally:
             client.communicate(timeout=60)

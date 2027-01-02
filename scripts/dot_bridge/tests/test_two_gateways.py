@@ -25,7 +25,6 @@ from test_pool_recovery import Client, same_window
 from dot_bridge import dot_limits
 from dot_bridge.gateway_restart import request_restart
 from dot_bridge.gateway_share import CODEX, Shares
-from dot_bridge.http_server import DEFAULT_SOCKET_TIMEOUT
 
 DEADLINE = 4  # seconds that an open tool call may wait for its result
 
@@ -300,11 +299,13 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
 @pytest.mark.parametrize(
     ("drain", "full"), [(2, False), (None, False), (None, True)], ids=["short drain", "default drain", "disk full"]
 )
-def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex, full):
+def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, monkeypatch, drain, codex, full):
     deadlines = tmp_path / "expire-tools"
     deadlines.mkdir()
     if full:
         (tmp_path / "full-on-claim").touch()
+    # A gateway cuts a connection that is idle for 15 s. Here it has to stay, however slow the restart is.
+    monkeypatch.setenv("TWO_GATEWAYS_IDLE", "3600")
     gateways = two(deadline=DEADLINE if full else 900, codex=codex)
     sent, release, finished = (threading.Event() for _ in range(3))
     respond = gateways.remote.asb.respond_server_request
@@ -338,14 +339,12 @@ def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex, f
         # Hold a connection that the old process accepted. The short drain cuts it before the client returns.
         with httpx.Client() as connection:
             assert connection.get(gateways.base + "/healthz").status_code == 200
-            idle = time.monotonic()
             old, _ = gateways.restart(drain=drain)
             if drain:
                 old.wait(30)
             assert one.work(30) == "finished after 1"
-            running = old.is_running()
-            if not drain and time.monotonic() - idle < DEFAULT_SOCKET_TIMEOUT:  # Then it cuts an idle connection.
-                assert running
+            if not drain:
+                assert old.is_running()
         release.set()
         assert finished.wait(30)
         assert one.ran == ["task-1-1 step 0"] and not one.failures

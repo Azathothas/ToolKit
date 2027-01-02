@@ -152,6 +152,7 @@ import ntpath
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -160,6 +161,7 @@ import urllib.error
 import urllib.request
 import zipfile
 import zlib
+from contextlib import contextmanager
 from threading import Lock
 from datetime import datetime, timezone
 from email.parser import BytesParser
@@ -406,6 +408,16 @@ def checked_identity(tag, commit, tree, source):
     return archive_identity(commit, tree)
 
 
+def public_commit(prefix):
+    """The public page of a commit takes a short number and begins with the full one. It has no hourly limit."""
+    with open_release(f"{REPOSITORY}/commit/{prefix}.patch", timeout=20) as response:
+        found = re.match(rb"From ([0-9a-f]{40}) ", response.read(64))
+    # The page of a merge begins with another commit.
+    if not found or not found[1].decode("ascii").startswith(prefix):
+        raise ValueError("The release site names no such commit.")
+    return found[1].decode("ascii")
+
+
 def resolve_archive(ref, read=None):
     if not re.fullmatch(r"[a-zA-Z0-9._/-]+", ref):
         raise ValueError("Invalid release revision. Check the requested tag.")
@@ -420,12 +432,18 @@ def resolve_archive(ref, read=None):
             if tag:
                 commit = git_tag_commit(ref)
             elif commit_prefix:
-                # Git advertises no short commit, and a branch or tag of that name can hold another one.
-                if len(commit_prefix) != 40:
-                    raise ValueError(
-                        f"{ref} can be a short commit. Write the full commit, refs/heads/{ref} or refs/tags/{ref}."
-                    )
                 commit = commit_prefix
+                if len(commit_prefix) != 40:
+                    unclear = f"{ref} can be a short commit. Write the full commit, refs/heads/{ref} or refs/tags/{ref}."
+                    # A branch or tag of that name can hold another commit.
+                    if git_ref_commits("refs/heads/" + ref, "refs/tags/" + ref):
+                        raise ValueError(unclear)
+                    try:
+                        commit = public_commit(commit_prefix)
+                    except ReleaseUnavailable:
+                        raise
+                    except ValueError:
+                        raise ValueError(unclear) from None
             else:
                 # As the API does, a bare name can be a branch or a tag.
                 names = [ref] if ref.startswith("refs/") else ["refs/heads/" + ref, "refs/tags/" + ref]
@@ -542,6 +560,60 @@ def unpack_project(archive_file, tree, expected_tree=None, expected_commit=None)
     return tree / "scripts/dot_bridge"
 
 
+def lock_scratch(stream):
+    """Fails while another process holds it. The system frees it when that process ends, however it ends."""
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def clear_scratch(parent, prefix):
+    """Remove the scratch folders that a killed process left. A folder without a lock file gets a day to become one."""
+    for folder in parent.glob(prefix + "*"):
+        try:
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or (os.name == "posix" and info.st_uid != os.getuid()):
+                continue
+            guard = folder / "in-use"
+            if guard.is_file():
+                with guard.open("r+b") as stream:
+                    lock_scratch(stream)
+            elif time.time() - info.st_mtime < 86400:
+                continue
+            # The lock file goes last. A build child that outlives its parent can still write, and the next run cleans.
+            for path in folder.iterdir():
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path, ignore_errors=True)
+                elif path != guard:
+                    path.unlink()
+            if not any(path != guard for path in folder.iterdir()):
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue  # In use, or another process removes it now.
+
+
+@contextmanager
+def scratch_folder(prefix, parent=None):
+    """A temporary folder that a later run can recognize and remove if this process is killed."""
+    parent = Path(parent or tempfile.gettempdir())
+    clear_scratch(parent, prefix)
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    try:
+        with (folder / "in-use").open("xb") as stream:
+            try:
+                lock_scratch(stream)
+            except OSError:
+                pass  # A file system without locks. Nobody else can take it there either.
+            yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def prepared_wheel(uv, source, expected, cache, revision=""):
     try:
         return _prepare(uv, source, expected, cache, revision)
@@ -582,8 +654,10 @@ def _prepare(uv, source, expected, cache, revision):
         if not remote and not tree and file_hash(Path(source)) != expected:
             raise ValueError("Release ZIP SHA-256 mismatch. Check the archive against the published checksum.")
         return cached()
-    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir=cache) as stage:
-        scratch, output = Path(tmp), Path(tmp) / "wheel"
+    clear_scratch(cache, "tmp")  # The name until 0.2.5.
+    # A short name, because Windows limits the length of the paths below it.
+    with scratch_folder("dbr-b-") as scratch, scratch_folder("stage-", cache) as stage:
+        output = scratch / "wheel"
         archive_file = scratch / "release.zip"
         stream = open_release(source.partition("#")[0], timeout=60) if remote else open(source, "rb")
         with stream, archive_file.open("xb") as destination:
@@ -605,7 +679,7 @@ def _prepare(uv, source, expected, cache, revision):
         )
         wheel = wheel_in(output, revision)
         # The build child can outlive a killed installer. Only the parent writes into the cache.
-        complete = Path(stage) / "complete"
+        complete = stage / "complete"
         complete.mkdir()
         shutil.copy2(wheel, complete / wheel.name)
         (complete / "wheel.sha256").write_text(file_hash(wheel), encoding="ascii")

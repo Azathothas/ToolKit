@@ -261,6 +261,14 @@ def install(root: Path, port: int):
         worker_plane.AsbTurnDriver._check_tool_deadlines = check_deadlines
 
     worker_plane.WorkerPool.__init__ = start
+    if idle := os.environ.get("TWO_GATEWAYS_IDLE"):
+        configure = http_server.HttpGatewayConfig.__init__
+
+        def patient(self, *args, **kwargs):
+            configure(self, *args, **kwargs)
+            self.socket_timeout = float(idle)
+
+        http_server.HttpGatewayConfig.__init__ = patient
     if wait := os.environ.get("TWO_GATEWAYS_WAIT"):
         http_server.SHARE_WAIT_S = float(wait)
 

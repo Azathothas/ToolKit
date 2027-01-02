@@ -1,123 +1,68 @@
-# dot-bridge 0.2.5
+# dot-bridge 0.2.6
 
 `dot_bridge` lets programs on your computer use a Dot, a personal assistant in ChatGPT. You need a ChatGPT account that has a Dot.
 
-**Update this if you use leased machines.** Guests get a new kernel and a newer network program. The old kernel could return old memory in place of a mapped file. After the update, restart each running guest when its work allows it: `dot_bridge compute guest restart NAME`. This ends the guest's programs. A login works again after about four minutes.
+This is a small release of repairs for 0.2.5. Coming from 0.2.4 or earlier? Read the notes of [0.2.5](https://github.com/Azathothas/ToolKit/releases/tag/dot-bridge-v0.2.5) too, above all if you have a running guest.
 
-- Updates finish while your apps are open, or say what still holds them.
-- Kept machines are renewed more reliably. A machine that a late renewal starts again within about a minute after its end is ended again.
-- You can end a replaced machine after you have already worked on the new one.
-- A new guest can take a route where the platform's proxy cannot read its TLS traffic.
-
-## Faster
-
-- Opening a shell in a guest's outer container (`compute ssh --ssh-target container`) took 5 to 13 seconds in a live test, not 21 to 26.
-
-## New
-
-### TLS and routes
-
-- On a guest's default route the platform's proxy can read TLS traffic, including access tokens. Now the bridge shows it.
-- `compute top` has a TLS column, `compute status --json` shows the issuer, and `doctor` counts such machines of this profile.
-- `compute up NAME --via warp` sends a new guest through WARP. While the guest stays on WARP, TLS stays whole. It was much slower for one large download.
-- If WARP fails, it falls back to the readable route unless you add `--no-fallback`.
-- The settings `guest_via` and `guest_fallback` in `config.toml` do the same for new guests.
-
-### Before you switch your PC off
-
-- `compute extend --all --to-most` renews the running kept machines of the profiles it finds. Check each returned end.
-- `compute keep`, `status`, `top` and `doctor` say when kept machines end if the PC goes off now.
-- `compute keep NAME --renew-below 5h` and the setting `keep_lead` choose how early a machine is renewed. The default is 3 hours.
-
-### Seeing what is wrong
-
-- `doctor` names programs that hold an update, older gateways with their restart command, and profile folders that others can read.
-- `compute ssh-config --json` describes the file it wrote.
+- A first `compute up` finishes while a client still has the server of 0.2.4 open.
+- `install-mcp` works again with Claude Code 2.1.352 on a computer where it never ran.
+- `dot_bridge update` no longer stops at GitHub's hourly request limit.
 
 ## Repaired
 
+### Leased machines
+
+- After an update from 0.2.4, clients that stay open keep the old server. It could break a first `compute up` with "Compute admission changed." Now the start goes on.
+- A start whose checks passed is finished by the lease timer if its command ended too early.
+- `compute up --resume` could end with "Compute lease changed" although the machine was ready: the lease timer had stored a network measurement meanwhile.
+- The message of a start that no longer stands names `dot_bridge compute up --resume NAME`.
+- If a lease timer of 0.2.4 still holds the profile, `compute up --resume` names its process and the two commands that help.
+- After a later update, an open app of this version leaves the guests of the newer one alone. `compute status` then says who looks after the machine.
+- An ended machine of a newer version no longer keeps its name and configuration.
+
+### Connecting clients
+
+- `install-mcp` said "Claude entry verification failed" although the entry was right. Claude Code had only written settings of its own beside it.
+- The check now compares our entry only, and that no other server was lost. A wrong or switched-off entry is still refused.
+- On Windows, a linked settings file is accepted with the built-in Administrator account too. Before, it said the file was not yours.
+
 ### Installing and updating
 
-- An update, its preview and a rollback work while an app holds a launcher.
-- With a release tag, the installers and `dot_bridge update --to TAG` go on through Git when GitHub's API cannot be reached or limits requests.
-- A download must match the requested commit, and redirects elsewhere are refused.
-- A first installation of 0.2.2 or 0.2.3 is replaced, so its console window does not come back.
+- Without a tag, `dot_bridge update` reads the public release page when GitHub's API refuses. A short commit number works then too.
+- The command that an update suggests for a retry keeps every option that you gave. A message names an option that it leaves out.
+- After a tag in a wrong form, the suggestion names the full tag. Before, it could lead to the newest release instead.
+- `install.sh` checks that it can write its folders before it removes or downloads anything.
+- An interrupted update no longer leaves a build folder of about 60 MiB for good. The next update or preview removes it. Folders from earlier versions stay.
 
-### Renewal and ending of leased machines
+### Profiles
 
-- On Windows, the lease timer no longer restarts without end while an app holds a launcher, so new machines are renewed.
-- A lease timer that stopped looking at a machine is replaced at a later command or scheduled check. One hung machine no longer stops the others.
-- A wrong clock or a full disk of your PC no longer keeps a renewal from being sent.
-- If a late renewal starts a machine again within about a minute after its end, the bridge ends it. It does not see a later restart.
-- The container login stays open while its guest is down.
-
-### Replacing and copying
-
-- `compute replace NAME --end-old` compares the old machine with the handover, not your new work.
-- A directory copy updates matching files in place and checks free space first.
-
-### Gateway, workers and profiles
-
-- After a limit or a restart, a pooled conversation goes on when the service can show how its last turn ended.
-- A worker without a container is refused at once at a known account limit.
-- The end of a share, job or worker checks each process before it ends it.
-- Setup uses its own copy of the Codex CLI when the one on your PATH reports no version.
-
-Smaller faults of the command line, profiles, Windows and the relay are repaired too. The issues are #199 to #201, #203 to #208, #210, and parts of #202 and #209.
+- A new profile home on Linux and macOS is readable by your account only, not just its `.dot_bridge` folder.
+- While a profile is signed out, plain `doctor` also names open folders and older gateways. Before, only `--json` did.
 
 ## What changes on update
 
 - Preview with `dot_bridge update --dry-run`, then run `dot_bridge update`.
+- After the update, reconnect dot_bridge in clients that stayed open (`/mcp` in Claude Code). Their servers run the old version until then. They can make a command for a leased machine wait for some seconds.
+- A running guest of 0.2.5 needs no restart for this version.
 - On Windows, the 0.2.2 updater needs Git. Without Git, download `install.ps1` from this page and check its SHA-256.
-- Then run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.5 -Yes`.
-- Before rolling back, run `dot_bridge update --to dot-bridge-v0.2.4 --dry-run --json` and read `guest_kits`. 0.2.4 cannot check, repair or restart a guest that 0.2.5 started. `update --to` names them and asks.
-- Verify the installer's SHA-256 against a trusted copy before you run it.
+- Then run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.6 -Yes`.
 - On Windows, the update changes the scheduled gateway check from 0.2.2 so that it opens no window.
+- To go back, run `dot_bridge update --to dot-bridge-v0.2.5`. Before going back to 0.2.4, add `--dry-run --json` and read `guest_kits`.
+- Verify the installer's SHA-256 against a trusted copy before you run it.
 - The installer inside a ZIP has other line ends, so its SHA-256 differs.
-
-### If you have a running guest
-
-The old guest kernel could return old memory in place of a mapped file without an error. Large builds could be wrong.
-
-- After the update, run `dot_bridge compute guest restart NAME`. It ends the guest's programs and starts the new kernel and network program.
-- A reboot from inside the guest keeps the old kernel and network program. `compute top`, `doctor` and the end of `update` name such guests.
-- If you doubt a large build from such a guest, build it again.
-- A program with more than about 61,500 private memory areas now gets the error `ENOMEM`, as on any Linux.
-- A start on an older compute configuration image fetches about 113 MB more, once. `configuration verify` names the command that updates the image.
 
 ### What behaves differently
 
-- A start or restart by command starts nothing when it cannot fetch the guest's current kernel or network program. It says so, and a running guest keeps running.
-- `compute down` and `compute unsaved` count your files in `~/.config` and `~/.local`. You may be asked for `--yes`.
-- `compute ssh-config --route tailnet` is refused and leaves your file alone. Before, it wrote a file without the route.
-- Without a Tailscale key, `compute up` starts without a tailnet. Options that need a tailnet refuse before anything is bought.
-- `compute check` ends with 1 for a guest that asked for WARP and is not on it.
-- If `config.toml` cannot be read, `compute up` refuses a new guest whose route would come from it. Before, it took the default route.
-- A job without its keeper that redirected both outputs and cleared its environment is refused.
-- `compute replace` refuses files whose encryption or attribute flags a copy cannot keep.
-- `serve --port` takes 0 to 65535. Other values are refused.
-- When GitHub's API cannot be asked, a short commit number, or a name both branch and tag, is refused.
-- An update that still waits for a launcher ends with exit code 13. JSON says `finished: true` only when the new version answers and no launcher replacement waits. A script that runs `update` should treat 13 as not finished.
-- While a launcher waits to be replaced, running gateways keep their versions.
-- `profiles`, `machine list` and `fleet list` print a table in a terminal. In a pipe they print JSON as before.
-- `status --json` writes its refusal to standard output, like other JSON reports.
-- Gateway and relay error pages are JSON now.
-- `compute list` warns about an ended machine that runs again, and `compute down` ends it.
-- `configuration list` says `publishing` while an image is being made, and `compute up` says to wait.
-- `gateway share resume` succeeds and says `"changed": false` when nothing was paused.
-- A download of the SSH client that stalls stops after ten minutes.
-- New profile folders and private files are readable by your account only; on Windows SYSTEM and administrators too. Existing folders keep their permissions.
-- A kept lease is renewed with 3 hours left. The 0.2.4 timer did so too, but other renewals waited until 1.5 hours were left.
-- After a failed `compute guest restart`, the lease timer starts the guest again.
-- A directory copy keeps a matching file and changes only owner, time and mode. After an interruption, run it again.
-- A manual installation needs Python 3.12 or newer. The installers use 3.13.
-- Removed: a connection helper that every release had switched off (`compute_spare`). The setting `open_ahead` still does nothing.
+- Existing profile homes keep their permissions. `doctor` prints the `chmod` command for one that others can read.
+- `install.sh` ends at once if it cannot write its folders, also in a preview. Before, it could download everything or remove the old version first.
+- If the release page no longer marks a withdrawn version, a plain `dot_bridge update` stops at the limit as before.
 
 ## Known limits
 
 - On Windows, `compute ssh` with an open input that stays silent can wait for ever. Give it an empty input.
 - This version has no `compute clone` command. Copy files to a second machine yourself.
 - `compute replace` moves no programs, memory, sessions, containers, packages or home folder.
-- Nothing is renewed while your PC is off. One grant lasts at most 6 hours.
+- This version renews nothing while the computer that runs it is off. Each grant so far lasted 6 hours.
 - A `sudo` process of a share whose keeper was killed is not ended. The share says `ownership unverified`.
-- `dot_bridge update` without `--to` still stops at GitHub's hourly request limit. It names the time of the reset and the command that goes on.
+- On a guest's default route the platform's proxy looks up public names. A name that points to a private address is not blocked there by the bridge. `--via warp --no-fallback` does not use that proxy.
+- With `--scope local`, run `dot_bridge install-mcp` and the uninstall from the root folder of the Git repository. From a subfolder or a worktree the install reports a failure although the entry is there, and the uninstall leaves it.

@@ -21,6 +21,7 @@ def shared(path):
 
 
 def owned_by_user(path):
+    """Whether the file is this user's. On Windows the new files of some administrators belong to their group."""
     if os.name == "nt":
         return not _on_windows(path, None)
     return path.stat().st_uid == os.geteuid()
@@ -31,12 +32,13 @@ def _on_windows(path, rights):
 
     pointer, ref = ctypes.c_void_p, ctypes.byref
     advapi32, kernel32 = ctypes.WinDLL("advapi32"), ctypes.WinDLL("kernel32")
-    token, me = pointer(), ctypes.create_string_buffer(256)
+    token, me, maker = pointer(), ctypes.create_string_buffer(256), ctypes.create_string_buffer(256)
     if not advapi32.OpenProcessToken(pointer(-1), 0x8, ref(token)):  # This process, TOKEN_QUERY
         raise PermissionError("Windows does not say who runs this process.")
     try:
-        if not advapi32.GetTokenInformation(token, 1, me, len(me), ref(ctypes.c_ulong())):  # TokenUser
-            raise PermissionError("Windows does not say who runs this process.")
+        for kind, name in ((1, me), (4, maker)):  # TokenUser, TokenOwner: the owner of what this process makes
+            if not advapi32.GetTokenInformation(token, kind, name, len(name), ref(ctypes.c_ulong())):
+                raise PermissionError("Windows does not say who runs this process.")
     finally:
         kernel32.CloseHandle(token)
     user = ctypes.cast(me, ctypes.POINTER(pointer))[0]
@@ -57,7 +59,8 @@ def _on_windows(path, rights):
         raise PermissionError("Windows does not show the rights.")
     try:
         if rights is None:
-            return not advapi32.EqualSid(owner, pointer(user))
+            new = ctypes.cast(maker, ctypes.POINTER(pointer))[0]
+            return not any(advapi32.EqualSid(owner, pointer(sid)) for sid in (user, new))
         if not entries or not ours(owner.value):  # Without a list everybody can do everything.
             return True
         for index in range(ctypes.cast(entries, ctypes.POINTER(ctypes.c_ushort))[2]):

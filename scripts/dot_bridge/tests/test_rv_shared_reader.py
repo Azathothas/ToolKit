@@ -113,10 +113,12 @@ def test_a_missing_folder(tmp_path):
 
 
 @pytest.mark.parametrize("beside", [0, 5000])
-def test_ten_thousand_missing_files(tmp_path, beside, record_property):
+def test_ten_thousand_missing_files(tmp_path, monkeypatch, beside, record_property):
+    """A missing file is no reason to wait."""
     for n in range(beside):
         (tmp_path / f"{n}.json").touch()
     missing = tmp_path / "absent.json"
+    monkeypatch.setattr(fileio.time, "sleep", lambda delay: pytest.fail(f"waited {delay} s for a missing file"))
     took = {}
     for name, read in (
         ("read_text", lambda: missing.read_text()),
@@ -128,4 +130,6 @@ def test_ten_thousand_missing_files(tmp_path, beside, record_property):
         took[name] = round(time.monotonic() - begun, 2)
     record_property("seconds", took)
     sys.stderr.write(f"SECONDS {beside} {took}\n")
-    assert took["read_shared"] < 10, took
+    assert took["read_shared"] < 60, (
+        took
+    )  # 16 s on a server at full load with a virus scanner, 1 to 2 s on a quiet one.

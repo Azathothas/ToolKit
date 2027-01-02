@@ -281,6 +281,102 @@ def test_uninstall_refuses_a_foreign_alias_without_detaching(published):
     assert active.is_dir() and alias.samefile(foreign)
 
 
+def run_installer(env, *options):
+    command = ["sh", PACKAGE / "install.sh", *options]
+    return subprocess.run(command, env=env, text=True, capture_output=True, timeout=60)
+
+
+@pytest.fixture
+def protect():
+    """Folders without the right to write, which the clean-up needs back."""
+    if os.geteuid() == 0:
+        pytest.skip("root can write everywhere")
+    folders = []
+
+    def change(folder):
+        folders.append(folder)
+        folder.chmod(0o555)
+
+    yield change
+    for folder in folders:
+        folder.chmod(0o755)
+
+
+@pytest.mark.parametrize("options", [["--dry-run"], ["--yes"]])
+@pytest.mark.parametrize("which", ["commands", "tools"])
+def test_uninstall_asks_for_write_access_before_it_changes_anything(published, protect, which, options):
+    anchor, active, bins, env = published
+    folder = bins if which == "commands" else anchor.parent
+    protect(folder)
+    r = run_installer(env, "--uninstall", *options)
+    assert r.returncode == 5 and f"Cannot write in {folder}." in r.stderr, (r.stdout, r.stderr)
+    assert "post-install of" not in r.stdout and active.is_dir()
+    assert (bins / "dot_bridge").samefile(active / "bin/dot_bridge")
+
+
+def test_published_installation_needs_no_write_access_to_its_commands(published, protect):
+    _, _, bins, env = published
+    protect(bins)
+    r = run_installer(env, "--dry-run")
+    assert r.returncode == 0 and "post-install of" in r.stdout, r.stderr
+
+
+def test_uninstall_finishes_what_an_interrupted_removal_left(published):
+    anchor, _, bins, env = published
+    shutil.rmtree(anchor)
+    (bins / "dot-bridge").unlink()
+    (bins / "dot-bridge").symlink_to("/another/program")
+    preview = run_installer(env, "--uninstall", "--dry-run")
+    assert preview.returncode == 0 and str(bins / "dot_bridge") in preview.stdout
+    assert str(bins / "dot-bridge") not in preview.stdout and (bins / "dot_bridge").is_symlink()
+    r = run_installer(env, "--uninstall", "--yes")
+    assert r.returncode == 0 and "Removed." in r.stdout, r.stderr
+    assert {p.name for p in bins.iterdir()} == {"uv", "dot-bridge"}
+    again = run_installer(env, "--uninstall", "--yes")
+    assert again.returncode == 0 and "No installed tool" in again.stdout
+
+
+def test_uninstall_keeps_versions_without_a_receipt(published):
+    anchor, active, bins, env = published
+    (anchor / "uv-receipt.toml").unlink()
+    r = run_installer(env, "--uninstall", "--yes")
+    assert r.returncode == 5 and str(anchor) in r.stderr
+    assert active.is_dir() and (bins / "dot_bridge").exists()
+
+
+def test_install_replaces_dead_commands_of_an_interrupted_removal(published):
+    anchor, _, bins, env = published
+    shutil.rmtree(anchor)
+    r = run_installer(env, "--yes")
+    assert r.returncode == 23, r.stderr  # The stand-in for uv ends here. The real one refuses a name that exists.
+    assert {p.name for p in bins.iterdir()} == {"uv"}
+
+
+def test_install_names_a_command_of_another_program_before_the_download(published):
+    anchor, _, bins, env = published
+    shutil.rmtree(anchor)
+    (bins / "cg_profile").unlink()
+    (bins / "cg_profile").write_text("other")
+    r = run_installer(env, "--yes")
+    assert r.returncode == 5 and str(bins / "cg_profile") in r.stderr
+    assert (bins / "cg_profile").read_text() == "other" and (bins / "dot_bridge").is_symlink()
+
+
+@pytest.mark.parametrize("options", [["--dry-run"], ["--yes"]])
+@pytest.mark.parametrize("which", ["commands", "tools"])
+def test_first_install_asks_for_write_access_before_the_download(published, tmp_path, protect, which, options):
+    anchor, _, bins, env = published
+    shutil.rmtree(anchor.parent)
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    env["UV_TOOL_BIN_DIR" if which == "commands" else "UV_TOOL_DIR"] = str(closed / "not/yet")
+    for name in ("cg_profile", "dot-bridge", "dot_bridge"):
+        (bins / name).unlink()
+    protect(closed)
+    r = run_installer(env, *options)
+    assert r.returncode == 5 and f"Cannot write in {closed}." in r.stderr, (r.stdout, r.stderr)
+
+
 @pytest.mark.parametrize("missing", ["cg_profile", "python"])
 def test_published_receipt_is_sufficient_if_the_original_script_is_missing(published, missing):
     anchor, active, bins, env = published
@@ -330,14 +426,14 @@ def test_installer_finishes_a_published_source_without_reinstalling_it(published
         json.dumps(
             {
                 "input": {"source": str(source), "sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
-                "version": "0.2.5",
+                "version": "0.2.6",
                 "receipt": hashlib.sha256((active / "uv-receipt.toml").read_bytes()).hexdigest(),
             }
         )
     )
     executable(
         active / "bin/dot_bridge",
-        """if [ "$1" = version ]; then echo '{"version":"0.2.5"}'
+        """if [ "$1" = version ]; then echo '{"version":"0.2.6"}'
 else echo "finished post-install"; exit "$SETUP_RESULT"; fi
 """,
     )
@@ -524,7 +620,7 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
     bins.mkdir()
     uv_log = tmp_path / "uv-log"
     tree = "c8f57ae84f04fe445ac9" + "513140095313bcc53e0e"  # Git's tree for the fixture below.
-    tag = "dot-bridge-v0.2.5"
+    tag = "dot-bridge-v0.2.6"
     archive_url = updater.archive_url("a" * 40).partition("#")[0]
     with zipfile.ZipFile(tmp_path / "archive.zip", "w") as z:
         z.comment = b"a" * 40
@@ -550,8 +646,8 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
         "def build(argv, **kwargs):\n"
         "    assert (argv[-1] / 'pyproject.toml').read_bytes() == b'approved project'\n"
         "    argv[-2].mkdir()\n"
-        "    with zipfile.ZipFile(argv[-2] / 'dot_bridge-0.2.5-py3-none-any.whl', 'w') as wheel:\n"
-        "        wheel.writestr('dot_bridge-0.2.5.dist-info/METADATA', 'Name: dot-bridge\\nVersion: 0.2.5\\n')\n"
+        "    with zipfile.ZipFile(argv[-2] / 'dot_bridge-0.2.6-py3-none-any.whl', 'w') as wheel:\n"
+        "        wheel.writestr('dot_bridge-0.2.6.dist-info/METADATA', 'Name: dot-bridge\\nVersion: 0.2.6\\n')\n"
         "subprocess.run = build\nurllib.request.OpenerDirector.open = staticmethod(fetch)\nsys.argv = sys.argv[2:]\nexec(sys.stdin.read())\n"
     )
     python.chmod(0o755)

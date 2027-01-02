@@ -1608,7 +1608,7 @@ def free_ended(manager, config=None, *, only=None):
             continue
         try:
             with request_deadline(time.monotonic() + ENDED_LEASE_BUDGET_S):
-                manager._check_lease(handle, prior, wait=5)
+                manager._check_lease(handle, prior, force=True, wait=5)
         except Exception:  # noqa: BLE001 - the refusal names this lease and its state
             pass
 
@@ -1618,6 +1618,22 @@ def undone(exc):
     from .asb import rejected_before_commit
 
     return momentary(exc) and rejected_before_commit(exc)
+
+
+def newer_looks_after(manager, worker):
+    """A newer program of this PC put a kit into this guest that we do not know. An app or a gateway from before the
+    update then does not even take the lock. The lease timer goes on with what needs no kit, the renewal first."""
+    from . import compute_record
+    from .compute_guest import of_another_version
+
+    row = manager.record(worker) or {}
+    return bool(
+        not compute_record.in_timer
+        and row.get("state") == "running"
+        and isinstance(row.get("compute"), dict)
+        and of_another_version(row["compute"])
+        and not manager._stop_request(worker).exists()
+    )
 
 
 class Environments:
@@ -3507,6 +3523,8 @@ class Environments:
         from .compute_lifecycle import CHECK_WORK
 
         compute = "compute" in expected
+        if compute and not force and newer_looks_after(self, worker):
+            return False
         with operation(self, worker, wait, CHECK_WORK) if compute else self._operation(worker):
             row = self.record(worker)
             # A compute lease is checked as it is stored now: logins store proofs all the time. Its generation is

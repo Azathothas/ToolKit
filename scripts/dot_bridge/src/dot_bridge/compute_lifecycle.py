@@ -1624,9 +1624,9 @@ def maintain(manager, worker, row, *, now=None):
                     else:
                         compute_session.start_portal(manager, worker, row)
                 except FAILURES as exc:
-                    from .compute_admission import unavailable
+                    from .compute_admission import not_ours, unavailable
 
-                    if member.get("guest_repair_pending") and not unavailable(exc):
+                    if member.get("guest_repair_pending") and not unavailable(exc) and not not_ours(exc):
                         local(manager, worker, row)
                         member.pop("guest_repair_pending")
                         manager._store(worker, row)
@@ -1778,7 +1778,7 @@ def commit_recovery(manager, worker, row):
         and member.get("admission") == "certifying"
         and not member.get("admitted_at")
     )
-    if not first_pass and not member.get("recovery_certifying") and not unfinished(row, worker):
+    if not first_pass and not member.get("recovery_certifying") and not unfinished(row, worker, alone=True):
         return
     if not 0 <= time.time() - member.get("checks_completed_at", 0) < KEEP_PASS_S:
         # The timer ended right after the pass, for example with the PC. The next visit starts another pass.
@@ -2172,6 +2172,12 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
     observed_spec = []
     report, code = _command(manager, action, worker, dry_run, visible, skip_copy, saved_source, observed_spec)
     if action == "status":
+        # Not in `projection`: `compute top` reads it for each lease and loads nothing of the guest.
+        from .compute_guest import ANOTHER_VERSION, of_another_version
+
+        row = manager.record(report.get("handle") or worker) or {}
+        if row.get("state") == "running" and of_another_version(row.get("compute") or {}):
+            report["warning"] = " ".join(filter(None, (report.get("warning"), ANOTHER_VERSION)))
         text = profile_lead(manager.home)[1] if report.get("service_expires_at") else None
         if text and text not in (report.get("warning") or ""):
             report["warning"] = " ".join(filter(None, (report.get("warning"), text)))

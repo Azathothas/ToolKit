@@ -584,7 +584,8 @@ def test_wrapper_preview(tmp_path, installed, shell):
  *) exit 2;;
 esac""",
             "tools/dot-bridge/bin/python": "echo verified",
-            "dot_bridge": 'echo "$@"',
+            # uv refuses a command that is there before the tool, and the installer says so first.
+            **({"dot_bridge": 'echo "$@"'} if installed else {}),
         }.items():
             cmd = tmp_path / name
             cmd.parent.mkdir(parents=True, exist_ok=True)

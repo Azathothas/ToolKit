@@ -14,7 +14,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from conftest import write_auth_json
-from provider_harness import TOKEN, Harness, sse_events
+from provider_harness import ANSWER_S, TOKEN, Harness, sse_events
 from test_fix29_m4b import typed
 from test_provider_bridge import EXEC_INPUT, completed, fixture, follow_up
 from test_worker_plane import done, notif, tool_req
@@ -131,7 +131,7 @@ def held(h, *replies):
     until(check)
 
 
-def until(check, seconds=8):
+def until(check, seconds=ANSWER_S):
     end = time.monotonic() + seconds
     while not (value := check()):
         assert time.monotonic() < end, "timed out"
@@ -186,7 +186,7 @@ def test_ten_running_workers_survive_a_limit(h, clock, missed):
             assert waits(h)["waiting"] == 10 and service.count("test") == 1
         service.limited, service.tools = False, False
         clock.return_value = START + (1900 if missed else 601)
-        results = [completed(r.result(15)) for r in replies]
+        results = [completed(r.result(ANSWER_S)) for r in replies]
     assert [r["output_text"] for r in results] == ["DONE"] * 10
     assert service.count("test", limited=False) == 1 and service.count("test", limited=True) == missed
     # The limit ended the turns. Each request ran once more, and no other submission exists.
@@ -212,7 +212,7 @@ def test_one_request_is_submitted_once_after_the_wait(h, clock, identity, late):
         held(h, reply)
         h.service.limited, h.asb.add_error = False, None
         clock.return_value = START + 601
-        response = reply.result(15)
+        response = reply.result(ANSWER_S)
     assert completed(response)["output_text"] == "DONE"
     assert h.service.count("turn", limited=False) == 1 and h.service.count("test") == 1
     if identity == "keyed":
@@ -240,7 +240,7 @@ def test_refusal_that_is_recorded_late(h, clock, monkeypatch):
         assert h.service.count("turn", limited=True) == 1 and dot_limits.health(h.home)["count"] == 1
         h.service.limited = False
         clock.return_value = START + 601
-        assert completed(reply.result(15))["output_text"] == "DONE"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "DONE"
 
 
 def test_ledger_keeps_both_attempts(h, clock):
@@ -250,7 +250,7 @@ def test_ledger_keeps_both_attempts(h, clock):
         held(h, reply)
         h.service.limited = False
         clock.return_value = START + 601
-        completed(reply.result(15))
+        completed(reply.result(ANSWER_S))
     h.log(1)
     rows = [
         c.kwargs for c in h.bundle.ledger.record_turn.call_args_list if c.kwargs["status"] in ("failed", "completed")
@@ -294,7 +294,7 @@ def test_other_protocols_wait_too(h, clock, monkeypatch, route):
         time.sleep(0.4)
         h.service.limited = False
         clock.return_value = START + 601
-        text = reply.result(15).text
+        text = reply.result(ANSWER_S).text
     assert "DONE" in text and text.count('"message_start"') == (route == "messages")
     assert '"error"' not in text and h.service.count("turn", limited=False) == 1
     assert ('"type": "ping"' in text) if route == "messages" else ('"choices": []' in text)
@@ -317,7 +317,7 @@ def test_time_over_is_one_final_error(tmp_path, monkeypatch, clock):
             until(lambda: dot_limits.health(h.home).get("count") == 2)  # A replace on Windows can hide the file.
             assert h.service.count("test") == 1 and not reply.done()
             clock.return_value = START + 901
-            response = reply.result(15)
+            response = reply.result(ANSWER_S)
         assert response.status_code == 200
         [failed] = [e for e in sse_events(response.text) if e["type"] == "response.failed"]
         error = failed["response"]["error"]
@@ -340,9 +340,9 @@ def test_named_reset_decides(h, clock, clock_text, held):
             until(lambda: waits(h).get("next_try") == "2026-12-25T12:30:00+00:00")
             h.service.limited = False
             clock.return_value = START + 1801
-            assert completed(reply.result(15))["output_text"] == "DONE"
+            assert completed(reply.result(ANSWER_S))["output_text"] == "DONE"
             return
-        response = reply.result(15)
+        response = reply.result(ANSWER_S)
     assert response.status_code == 400 and response.headers["X-Should-Retry"] == "false"
     error = response.json()["error"]
     assert error["code"] == dot_limits.WORKER and error["reset_at"] == "2026-12-25T14:00:00+00:00"
@@ -403,7 +403,7 @@ def test_limit_after_the_first_output(h, clock, identity):
         held(h, reply)
         h.service.limited = False
         clock.return_value = START + 601
-        assert completed(reply.result(15))["output_text"] == "DONE"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "DONE"
     assert h.service.count("turn", limited=True) == 1 and h.service.count("turn", limited=False) == 1
 
 
@@ -428,7 +428,7 @@ def test_tool_result_waits_longer_than_the_paused_turn(h, clock, monkeypatch):
         h.asb.listed_turns[thread] = [{"id": h.asb.added[0]["turn"], "status": "TURN_STATUS_INTERRUPTED"}]
         service.limited = service.tools = False
         clock.return_value = START + 601
-        assert completed(reply.result(15))["output_text"] == "DONE"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "DONE"
     assert service.count("turn", limited=False) == 2
 
 
@@ -448,7 +448,7 @@ def test_tool_result_waits_longer_than_the_tool_deadline(h, clock, monkeypatch):
         h.asb.listed_turns[first["thread"]] = [{"id": first["turn"], "status": "TURN_STATUS_FAILED"}]
         service.limited = service.tools = False
         clock.return_value = START + 601
-        assert completed(reply.result(15))["output_text"] == "DONE"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "DONE"
     sent = [str(a["text"]) for a in h.asb.added] + [text for _, _, text in h.asb.responses]
     assert sum("tool result 1" in text for text in sent) == 1
 
@@ -460,7 +460,7 @@ def test_repeat_of_a_held_request_joins_the_same_turn(h, clock):
         held(h, *replies)
         h.service.limited = False
         clock.return_value = START + 601
-        assert all("DONE" in r.result(15).text for r in replies)
+        assert all("DONE" in r.result(ANSWER_S).text for r in replies)
     assert h.service.count("turn", limited=False) == 1
 
 
@@ -484,10 +484,10 @@ def test_hours_in_the_queue_are_no_refusal_of_the_owner(h, clock, monkeypatch, t
         h.service.limited = False
         h.asb.added.clear()
         clock.return_value = START + 7201
-        assert completed(first.result(15))["output_text"] == "DONE"
+        assert completed(first.result(ANSWER_S))["output_text"] == "DONE"
         # Known since 0.2.1: the repeat opens its own stream before it joins the live one, so it gets
         # response.created twice and completed() would refuse its numbers.
-        assert "DONE" in repeat.result(15).text
+        assert "DONE" in repeat.result(ANSWER_S).text
     assert len([a for a in h.asb.added if not str(a["text"]).startswith("Synthetic probe")]) == 1
 
 
@@ -546,7 +546,7 @@ def test_waiting_requests_go_on_in_order_and_apart(h, clock, monkeypatch):
             held(h, *replies)
         h.service.limited = False
         clock.return_value = START + 601
-        assert [completed(r.result(15))["output_text"] for r in replies] == ["DONE"] * 4
+        assert [completed(r.result(ANSWER_S))["output_text"] for r in replies] == ["DONE"] * 4
     assert [order for order, _ in released] == [0, 1, 2, 3]
     assert all(b - a >= 0.19 for (_, a), (_, b) in zip(released, released[1:], strict=False))
 
@@ -600,7 +600,7 @@ def test_restart_of_the_gateway(h, clock):
         began = time.monotonic()
         h.stop()
         try:
-            assert "response.completed" not in reply.result(10).text
+            assert "response.completed" not in reply.result(ANSWER_S).text
         except httpx.HTTPError:
             pass  # A reset is as good as an early end of the stream.
         assert time.monotonic() - began < 5
@@ -610,7 +610,7 @@ def test_restart_of_the_gateway(h, clock):
         held(h, reply)
         h.service.limited = False
         clock.return_value = START + 601
-        assert completed(reply.result(15))["output_text"] == "DONE"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "DONE"
     assert h.service.count("turn", limited=False) == 1
 
 
@@ -693,7 +693,7 @@ def test_pool_waits_only_when_all_accounts_are_limited(h, clock, monkeypatch, tm
         served.clear()
         limited["b"] = False
         clock.return_value = START + 620
-        assert [completed(r.result(15))["output_text"] for r in replies] == ["DONE"] * 3
+        assert [completed(r.result(ANSWER_S))["output_text"] for r in replies] == ["DONE"] * 3
     assert [s for s in served if s[1] == "turn"] == [("b", "turn", False)] * 3
     assert len([s for s in served if s[1] == "test"]) <= 2
 
@@ -729,7 +729,7 @@ def test_signed_out_pool_member_does_not_end_the_wait_of_the_others(h, clock, mo
         assert len(calls) == 2 and waits(h)["waiting"] == 1
         limited["b"] = False
         clock.return_value = START + 620
-        assert completed(reply.result(15))["output_text"] == "DONE"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "DONE"
     assert len(calls) == 3
     assert [s for s in served if s[1] == "turn"][-1] == ("b", "turn", False) and {s[0] for s in served} == {"b"}
 
@@ -775,7 +775,7 @@ def test_pool_member_that_is_limited_during_the_choice(h, clock, monkeypatch, tm
             held(h, reply)
             clock.return_value = START + 620
         # With a free member the request goes on at once.
-        assert completed(reply.result(15))["output_text"] == "DONE"
+        assert completed(reply.result(ANSWER_S))["output_text"] == "DONE"
     assert len(calls) == 3 and sum(kind == "turn" for _, kind, _ in served) == 1
 
 
@@ -792,7 +792,7 @@ def test_status_shows_who_waits(h, clock):
         )
         h.service.limited = False
         clock.return_value = START + 601
-        reply.result(15)
+        reply.result(ANSWER_S)
     assert not waits(h)
 
 
@@ -808,7 +808,7 @@ def test_status_reads_it_from_the_running_gateway(tmp_path, monkeypatch, clock):
             assert proof["limit_wait"]["waiting"] == 1 and proof["limit_wait"]["since"] == "2026-12-25T12:00:00+00:00"
             h.service.limited = False
             clock.return_value = START + 601
-            reply.result(15)
+            reply.result(ANSWER_S)
         assert "limit_wait" not in gateway._probe(h.server.server_address[1], TOKEN, instance)
     finally:
         h.stop()
@@ -1268,7 +1268,7 @@ def test_held_machine_stream_announces_the_known_reset(h, clock, monkeypatch):
         assert announced.wait(5)
         h.service.limited = False
         clock.return_value = START + 1801
-        body = reply.result(15).text
+        body = reply.result(ANSWER_S).text
     prefix = ": dot-bridge limit "
     first, recheck = [json.loads(line[len(prefix) :]) for line in body.splitlines() if line.startswith(prefix)]
     assert first["code"] == recheck["code"] == "dot_worker_limit"
@@ -1318,7 +1318,7 @@ def test_a_slow_due_probe_does_not_hold_an_open_member(tmp_path, monkeypatch):
             assert wait.go.wait(10), "an open member waited for another member's probe"
         finally:
             finish.set()
-        assert result.result(60)
+        assert result.result(ANSWER_S)
 
 
 def test_dot_wait_notice_follows_the_earliest_of_four_members(h, monkeypatch, clock, tmp_path):
