@@ -220,6 +220,9 @@ The gateway holds a streaming request while the limit lasts. Protocol events kee
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
 After the limit ends, the waiting requests continue in order, one per second.
 
+A pool that should go on when its Dot credits are used up takes `--codex-fallback-model`. Everything else takes a credit
+order: Codex first, another order for one model, a gateway without a pool, or a cap for one run. One gateway uses one of the two.
+
 For worker requests, start with `dot_bridge serve --credits dot,codex --allow-codex-credits` and your usual authentication options.
 Use `--credits-for MODEL=codex,dot` to reverse the order for one resolved model. Repeat for more models.
 A single credit (`dot` or `codex`) pins a model. To name a different model on the second credit,
@@ -2248,6 +2251,7 @@ Other members serve the named model on Codex credits. Other models use Dot credi
 The gateway selects an available member within these assignments. A refusal cannot authorize a new payer.
 
 To let a pool go on with Codex credits when its Dot credits end, name a model for that case.
+For any other order of the credits use `--credits` or `--credits-for`. One gateway uses one of the two ways.
 Run `dot_bridge gateway configure --dot-pool business --allow-codex-credits --codex-fallback-model MODEL`.
 This is off by default. Turn it off again with `dot_bridge gateway configure --no-codex-fallback`.
 For a standalone pool, add `--allow-codex-credits --codex-fallback-model MODEL` to `dot_bridge serve`.

@@ -7348,6 +7348,7 @@ Other members serve the named model on Codex credits. Other models use Dot credi
 The gateway selects an available member within these assignments. A refusal cannot authorize a new payer.
 
 To let a pool go on with Codex credits when its Dot credits end, name a model for that case.
+For any other order of the credits use `--credits` or `--credits-for`. One gateway uses one of the two ways.
 Run `dot_bridge gateway configure --dot-pool business --allow-codex-credits --codex-fallback-model MODEL`.
 This is off by default. Turn it off again with `dot_bridge gateway configure --no-codex-fallback`.
 For a standalone pool, add `--allow-codex-credits --codex-fallback-model MODEL` to `dot_bridge serve`.

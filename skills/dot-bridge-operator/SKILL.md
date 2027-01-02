@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=463718c9afd98b4dc1d9930c2a66aeec94e6f85895013cad111eb0f4a8f55c39 -->
+<!-- bridge-sha256: PinnedSha256=bad4945ea2914050347dcdd10f94d67b9b14115b323194ef4a97987eac289409 -->
 
 # dot-bridge-operator
 
@@ -268,6 +268,9 @@ A reset clock of the present minute, or up to 5 minutes before it, means now. Th
 The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
 After the limit ends, the waiting requests continue in order, one per second.
+
+A pool that should go on when its Dot credits are used up takes `--codex-fallback-model`. Everything else takes a credit
+order: Codex first, another order for one model, a gateway without a pool, or a cap for one run. One gateway uses one of the two.
 
 For worker requests, start with `dot_bridge serve --credits dot,codex --allow-codex-credits` and your usual authentication options.
 Use `--credits-for MODEL=codex,dot` to reverse the order for one resolved model. Repeat for more models.
