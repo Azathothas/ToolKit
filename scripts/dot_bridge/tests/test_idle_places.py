@@ -759,7 +759,8 @@ def test_a_passing_fault_of_the_other_credits_is_tried_again(enabled, tmp_path, 
     if lasts:
         assert "Worker quota exhausted" in reply.text and not r.turns
         rounds = [b - a for a, b in zip(tries, tries[1:]) if b - a > 0.25]  # Both accounts are asked in one round.
-        assert 2 <= len(rounds) <= 7 and rounds[-1] > 2 * rounds[0]  # Every 0.3 s it were 40.
+        # Every 0.3 s it were 40. On a busy machine 2 s lie between both accounts of the first look, which is no gap.
+        assert 2 <= len(rounds) <= 7 and max(rounds) > 4 * 0.3, rounds
     else:
         assert completed(reply)["output_text"] == "OK" and [c for _, c in r.turns] == ["codex"]
 

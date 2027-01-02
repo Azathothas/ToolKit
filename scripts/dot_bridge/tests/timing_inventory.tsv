@@ -1279,9 +1279,9 @@ test_idle_places.py	700	test_a_stream_stops_to_wait_when_nothing_can_open	POLL_S
 test_idle_places.py	701	test_a_stream_stops_to_wait_when_nothing_can_open	LOOK_S	0.2
 test_idle_places.py	702	test_a_stream_stops_to_wait_when_nothing_can_open	LEAST_S	1.0
 test_idle_places.py	733	test_a_passing_fault_of_the_other_credits_is_tried_again	LOOK_S	0.3
-test_idle_places.py	785	test_a_full_slot_is_no_fault	dot_bridge.http_server.PLACE_LOOK_S	0.3
-test_idle_places.py	786	test_a_full_slot_is_no_fault	LOOK_S	0.3
-test_idle_places.py	811	test_a_payer_that_is_switched_off_gets_the_message_once	LOOK_S	0.2
+test_idle_places.py	786	test_a_full_slot_is_no_fault	dot_bridge.http_server.PLACE_LOOK_S	0.3
+test_idle_places.py	787	test_a_full_slot_is_no_fault	LOOK_S	0.3
+test_idle_places.py	812	test_a_payer_that_is_switched_off_gets_the_message_once	LOOK_S	0.2
 test_job_wait_lease_contention.py	22	test_job_wait_does_not_spend_five_seconds_retrying_a_one_second_wait	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	37	test_job_wait_reports_expiry_during_service_lookup	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	59	test_job_wait_bounds_the_inner_admission_retry	compute_job.tool(timeout_s)	1.0
