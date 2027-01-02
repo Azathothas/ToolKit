@@ -1188,6 +1188,11 @@ test_idle_places.py	402	test_a_client_that_leaves_the_queue_costs_nothing	httpx.
 test_idle_places.py	406	test_a_client_that_leaves_the_queue_costs_nothing	time.sleep	0.5
 test_idle_places.py	437	test_a_stream_waits_for_the_credits_that_open_first	LOOK_S	0.2
 test_idle_places.py	442	test_a_stream_waits_for_the_credits_that_open_first	LEAST_S	1.0
+test_idle_places.py	459	test_a_stream_stops_to_wait_when_nothing_can_open	SPACING_S	1.0
+test_idle_places.py	460	test_a_stream_stops_to_wait_when_nothing_can_open	POLL_S	2.0
+test_idle_places.py	461	test_a_stream_stops_to_wait_when_nothing_can_open	LOOK_S	0.2
+test_idle_places.py	462	test_a_stream_stops_to_wait_when_nothing_can_open	LEAST_S	1.0
+test_idle_places.py	490	test_a_payer_that_is_switched_off_gets_the_message_once	LOOK_S	0.2
 test_job_wait_lease_contention.py	22	test_job_wait_does_not_spend_five_seconds_retrying_a_one_second_wait	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	37	test_job_wait_reports_expiry_during_service_lookup	compute_job.tool(timeout_s)	1.0
 test_job_wait_lease_contention.py	59	test_job_wait_bounds_the_inner_admission_retry	compute_job.tool(timeout_s)	1.0
@@ -1699,8 +1704,8 @@ test_qa_blind_fixes.py	1101	test_interrupt_does_not_claim_an_archive_and_own_ado
 test_quota_answers.py	92	gateway.start	Harness(limit_wait_seconds)	0.0
 test_quota_answers.py	179	test_a_full_window_has_one_form_whatever_the_service_calls_it	timedelta(seconds)	1.0
 test_quota_windows.py	23	test_windows_and_cached_display	secondary_window	0.0
-test_quota_windows.py	459	test_policy_refusals_in_quota_and_doctor	replace(microsecond)	0.0
-test_quota_windows.py	459	test_policy_refusals_in_quota_and_doctor	timedelta(seconds)	1.0
+test_quota_windows.py	460	test_policy_refusals_in_quota_and_doctor	replace(microsecond)	0.0
+test_quota_windows.py	460	test_policy_refusals_in_quota_and_doctor	timedelta(seconds)	1.0
 test_r17_p2.py	34	retried	time.sleep	delay
 test_r17_p2.py	83	test_twenty_tools_lost_ack_and_restart.verify	dot_bridge.provider_bridge.PAUSE_WAIT_S	0.0
 test_r17_p3.py	33	test_a01_scoped_custody	remote(timeout)	2.0

@@ -153,11 +153,17 @@ class LimitWaits:
         if wait.for_codex or not wait.homes or wait.codex_homes:
             # A capped model waits on the share clock or a recorded window, never a Dot probe.
             return True
+        return self.opens_in_time(wait, states)
+
+    def opens_in_time(self, wait, states=None):
+        """Some credits can take this message before the end of its wait. Ask it again while it waits."""
         if wait.second_payer and self.second_payer_opens:
             # Whichever credits open first take the message. The other ones have a clock of their own.
             at = self.second_payer_opens()
             if at is not None and at - codex_limits.time.time() < wait.end - time.monotonic():
                 return True
+        if states is None:
+            states = [state for home in wait.homes if (state := self._state(home))]
         latest_reset = dot_limits.time.time() + (wait.end - time.monotonic())
         return any(usable(s) or not s.get("reset_at") or _seconds(s["reset_at"]) <= latest_reset for s in states)
 

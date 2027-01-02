@@ -1062,6 +1062,7 @@ def snapshot(home, *, now=None, records=None, scope=None, redact_members=False):
 WORKER_PLANES = ("worker", "dot_worker", "dot_worker_shared")
 WINDOW_SECONDS = 86400
 FALLBACK_TOKENS = 500_000_000
+FALLBACK_BASIS = "500M fallback"
 # The smallest window that the service ever served was 65 times as large. Less before a refusal was none.
 FEW_TOKENS = FALLBACK_TOKENS // 100
 # What an estimate and the pairing of its rows look at. Whole rows take about four times the memory of the file.
@@ -1255,7 +1256,7 @@ class WorkerUsage:
             estimated_at=_stamp(now),
             tokens_at_refusals=self.samples,
             estimated_limit_tokens=level,
-            limit_basis="median of full windows" if full else "500M fallback",
+            limit_basis="median of full windows" if full else FALLBACK_BASIS,
             estimated_end_at=_stamp(end),
             estimated_empty_at=_stamp(empty),
             limit_met=self.refused,

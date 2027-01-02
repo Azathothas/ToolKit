@@ -290,6 +290,9 @@ class Fallback:
                     f" until {when}" if named else f". The service named no time. The next try is at {when}"
                 )
             refusal.second_payer_note += "."
+        elif not used:
+            # Switched off, for example. Waiting does not open them, and each try would send the message again.
+            refusal.second_payer_failed = True
         from .http_server import _rpc_fields
 
         # The client reads only the refusal of Dot, so the reason of Codex stands here.

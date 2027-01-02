@@ -3954,6 +3954,7 @@ def create_http_server(
             """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
             # Dot refused, and every place on Codex credits works. Such a place opens long before the Dot limit ends.
             exc = getattr(exc, "full_place", None) or exc
+            failed = getattr(exc, "second_payer_failed", False)
             if not self._limit_request or dot_limits.forced() or isinstance(exc, gateway_share.AccountPaused):
                 return
             req, contexts, _ = self._limit_request
@@ -4049,6 +4050,7 @@ def create_http_server(
                 wait.dot_members = partial(self._credit_members, dot_limits)
             wait.second_payer = bool(
                 config.codex_fallback_model
+                and not failed
                 and self._router is state.dot_pool
                 and not self._unproven
                 and self._artifact_account is None
@@ -4175,7 +4177,10 @@ def create_http_server(
                             else [(ctx, credits) for ctx in contexts]
                         )
                         # A place on Codex credits can still open. Asking at once each time would only turn in circles.
-                        if not wait.for_codex and shares.all_paused_indefinitely(profiles):
+                        # The same if the other credits closed since, or their last message went to somebody else.
+                        hopeless = wait.second_payer and wait.reason == "limit"
+                        hopeless = hopeless and not state.limit_waits.opens_in_time(wait)
+                        if not wait.for_codex and (hopeless or shares.all_paused_indefinitely(profiles)):
                             # Ask the router for the account refusal instead of waiting for an unrelated quota reset.
                             wait.go.set()
                     self._note_wait(exc)

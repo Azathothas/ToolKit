@@ -450,6 +450,61 @@ def test_a_stream_waits_for_the_credits_that_open_first(enabled, tmp_path, monke
         assert time.monotonic() - began < 5 and not r.turns and "Worker quota exhausted" in reply.text
 
 
+@pytest.mark.parametrize("since", ["one message was left", "the operator paused it"])
+def test_a_stream_stops_to_wait_when_nothing_can_open(enabled, tmp_path, monkeypatch, since):
+    """Three waited for the other credits and one message was left. The other two waited to the end for nothing.
+
+    With the real times. The shorter ones of the tests let all three ask at the same moment."""
+    r, member = enabled, dot_limits.member_evidence
+    monkeypatch.setattr(limit_wait, "SPACING_S", 1.0)
+    monkeypatch.setattr(limit_wait, "POLL_S", 2.0)
+    monkeypatch.setattr(limit_wait, "LOOK_S", 0.2)
+    monkeypatch.setattr(codex_limits, "LEAST_S", 1)
+    restart(r, codex_daily_limit=1)
+    record_limits(tmp_path)
+    later = dot_limits._stamp(dot_limits.time.time() + 3 * 3600)
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda *a, **k: dict(member(*a, **k), reset_at=later))
+    for name in "ab":
+        codex_limits.remember(tmp_path / name, codex_limits._stamp(time.time() + 5))
+
+    def ask(n):
+        began = time.monotonic()
+        return send(r, n, DOT_MODEL, True, **{"x-dot-bridge-limit-wait": "40"}).text, time.monotonic() - began
+
+    with ThreadPoolExecutor(3) as pool:
+        asked = [pool.submit(ask, n) for n in range(3)]
+        until(lambda: (r.h.server.state.limit_waits.snapshot() or {}).get("waiting") == 3)
+        if since == "the operator paused it":
+            for name in "ab":
+                r.shares.pause(name, None, "codex")
+        replies = [a.result(60) for a in asked]
+    answered = sum("response.completed" in text for text, _ in replies)
+    assert answered == len(r.turns) == (1 if since == "one message was left" else 0)
+    assert max(seconds for _, seconds in replies) < 25
+    assert all("Worker quota exhausted" in text for text, _ in replies if "response.completed" not in text)
+
+
+def test_a_payer_that_is_switched_off_gets_the_message_once(enabled, tmp_path, monkeypatch):
+    """Its limit was over by the record, so the stream waited, and it sent the message there every ten seconds."""
+    r, member, tries = enabled, dot_limits.member_evidence, []
+    monkeypatch.setattr(limit_wait, "LOOK_S", 0.2)
+    restart(r, codex_daily_limit=None)
+    record_limits(tmp_path)
+    later = dot_limits._stamp(dot_limits.time.time() + 3 * 3600)
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda *a, **k: dict(member(*a, **k), reset_at=later))
+
+    def refuse(*args, **kwargs):
+        tries.append(1)
+        body = {"code": 403, "message": "Codex is disabled for this workspace."}
+        raise _unwrap_asb_error(RPC_METHODS["ADD_USER_MESSAGE"], 403, body)
+
+    r.h.asb.add_user_message = refuse
+    began = time.monotonic()
+    reply = send(r, 1, DOT_MODEL, True, **{"x-dot-bridge-limit-wait": "8"})
+    assert "Worker quota exhausted" in reply.text and time.monotonic() - began < 5
+    assert 1 <= len(tries) <= 2 and not r.turns  # Each account at most once.
+
+
 @pytest.mark.parametrize("reason", ["number", "places"])
 def test_the_refusal_names_what_is_used_up(enabled, tmp_path, reason):
     r = enabled  # Two messages a day.

@@ -312,6 +312,7 @@ def test_an_outlier_and_a_refusal_after_a_few_tokens_are_no_measure():
     ]
     usage = limits._worker_usage(few, {}, at + 90001)
     assert usage["estimated_limit_tokens"] == limits.FALLBACK_TOKENS and usage["estimated_percent"] < 1
+    assert usage["tokens_at_refusals"] and usage["limit_basis"] == limits.FALLBACK_BASIS
     for size in (940.7, 0.01, 520.6, 463.7, 485.8, 485.5, 584.9, 0.5, 437.2):
         rows.append((at, dict(plane="worker", status="completed", total_tokens=int(size * 1e6), usage_known=True)))
         rows.append((at + 10, dict(plane="worker", status="failed", error_code=limits.WORKER)))
