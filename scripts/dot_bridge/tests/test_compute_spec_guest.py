@@ -305,8 +305,10 @@ with job_output(str) as fd:
         stdout=subprocess.DEVNULL,
         check=True,
     )
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline and not (tmp_path / "success").exists():
+    # Another process carries the line into the log, so it can come after the end of the service.
+    log, success = tmp_path / "service-output.log", tmp_path / "success"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not (success.exists() and log.exists() and "after runner" in log.read_text()):
         time.sleep(0.05)
-    assert (tmp_path / "success").exists()
-    assert "after runner" in (tmp_path / "service-output.log").read_text()
+    assert "after runner" in log.read_text()
+    assert success.exists()
