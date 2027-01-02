@@ -255,7 +255,7 @@ def profile(commands):
         check=True,
         capture_output=True,
         encoding="utf8",
-        timeout=600,  # Against a hang only. On a full machine the first start took more than 40 s.
+        timeout=240,  # Against a hang only. On a full machine the first start took more than 40 s.
         **BACKGROUND,
     )
     ps = json.loads(proc.stdout)
