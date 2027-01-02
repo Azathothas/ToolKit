@@ -4,8 +4,10 @@ import os
 import subprocess
 import sys
 import tomllib
+import pytest
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="This program runs on the machine, which is Linux.")
 def test_read_only_inventory(tmp_path):
     from dot_bridge.compute_spec_export import inspect_program, render
 

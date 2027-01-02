@@ -877,13 +877,13 @@ def test_rendezvous_connect_tries_the_next_resolved_address(monkeypatch):
             "getaddrinfo",
             lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", dest) for dest in destinations],
         )
-        handler = lib._DeadlineHTTPS(time.monotonic() + 2)
+        handler = lib._DeadlineHTTPS(time.monotonic() + 8)  # Windows needs about 2 s to refuse a closed port.
 
         def check(factory, req, **kwargs):
             conn = factory("localhost", timeout=10)
             with conn._create_connection(("localhost", 443), conn.timeout, None) as sock:
                 assert sock.getpeername() == listener.getsockname()
-                assert 0 < sock.gettimeout() <= 2
+                assert 0 < sock.gettimeout() <= 8  # Less than the 10 s of the connection.
 
         monkeypatch.setattr(handler, "do_open", check)
         handler.https_open(None)

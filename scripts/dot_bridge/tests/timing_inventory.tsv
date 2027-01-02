@@ -481,7 +481,6 @@ test_compute_rendezvous.py	847	test_mint_can_expire_while_system_resolver_is_blo
 test_compute_rendezvous.py	855	test_mint_can_expire_while_system_resolver_is_blocked	MINT_TIMEOUTS	0.2
 test_compute_rendezvous.py	855	test_mint_can_expire_while_system_resolver_is_blocked	MINT_TIMEOUTS	0.2
 test_compute_rendezvous.py	863	test_mint_can_expire_while_system_resolver_is_blocked	finished.wait	2.0
-test_compute_rendezvous.py	880	test_rendezvous_connect_tries_the_next_resolved_address	time.monotonic() + offset	2.0
 test_compute_routes.py	411	synced_clock	time.time() + offset	0.05
 test_compute_routes.py	411	synced_clock	time.time() + offset	0.1
 test_compute_routes.py	1095	test_stock_proof_runs_outside_the_handle_lock.live	operation(wait)	0.0

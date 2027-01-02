@@ -1,5 +1,6 @@
 import base64
 import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -368,11 +369,11 @@ def test_an_unreadable_config_never_opens_the_readable_way(tmp_path, monkeypatch
         assert found == {"via": "warp", "fallback": False}  # Nothing is left to read, for example for a replacement.
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="This program runs on the machine, which is Linux.")
 def test_the_router_of_beta_34_names_the_way_of_the_guest(tmp_path):
     """The ready file says it since beta.34, and our program in the container reads that file already."""
     import json
     import subprocess
-    import sys
     from dot_bridge import compute_tls
 
     told = dict(asked="warp", now="out", fallback_in_use=True, refused=False, since=1700, reason="the start failed")
