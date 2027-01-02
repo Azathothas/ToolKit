@@ -67,6 +67,7 @@ class Wait:
         self.retry_at = None
         self.ready_since = None
         self.reason = "limit"
+        self.for_slot = False  # It waits for a slot of this gateway, not for a place in the queue of the home.
         self.for_codex = False  # It waits for a place on Codex credits, whatever the Dot accounts do.
         self.second_payer = False  # Other credits may take it: no turn of it began, or the turn provably did nothing.
         self.looked = self.started
@@ -201,12 +202,12 @@ class LimitWaits:
                 self._waiting.remove(wait)
 
     def ahead(self, wait, came):
-        """How many messages of this gateway came before this one and wait for Codex credits. `wait`: None if it is new."""
+        """How many messages of this gateway came before this one and wait for a Codex slot. `wait`: None if it is new."""
         now = time.monotonic()
         with self._changed:
             self._asking = {w: at for w, at in self._asking.items() if now - at < ASKING_S}
             rank = wait.rank if wait else came
-            return sum(w.for_codex and w.rank < rank for w in {*self._waiting, *self._asking} - {wait})
+            return sum(w.for_slot and w.rank < rank for w in {*self._waiting, *self._asking} - {wait})
 
     def admitted(self, wait):
         with self._changed:

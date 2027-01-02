@@ -3,6 +3,7 @@
 """A conversation keeps its place between two messages only as long as nobody else needs it."""
 
 import json
+import math
 import re
 import threading
 import time
@@ -195,9 +196,10 @@ def test_the_slots_follow_the_places(enabled, monkeypatch, tmp_path, credits):
     state = r.h.server.state
     pools = {"dot": state.dot_pool, "codex": state.codex_pool}
     member = next(m for m in state.dot_pool.config.members if m.profile.name == "a")
-    assert all(one._slots(member) == 8 for one in pools.values())
+    r.shares.remove(*CODEX)
+    until(lambda: all(one._slots(member) == 8 for one in pools.values()))
     r.shares.set(*(CODEX if credits == "codex" else ("account", "a")), 40, None)  # While the gateway runs.
-    until(lambda: pools[credits]._slots(member) == 40)
+    until(lambda: pools[credits]._slots(member) == math.inf)
     assert pools["dot" if credits == "codex" else "codex"]._slots(member) == 8  # Each credit counts by itself.
     assert state.more_workers("a") == 32 and state.more_workers("b") == (32 if credits == "codex" else 0)
     service = Service(r, 4)
@@ -210,11 +212,37 @@ def test_the_slots_follow_the_places(enabled, monkeypatch, tmp_path, credits):
     assert 32 < service.most <= 40 and {c for _, c in r.turns} == {credits}
 
 
+@pytest.mark.parametrize("credits", ["codex", "dot"])
+def test_a_message_beyond_the_last_place_waits_for_it(enabled, monkeypatch, tmp_path, credits):
+    """With as many slots as places it was refused after 1.5 s on Dot, and it never stood in the queue of the home."""
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.05)
+    r = enabled
+    restart(r, codex_daily_limit=None)
+    if credits == "codex":
+        record_limits(tmp_path)
+    r.shares.pause("b", None, "both" if credits == "dot" else "codex")
+    r.shares.set(*(CODEX if credits == "codex" else ("account", "a")), 12, None)
+    state = r.h.server.state
+    member = next(m for m in state.dot_pool.config.members if m.profile.name == "a")
+    until(lambda: {"dot": state.dot_pool, "codex": state.codex_pool}[credits]._slots(member) >= 12)
+    service, ahead = Service(r, 3), []
+    with ThreadPoolExecutor(30) as pool:
+        asked = [pool.submit(send, r, n, DOT_MODEL, True, **{"x-dot-bridge-limit-wait": "90"}) for n in range(30)]
+        until(lambda: len(state.limit_waits._waiting) >= 6)
+        ahead.append(state.limit_waits.ahead(None, time.monotonic() + 60))
+        replies = [one.result() for one in asked]
+    assert [reply.status_code for reply in replies] == [200] * 30, [
+        x.text[:300] for x in replies if x.status_code != 200
+    ]
+    assert service.most <= 12 and {c for _, c in r.turns} == {credits} and len(r.turns) == 30
+    assert ahead == [0]  # They stand in the queue of the home, and they hold up no slot of this gateway.
+
+
 def test_the_highest_number_of_places_is_no_burden(enabled):
     r, state = enabled, enabled.h.server.state
     member = next(m for m in state.dot_pool.config.members if m.profile.name == "a")
     r.shares.set("account", "a", 2**63 - 1, None)
-    until(lambda: state.dot_pool._slots(member) == 2**63 - 1)
+    until(lambda: state.dot_pool._slots(member) == math.inf)
     assert send(r, 1, DOT_MODEL).status_code == 200
 
 
@@ -240,7 +268,9 @@ def test_an_ordinary_turn_reads_the_numbers_without_a_writer(enabled, monkeypatc
         assert state.dot_pool._slots(member) == 8 and len(reads) == 2
 
 
-@pytest.mark.parametrize(("slots", "places", "serves"), [(None, 3, 8), (None, 16, 16), (4, 16, 4), (12, 3, 12)])
+@pytest.mark.parametrize(
+    ("slots", "places", "serves"), [(None, 0, 8), (None, 3, math.inf), (None, 16, math.inf), (4, 16, 4), (12, 3, 12)]
+)
 def test_a_number_that_the_user_set_counts(slots, places, serves):
     from dot_bridge.http_server import HttpGatewayConfig
 
@@ -263,7 +293,7 @@ def test_the_status_shows_places_and_slots(tmp_path):
 
     settings = SimpleNamespace(dot_pool=None, codex_fallback_model=CODEX_MODEL, codex_daily_limit=None)
     shares = Shares(tmp_path)
-    for places, slots in ((3, 8), (16, 16)):
+    for places, slots in ((3, 3), (16, 16)):
         shares.set(*CODEX, places, None)
         status = gateway.fallback_status(tmp_path, settings)
         assert (status["places"], status["slots_per_account"]) == (places, slots)

@@ -615,7 +615,7 @@ class HttpGatewayConfig:
     # Operator opt-in for the subagent plane (Codex credits): default/force plane, header and /mcp tools.
     allow_codex_credits: bool = False
     dot_pool: str | None = None
-    pool_slots: int | None = None  # None: DEFAULT_POOL_SLOTS, or the places that the user opened if those are more.
+    pool_slots: int | None = None  # None: the places that the user opened, else DEFAULT_POOL_SLOTS.
     dot_model_members: tuple[str, ...] = ()
     pool_profiles: tuple[str, ...] = ()
     codex_fallback_model: str | None = None
@@ -672,8 +672,13 @@ class HttpGatewayConfig:
         return DEFAULT_POOL_SLOTS if self.pool_slots is None else self.pool_slots
 
     def slots_for(self, places):
-        """The same with a number of places that the user opened. Only a number that they set is a limit."""
-        return max(DEFAULT_POOL_SLOTS, places) if self.pool_slots is None else self.pool_slots
+        """The same with a number of places that the user opened. Only a number that they set is a limit.
+
+        A message takes a slot before it asks for a place. So a number of slots of our own beside the places would refuse
+        messages that have to stand in the queue of the home. The place is the only limit then."""
+        if self.pool_slots is not None:
+            return self.pool_slots
+        return math.inf if places else DEFAULT_POOL_SLOTS
 
     def places(self, members=0):
         """How many requests run at once, for every server that takes this configuration."""
@@ -4098,6 +4103,7 @@ def create_http_server(
                 if time.monotonic() + min(opens, limit_wait.WINDOW_CHECK_S) >= wait.end:
                     return
             wait.for_codex = full and exc.kind == "codex"
+            wait.for_slot = wait.for_codex and not exc.conversation
             if not state.limit_waits.accepts(wait):
                 return
             if self._limit is None:
@@ -7016,8 +7022,8 @@ def create_http_server(
                         seen["places"] = shares.places()
                     seen["at"] = time.monotonic()
                     accounts = (state.dot_pool.config if state.dot_pool else pool_config).members
-                    more = [more_slots("account", m.profile.name) for m in accounts] + [more_slots("codex", "all")]
-                    needed = sum(more) if config.max_concurrent is None else 0
+                    more = [more_places("account", m.profile.name) for m in accounts] + [more_places("codex", "all")]
+                    needed = sum(more) if config.max_concurrent is None and config.pool_slots is None else 0
                     if needed > served:
                         # The gateway itself needs room for all of them, too.
                         state.concurrency_sem.release(needed - served)
@@ -7025,8 +7031,10 @@ def create_http_server(
                         served = needed
                 return config.slots_for(seen["places"].get((kind, name), 0))
 
-        def more_slots(kind, name):
-            return config.slots_for(seen["places"].get((kind, name), 0)) - config.slots
+        def more_places(kind, name):
+            """How many more than the usual ones run at once there, by the word of the user."""
+            most = config.pool_slots or seen["places"].get((kind, name), 0)
+            return max(0, most - DEFAULT_POOL_SLOTS)
 
         def dot_slots(member):
             return slots_of("account", member.profile.name)
@@ -7036,7 +7044,7 @@ def create_http_server(
 
         if config.worker_max is None:
             # Each turn needs a worker of its account as well.
-            state.more_workers = lambda name: more_slots("account", name) + more_slots("codex", "all")
+            state.more_workers = lambda name: more_places("account", name) + more_places("codex", "all")
 
         state.dot_pool = pool.DotPool(
             pool_config,

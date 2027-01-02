@@ -2257,7 +2257,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     p_serve.add_argument(
         "--pool-slots",
         type=int,
-        help="Concurrent requests per pool member and credit type (default 8, or the places you set with gateway share if those are more).",
+        help="Concurrent requests per pool member and credit type (default 8, or the places you open with gateway share).",
     )
     pool_source = p_serve.add_mutually_exclusive_group()
     pool_source.add_argument("--dot-pool", help="Profile pool this gateway may use to create Dot workers.")
