@@ -280,6 +280,15 @@ class Fallback:
             # The request can wait for that place. If it does not, it gets the refusal of Dot.
             refusal.full_place, exc.instead = exc, refusal
             refusal.second_payer_note = f" Every place on Codex credits is at work (limit {exc.fields['max']})."
+        elif slots := getattr(exc, "slots", 0):
+            # Each account serves only so many at once here. Such a slot opens like a place, so the message waits for it.
+            from .gateway_share import CODEX, ShareLimit
+
+            now = time.time()
+            full = ShareLimit(*CODEX, slots, None, now + 60, now)
+            full.policies, full.conversation = {}, getattr(exc, "conversation", "")
+            refusal.full_place, full.instead = full, refusal
+            refusal.second_payer_note = f" Every slot for Codex credits is at work ({slots}, set by --pool-slots)."
         elif exc.code == codex_limits.WORKER:
             # Both are at their limit, and Codex often opens first. Dot's refusal alone names only its own time.
             refusal.second_payer_note = " Codex credits are at their limit too"

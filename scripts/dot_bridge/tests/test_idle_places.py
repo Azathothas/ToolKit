@@ -91,6 +91,36 @@ def test_twenty_messages_one_after_the_other(reserve, request, places, credits):
     assert len(r.turns) == 20 and {c for _, c in r.turns} == {"dot" if credits == "dot" else "codex"}
 
 
+@pytest.mark.parametrize("stream", [True, False], ids=["stream", "plain"])
+def test_more_places_than_slots_refuse_nobody(enabled, monkeypatch, tmp_path, stream):
+    """Live, 16 at once with 16 places at one account: 8 were answered, and 8 refused after three seconds."""
+    r = enabled
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.05)
+    monkeypatch.setattr("dot_bridge.http_server.PLACE_LOOK_S", 0.3)
+    restart(r, codex_daily_limit=None, pool_slots=2)
+    record_limits(tmp_path)
+    r.shares.set(*CODEX, 20, None)
+    service = Service(r, 1.5)
+    with ThreadPoolExecutor(20) as pool:
+        replies = list(pool.map(lambda n: send(r, n, DOT_MODEL, stream), range(20)))
+    assert [reply.status_code for reply in replies] == [200] * 20
+    assert [text_of(reply, stream) for reply in replies] == ["OK"] * 20
+    assert len(r.turns) == 20 and {c for _, c in r.turns} == {"codex"} and service.most <= 4
+
+
+def test_the_refusal_names_full_slots(enabled, monkeypatch, tmp_path):
+    r = enabled
+    restart(r, codex_daily_limit=None, pool_slots=1)
+    record_limits(tmp_path)
+    service = Service(r, 4)
+    with ThreadPoolExecutor(2) as pool:
+        running = [pool.submit(send, r, n, DOT_MODEL) for n in range(2)]
+        until(lambda: service.now == 2)
+        message = send(r, 9, DOT_MODEL, **{"x-dot-bridge-limit-wait": "0"}).json()["error"]["message"]
+        assert [a.result(30).status_code for a in running] == [200, 200]
+    assert message.endswith("Every slot for Codex credits is at work (2, set by --pool-slots).")
+
+
 def open_places(shares):
     with shares.transaction() as db:
         shares._places(db)
@@ -542,6 +572,7 @@ def test_a_full_slot_is_no_fault(enabled, tmp_path, monkeypatch):
     from dot_bridge.affinity import PoolError
 
     r, member, tries, prewarm = enabled, dot_limits.member_evidence, [], enabled.h.asb.prewarm
+    monkeypatch.setattr("dot_bridge.http_server.PLACE_LOOK_S", 0.3)
     monkeypatch.setattr(limit_wait, "LOOK_S", 0.3)
     restart(r, codex_daily_limit=None)
     record_limits(tmp_path)
@@ -554,7 +585,7 @@ def test_a_full_slot_is_no_fault(enabled, tmp_path, monkeypatch):
         if tries[-1] > 5:
             return prewarm(**kw)
         error = PoolError()
-        error.reason, error.before_dispatch = "pool_capacity", True
+        error.reason, error.before_dispatch, error.slots = "pool_capacity", True, 2
         raise error
 
     r.h.asb.prewarm = full

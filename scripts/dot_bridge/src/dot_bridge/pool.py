@@ -739,6 +739,7 @@ class DotPool:
                 error = PoolError()
                 if not resume and remaining and not available:
                     error.reason = "pool_capacity"
+                    error.slots = len(remaining) * self._capacity
                     error.before_dispatch = True
                 raise error
             with self._condition:
@@ -1474,6 +1475,9 @@ class DotPool:
                         plan=plan,
                     )
                     member = place.__enter__()
+                except PoolError as exc:
+                    exc.conversation = digest(conv.scope, conv.key)
+                    raise
                 except ShareLimit as exc:
                     if isinstance(exc, AccountPaused) and owner and owner not in skipped:
                         check_pause(exc)

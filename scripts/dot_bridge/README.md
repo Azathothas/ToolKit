@@ -7131,7 +7131,8 @@ of the home. 0 switches the step off, and `none` takes the number away again. Ea
 as one, also each separate request of a program, like a title. One message can cost any amount. The result of a tool
 call does not count, nor does a message that Codex refuses.
 After the last one the pool gives the usual Dot refusal with the time of its reset, and says that the messages for
-today are used. If every place on Codex credits is at work, the message waits for one. If Codex credits are at their
+today are used. If every place on Codex credits is at work, the message waits for one. The same holds for the slots of
+the accounts (`--pool-slots`, 8 for each), so more places than slots do not serve more at once. If Codex credits are at their
 limit too, the refusal names that time as well, or the next try if the service named none. A stream waits for whichever
 credits open first within its time.
 A conversation on Codex credits then returns to Dot at once if it can.
