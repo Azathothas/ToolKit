@@ -860,7 +860,7 @@ class _ServerState:
     concurrency_sem: threading.BoundedSemaphore
     reader_profiles: dict = field(default_factory=dict)
     # Workers of each account beyond --worker-max, for its places on Codex credits.
-    more_workers: Callable[[], int] = field(default=lambda: 0, init=False)
+    more_workers: Callable[[], int] = field(default_factory=lambda: lambda: 0, init=False)
     allowed_host_set: frozenset[str] = field(default_factory=frozenset)
     log_lock: threading.Lock = field(default_factory=threading.Lock)
     # Client labels are advisory only. Scope by bearer principal as well as MCP session.
@@ -3971,6 +3971,11 @@ def create_http_server(
             # Dot refused, and every place on Codex credits works. Such a place opens long before the Dot limit ends.
             exc = getattr(exc, "full_place", None) or exc
             failed = getattr(exc, "second_payer_failed", "")
+            if getattr(exc, "slots", 0) and self._codex_route():
+                # Also a later message of a conversation, and a model that always runs on these credits.
+                full = gateway_share.slots_full(exc)
+                exc.args, full.instead = full.args, exc
+                exc = full
             if not self._limit_request or dot_limits.forced() or isinstance(exc, gateway_share.AccountPaused):
                 return
             req, contexts, _ = self._limit_request
@@ -4061,7 +4066,7 @@ def create_http_server(
                 return
             if (admitted or getattr(exc, "submission", None) == "started") and not self._continuable(req):
                 return
-            wait = self._limit or limit_wait.Wait(contexts, self._wait_seconds())
+            wait = self._limit or limit_wait.Wait(contexts, self._wait_seconds(), came=self._started)
             if (config.dot_pool or self._incompatible_homes) and self._router and self._router is not state.codex_pool:
                 wait.dot_members = partial(self._credit_members, dot_limits)
             # No free slot is no fault. Nothing was sent, and the oldest stream must not ask less often than a new one.
@@ -5370,6 +5375,15 @@ def create_http_server(
                     if self._limit and self._disconnected():
                         # It waited, and its client left while it asked again. Nobody would read the answer.
                         raise _GenerationCancelled("The client left while its request waited.")
+                    if codex and router is state.codex_pool:
+                        if state.limit_waits.ahead(self._limit, self._started) > router.free_slots():
+                            # It took the slot first, but others have waited longer. Else the oldest waits longest.
+                            busy = pool.PoolError()
+                            busy.reason, busy.before_dispatch = "pool_capacity", True
+                            busy.slots = sum(codex_slots(m) for m in router.config.members)
+                            state.limit_waits.place_freed()
+                            raise busy
+                        state.limit_waits.admitted(self._limit)
                     shares.admit(
                         subjects,
                         conversation,

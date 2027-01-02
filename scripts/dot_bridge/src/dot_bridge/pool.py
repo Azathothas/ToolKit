@@ -634,6 +634,19 @@ class DotPool:
             owner = dot if self.limits_for(member.profile.codex_home) is dot_limits else codex
             self._load[member.account] = owner._load[member.account]
 
+    def free_slots(self):
+        """The slots that can take a message now. One of a paused or limited account helps nobody who waits."""
+        slots = {
+            m.account: self._slots(m)
+            for m in self.config.members
+            if not self._closed_member(m)
+            and not self.limits_for(m.profile.codex_home).blocked(
+                self.limits_for(m.profile.codex_home).health(m.profile.codex_home)
+            )
+        }
+        with self._condition:
+            return sum(max(0, most - self._load[account].running) for account, most in slots.items())
+
     def limits_for(self, home):
         return self.member_credits.limits(home) if self.member_credits else self._limits
 
@@ -1477,9 +1490,6 @@ class DotPool:
                         plan=plan,
                     )
                     member = place.__enter__()
-                except PoolError as exc:
-                    exc.conversation = digest(conv.scope, conv.key)
-                    raise
                 except ShareLimit as exc:
                     if isinstance(exc, AccountPaused) and owner and owner not in skipped:
                         check_pause(exc)

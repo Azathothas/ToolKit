@@ -108,6 +108,82 @@ def test_more_places_than_slots_refuse_nobody(enabled, monkeypatch, tmp_path, st
     assert len(r.turns) == 20 and {c for _, c in r.turns} == {"codex"} and service.most <= 4
 
 
+@pytest.mark.parametrize("way", ["second message", "named model"])
+@pytest.mark.parametrize("stream", [True, False], ids=["stream", "plain"])
+def test_every_message_waits_for_a_slot(enabled, monkeypatch, tmp_path, way, stream):
+    """Only the first message of a conversation did. The later ones were refused after a second."""
+    r = enabled
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.05)
+    monkeypatch.setattr("dot_bridge.http_server.PLACE_LOOK_S", 0.3)
+    if way == "named model":
+        restart(r, codex_fallback_model=None, codex_daily_limit=None, codex_models=(CODEX_MODEL,), pool_slots=1)
+    else:
+        restart(r, codex_daily_limit=None, pool_slots=1)
+        record_limits(tmp_path)
+    r.shares.set(*CODEX, 20, None)
+    model, history = CODEX_MODEL if way == "named model" else DOT_MODEL, {}
+    if way == "second message":
+        for n in range(4):
+            first = r.ask(f"talk {n}", model)
+            history[n] = [first.json()["output"][-1]]
+    asked, service = len(r.turns), Service(r, 2)
+
+    def ask(n):
+        said = [dict(type="message", role="user", content=[dict(type="input_text", text=t)]) for t in ("hello", "on")]
+        items = [said[0], *history[n], said[1]] if history else said[:1]
+        return r.h.post(PATH, dict(model=model, stream=stream, input=items), {"thread-id": f"talk {n}"})
+
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(pool.map(ask, range(4)))
+    assert [reply.status_code for reply in replies] == [200] * 4, [reply.text[-200:] for reply in replies]
+    assert [text_of(reply, stream) for reply in replies] == ["OK"] * 4
+    assert len(r.turns) == asked + 4 and {c for _, c in r.turns} == {"codex"} and service.most <= 2
+
+
+def test_who_waits_longer_gets_the_slot_first(enabled, monkeypatch, tmp_path):
+    """A newcomer took each slot that opened, so one message was overtaken by ten later ones."""
+    r = enabled
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.3)
+    monkeypatch.setattr("dot_bridge.http_server.PLACE_LOOK_S", 0.6)
+    restart(r, codex_daily_limit=None, pool_slots=1)
+    record_limits(tmp_path)
+    r.shares.pause("b", None, "codex")
+    r.shares.set(*CODEX, 50, None)
+    # All times of this test are a third of the real ones, so this one as well.
+    monkeypatch.setattr(r.h.server.state.codex_pool, "_queue_s", 0.33)
+    Service(r, 0.5)
+    order = []
+
+    def ask(n):
+        assert send(r, n, DOT_MODEL).status_code == 200
+        order.append(n)
+
+    with ThreadPoolExecutor(16) as pool:
+        asked = []
+        for n in range(16):
+            asked.append(pool.submit(ask, n))
+            time.sleep(0.33)
+        for a in asked:
+            a.result(60)
+    overtaken = {n: sum(later > n for later in order[: order.index(n)]) for n in order}
+    assert len(order) == 16 and max(overtaken.values()) <= 2, overtaken
+
+
+def test_a_wait_for_a_slot_holds_up_no_other_gateway(enabled, monkeypatch, tmp_path):
+    """Its message stood in the queue for the places of the home, although the other gateway had free slots."""
+    r = enabled
+    restart(r, codex_daily_limit=None, pool_slots=1)
+    record_limits(tmp_path)
+    r.shares.set(*CODEX, 3, None)
+    service, other = Service(r, 4), Shares(r.h.home)
+    with ThreadPoolExecutor(3) as pool:
+        asked = [pool.submit(send, r, n, DOT_MODEL) for n in range(3)]
+        until(lambda: service.now == 2 and r.h.server.state.limit_waits.snapshot())
+        other.admit([CODEX], "new at the other gateway", run="other")
+        other.end_place("other", True, True)
+        assert [a.result(40).status_code for a in asked] == [200] * 3
+
+
 def test_the_slots_follow_the_places(enabled, monkeypatch, tmp_path):
     """Somebody gave one account 40 places and was held at 8, and then at 32 for the whole gateway. Nobody named those."""
     r = enabled
@@ -135,6 +211,13 @@ def test_a_number_that_the_user_set_counts(slots, places, serves):
     config = HttpGatewayConfig(pool_slots=slots)
     assert config.codex_slots(places) == serves
     assert HttpGatewayConfig(pool_slots=slots, max_concurrent=5).places(4, serves) == 5
+
+
+def test_a_gateway_without_a_pool_has_no_more_workers(h):
+    """Its server had the function bound as a method, and each message got a 500."""
+    assert h.server.state.more_workers() == 0
+    reply = h.post(PATH, dict(model="gpt-6.3-astra", input="hello"), {"thread-id": "one"})
+    assert reply.status_code == 200, reply.text
 
 
 def test_the_status_shows_places_and_slots(tmp_path):

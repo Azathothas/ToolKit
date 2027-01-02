@@ -97,6 +97,18 @@ class ShareLimit(BridgeError):
         return self.retry_after or math.inf
 
 
+def slots_full(exc):
+    """Each account serves only so many at once here. Such a slot opens like a place, so a message waits for it.
+
+    It names no conversation: the queue for places is the one of all gateways, and another one can have free slots."""
+    now = time.time()
+    full = ShareLimit(*CODEX, exc.slots, None, now + 60, now)
+    full.policies = {}
+    option = getattr(exc, "option", "--pool-slots")
+    full.args = (f"Every slot for Codex credits is at work ({exc.slots}, set by {option}).",)
+    return full
+
+
 class AccountPaused(ShareLimit):
     before_dispatch = True
 
