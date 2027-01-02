@@ -303,4 +303,4 @@ def test_start_help_explains_local_reservations(capsys):
         cli._build_parser().parse_args(["compute", "up", "--help"])
     assert help_exit.value.code == 0
     shown = " ".join(capsys.readouterr().out.lower().split())
-    assert "local reservation" in shown and "seven drafts" in shown
+    assert "local reservation" in shown and "a rule of the bridge" in shown and "not of the service" in shown

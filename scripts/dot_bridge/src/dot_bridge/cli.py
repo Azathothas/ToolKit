@@ -771,8 +771,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         parents=[deepcopy(sub_globals)],
         conflict_handler="resolve",
         help="Allocate an owned draft and verify its SSH routes.",
-        description="The bridge uses one local reservation per configuration. A user observed seven drafts "
-        "and a fork running together on one account.",
+        description="The bridge keeps one local reservation per configuration, so one machine at a time. That is a rule "
+        "of the bridge in this version, not of the service: on 2 January 2027, 30 machines ran at once on one "
+        "configuration.",
     )
     up.add_argument(
         "lease_name",

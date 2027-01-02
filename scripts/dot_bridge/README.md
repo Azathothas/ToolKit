@@ -8172,11 +8172,11 @@ NAME is optional, for a guest and for a plain container: 1 to 63 lowercase lette
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
 of the profile holds is refused with that lease.
 
-Each configuration holds one lease. Without `--compute-configuration` a start takes the first configuration of the
-profile without
-one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
-more and prepares its image. A configuration stays until you delete it, so the bridge never adds one without this
-option.
+In this version the bridge puts one lease on each configuration. That is its own rule: on 2 January 2027, 30 machines
+ran at once on one configuration, and the service refused none. Without `--compute-configuration` a start takes the
+first configuration of the profile without one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is
+free, `--add-configuration` creates one more and prepares its image. A configuration stays until you delete it, so the
+bridge never adds one without this option.
 
 A fault of the moment, such as a server error, a lost connection, WinError 10035 or a partial list of computers, is
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
@@ -8235,7 +8235,8 @@ share for another PC has a port of its own, which stays the same after a restart
 
 ### How compute configurations are built
 
-One compute configuration holds one lease, so several machines need as many configurations. To make six more:
+The bridge puts one lease on each compute configuration, so with this version several machines need as many
+configurations. To make six more:
 
 ```sh
 dot_bridge configuration create --count 6
