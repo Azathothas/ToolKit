@@ -108,17 +108,67 @@ def test_more_places_than_slots_refuse_nobody(enabled, monkeypatch, tmp_path, st
     assert len(r.turns) == 20 and {c for _, c in r.turns} == {"codex"} and service.most <= 4
 
 
-def test_the_refusal_names_full_slots(enabled, monkeypatch, tmp_path):
+def test_the_slots_follow_the_places(enabled, monkeypatch, tmp_path):
+    """Somebody gave one account 40 places and was held at 8, and then at 32 for the whole gateway. Nobody named those."""
     r = enabled
-    restart(r, codex_daily_limit=None, pool_slots=1)
+    restart(r, codex_daily_limit=None)
+    record_limits(tmp_path)
+    r.shares.pause("b", None, "codex")
+    state = r.h.server.state
+    member = state.codex_pool.config.members[0]
+    assert state.codex_pool._slots(member) == state.dot_pool._slots(member) == 8
+    r.shares.set(*CODEX, 40, None)  # While the gateway runs.
+    until(lambda: state.codex_pool._slots(member) == 40)
+    assert state.dot_pool._slots(member) == 8  # Dot credits count by themselves.
+    service = Service(r, 4)
+    now = {"x-dot-bridge-limit-wait": "0"}  # Nobody may wait.
+    with ThreadPoolExecutor(40) as pool:
+        replies = list(pool.map(lambda n: send(r, n, DOT_MODEL, **now), range(40)))
+    assert [reply.status_code for reply in replies] == [200] * 40
+    assert 32 < service.most <= 40
+
+
+@pytest.mark.parametrize(("slots", "places", "serves"), [(None, 3, 8), (None, 16, 16), (4, 16, 4), (12, 3, 12)])
+def test_a_number_that_the_user_set_counts(slots, places, serves):
+    from dot_bridge.http_server import HttpGatewayConfig
+
+    config = HttpGatewayConfig(pool_slots=slots)
+    assert config.codex_slots(places) == serves
+    assert HttpGatewayConfig(pool_slots=slots, max_concurrent=5).places(4, serves) == 5
+
+
+def test_the_status_shows_places_and_slots(tmp_path):
+    from types import SimpleNamespace
+
+    from dot_bridge import gateway
+
+    settings = SimpleNamespace(dot_pool=None, codex_fallback_model=CODEX_MODEL, codex_daily_limit=None)
+    shares = Shares(tmp_path)
+    for places, slots in ((3, 8), (16, 16)):
+        shares.set(*CODEX, places, None)
+        status = gateway.fallback_status(tmp_path, settings)
+        assert (status["places"], status["slots_per_account"]) == (places, slots)
+
+
+@pytest.mark.parametrize("option", ["--pool-slots", "--worker-max"])
+def test_the_refusal_names_full_slots(enabled, monkeypatch, tmp_path, option):
+    r = enabled
+    restart(r, codex_daily_limit=None, **({"pool_slots": 1} if option == "--pool-slots" else {}))
     record_limits(tmp_path)
     service = Service(r, 4)
+    if option == "--worker-max":
+        # The pool of an account exists from its first message on.
+        with ThreadPoolExecutor(2) as pool:
+            assert [x.status_code for x in pool.map(lambda n: send(r, f"first {n}", DOT_MODEL), range(2))] == [200] * 2
+        assert len(r.h.pools) == 2
+        for workers in r.h.pools:
+            workers.max_workers = 1
     with ThreadPoolExecutor(2) as pool:
         running = [pool.submit(send, r, n, DOT_MODEL) for n in range(2)]
         until(lambda: service.now == 2)
         message = send(r, 9, DOT_MODEL, **{"x-dot-bridge-limit-wait": "0"}).json()["error"]["message"]
         assert [a.result(30).status_code for a in running] == [200, 200]
-    assert message.endswith("Every slot for Codex credits is at work (2, set by --pool-slots).")
+    assert message.endswith(f"set by {option}).") and "Every slot for Codex credits is at work" in message
 
 
 def open_places(shares):

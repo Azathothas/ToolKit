@@ -1234,7 +1234,7 @@ def serving(home: Path, port: int, *, config=None, token_files=()):
             token_file=str(Path(token_files[0]).expanduser().resolve()),
             token_sha256=config.principals[0].token_sha256,
             settings=dict(
-                worker_max=config.worker_max,
+                worker_max=config.worker_max or 16,
                 codex_models=list(getattr(config, "codex_models", ())),
                 **(
                     {"mixed_credit_models": sorted({s.partition("=")[0] for s in config.dot_model_members})}
@@ -1711,11 +1711,19 @@ def fallback_status(home, settings):
 
     if not settings.codex_fallback_model:
         return {"enabled": False}
+    from .gateway_share import CODEX
+    from .http_server import HttpGatewayConfig
+
     out = dict(
         enabled=settings.codex_daily_limit != 0,
         model=settings.codex_fallback_model,
         limit_per_day=settings.codex_daily_limit,
     )
+    with suppress(BridgeError):
+        shares = Shares(home)
+        places = shares.policies().get(CODEX, (0, None))[0] if shares.exists() else 0
+        # A managed gateway has no option for the slots, so they follow the places.
+        out.update(places=places, slots_per_account=HttpGatewayConfig().codex_slots(places))
     try:
         usage = Shares(home).fallback_usage(settings.codex_daily_limit)
     except BridgeError as exc:

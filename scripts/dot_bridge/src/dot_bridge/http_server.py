@@ -194,6 +194,9 @@ WORKER_TOOL_DEADLINE_S = 7200.0
 WORKER_TURN_TIMEOUT_S = DEFAULT_TURN_TIMEOUT_S
 # Bounds for both operator settings: a minute to a week.
 DEFAULT_MAX_CONCURRENT = 32
+# Our own number, the service names none. One account answered eight Codex turns at once in a live trial on 2 January
+# 2027, and more was not tried. So it holds nobody who names a higher number of Codex places.
+DEFAULT_POOL_SLOTS = 8
 HEALTH_SLOT_WAIT_S = 0.25
 CANCEL_SLOT_WAIT_S = 5
 SHARE_WAIT_S = 10
@@ -612,7 +615,7 @@ class HttpGatewayConfig:
     # Operator opt-in for the subagent plane (Codex credits): default/force plane, header and /mcp tools.
     allow_codex_credits: bool = False
     dot_pool: str | None = None
-    pool_slots: int = 8
+    pool_slots: int | None = None  # None: DEFAULT_POOL_SLOTS, and for Codex credits their places if those are more.
     dot_model_members: tuple[str, ...] = ()
     pool_profiles: tuple[str, ...] = ()
     codex_fallback_model: str | None = None
@@ -631,7 +634,7 @@ class HttpGatewayConfig:
     # Applied when a request names no window; also the advertised window when set.
     default_context_window: int | str | None = None
     worker_strategies: tuple[str, ...] = ()
-    worker_max: int = DEFAULT_WORKER_MAX
+    worker_max: int | None = None  # None: DEFAULT_WORKER_MAX, and more for more places on Codex credits.
     # Default environment of worker turns (none | managed | pc_readonly).
     worker_environment: str = "none"
     # pc_readonly only: the one folder a remote worker may read (validated; never home or a drive root).
@@ -663,11 +666,20 @@ class HttpGatewayConfig:
     log_file: Path | None = None
     allow_unauthenticated_loopback: bool = False
 
-    def places(self, members=0):
-        """How many requests run at once, for every server that takes this configuration."""
+    @property
+    def slots(self):
+        """How many requests of one credit type an account of the pool serves at once."""
+        return DEFAULT_POOL_SLOTS if self.pool_slots is None else self.pool_slots
+
+    def codex_slots(self, places):
+        """The same for Codex credits with this number of places. Only a number that the user set is a limit."""
+        return max(DEFAULT_POOL_SLOTS, places) if self.pool_slots is None else self.pool_slots
+
+    def places(self, members=0, codex=0):
+        """How many requests run at once, for every server that takes this configuration. `codex`: its slots."""
         if self.max_concurrent is not None:
             return max(1, self.max_concurrent)
-        return max(DEFAULT_MAX_CONCURRENT, self.pool_slots * members)
+        return max(DEFAULT_MAX_CONCURRENT, self.slots * members) + (codex if codex > self.slots else 0)
 
 
 def drain_rejected_post(handler: BaseHTTPRequestHandler, length: int | None) -> None:
@@ -847,6 +859,8 @@ class _ServerState:
     cancel_slot: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(1), init=False)
     concurrency_sem: threading.BoundedSemaphore
     reader_profiles: dict = field(default_factory=dict)
+    # Workers of each account beyond --worker-max, for its places on Codex credits.
+    more_workers: Callable[[], int] = field(default=lambda: 0, init=False)
     allowed_host_set: frozenset[str] = field(default_factory=frozenset)
     log_lock: threading.Lock = field(default_factory=threading.Lock)
     # Client labels are advisory only. Scope by bearer principal as well as MCP session.
@@ -1520,7 +1534,7 @@ def default_pool_factory(config: HttpGatewayConfig) -> Callable[[Any, Any], Any]
             pctx.codex_home,
             bundle.backend,
             bundle.asb,
-            max_workers=config.worker_max,
+            max_workers=DEFAULT_WORKER_MAX if config.worker_max is None else config.worker_max,
             source_originators=originators,
             tool_deadline_s=float(config.worker_tool_deadline_s),
             turn_timeout_s=float(config.worker_turn_timeout_s),
@@ -1572,7 +1586,7 @@ def create_http_server(
 
         if not config.dot_pool or not _MODEL_RE.fullmatch(config.codex_fallback_model):
             raise ValidationError("Use --codex-fallback-model MODEL with --dot-pool NAME.")
-    if config.pool_slots < 1:
+    if config.slots < 1:
         raise ValidationError("--pool-slots must be at least 1.")
     if config.dot_pool is not None or config.pool_profiles:
         if (
@@ -1676,6 +1690,7 @@ def create_http_server(
         workers = build_pool(ctx, bundle)
         if isinstance(workers, WorkerPool):
             workers.gateway_seed = lambda: shares.use(ctx.name, "seed")
+            workers.more_workers = lambda: state.more_workers()
             workers.gateway_recover = lambda handle, receipt=None: shares.recover(ctx.name, handle, receipt)
         return workers
 
@@ -1732,7 +1747,8 @@ def create_http_server(
 
     # --pool-slots allows this many requests at once for each member. The gateway needs places for all of them.
     places = config.places(len(pool_config.members) if pool_config else 0)
-    semaphore = threading.Semaphore if config.dot_pool else threading.BoundedSemaphore
+    # A pool can grow: by members, and by places for Codex credits.
+    semaphore = threading.Semaphore if pool_config else threading.BoundedSemaphore
     state.concurrency_sem = semaphore(places)
     # Bound parsing and followers independently of the producer limit. Allow eight extra readers.
     generation_slots = semaphore(places + 8)
@@ -6976,7 +6992,7 @@ def create_http_server(
             raise ValidationError("Canaries require environment-free Dot workers.")
         state.dot_pool = pool.DotPool(
             pool_config,
-            capacity=config.pool_slots,
+            capacity=config.slots,
             prefer_expiring_windows=bool(config.pool_profiles),
             probe=probe,
             verify_login=verify_login,
@@ -6990,6 +7006,27 @@ def create_http_server(
                 return gateway_share.NoCodexConsent(member.profile.name, time.time())
             return shares.paused(member.profile.name, "codex")
 
+        seen, growing = dict(at=-math.inf, slots=DEFAULT_POOL_SLOTS), threading.Lock()
+        served = 0  # Room of the gateway beyond the one for its members.
+
+        def codex_slots(member=None):
+            """Codex places can change while the gateway runs. The gateway itself needs room for all of them, too."""
+            nonlocal served
+            with growing:
+                if time.monotonic() - seen["at"] >= 1:
+                    with suppress(BridgeError):
+                        seen["slots"] = config.codex_slots(shares.policies().get(gateway_share.CODEX, (0, None))[0])
+                    seen["at"] = time.monotonic()
+                    needed = config.places(codex=seen["slots"]) - config.places()
+                    if needed > served:
+                        state.concurrency_sem.release(needed - served)
+                        generation_slots.release(needed - served)
+                        served = needed
+                return seen["slots"]
+
+        # Each turn needs a worker of its account as well. Without a number of the user they follow the same places.
+        state.more_workers = lambda: max(0, seen["slots"] - config.slots) if config.worker_max is None else 0
+
         if config.codex_models or config.codex_fallback_model:
             state.codex_pool = pool.DotPool(
                 replace(
@@ -7000,11 +7037,14 @@ def create_http_server(
                     probe=False,
                     model_routes={},
                 ),
-                capacity=config.pool_slots,
+                capacity=codex_slots,
                 verify_login=verify_login,
                 limits=codex_limits,
                 closed=codex_closed,
             )
+
+        if state.codex_pool:
+            codex_slots()  # Room for the first messages.
 
         if config.dot_model_members:
             from .pool_credits import MemberCredits, assignments
@@ -7026,7 +7066,9 @@ def create_http_server(
                         model_routes={},
                     ),
                     limits=policy,
-                    capacity=config.pool_slots,
+                    capacity=lambda member, policy=policy: (
+                        config.slots if member.profile.codex_home in policy.dot_homes else codex_slots(member)
+                    ),
                     verify_login=verify_login,
                     test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),
                     closed=lambda member, policy=policy: (

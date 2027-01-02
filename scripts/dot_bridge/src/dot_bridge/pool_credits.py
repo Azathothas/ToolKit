@@ -288,7 +288,8 @@ class Fallback:
             full = ShareLimit(*CODEX, slots, None, now + 60, now)
             full.policies, full.conversation = {}, getattr(exc, "conversation", "")
             refusal.full_place, full.instead = full, refusal
-            refusal.second_payer_note = f" Every slot for Codex credits is at work ({slots}, set by --pool-slots)."
+            option = getattr(exc, "option", "--pool-slots")
+            refusal.second_payer_note = f" Every slot for Codex credits is at work ({slots}, set by {option})."
         elif exc.code == codex_limits.WORKER:
             # Both are at their limit, and Codex often opens first. Dot's refusal alone names only its own time.
             refusal.second_payer_note = " Codex credits are at their limit too"

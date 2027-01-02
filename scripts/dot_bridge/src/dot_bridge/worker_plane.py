@@ -2581,6 +2581,7 @@ class WorkerPool:
         self.backend = backend
         self.asb = asb
         self.max_workers = int(max_workers)
+        self.more_workers = lambda: 0  # A gateway adds the ones for its places on Codex credits.
         self.source_originators = tuple(source_originators)
         self.root = state_dir or (home / ".dot_bridge" / "workers")
         self.fork_concurrency = fork_concurrency()
@@ -4898,7 +4899,8 @@ class WorkerPool:
             if key in self._sessions:
                 return
             counted, live = self._occupancy()
-            if counted < self.max_workers and live < self.max_workers * HARD_CAP_FACTOR:
+            most = self.max_workers + self.more_workers()
+            if counted < most and live < most * HARD_CAP_FACTOR:
                 self._reserved += 1
                 return
             if not evict:
@@ -4926,10 +4928,11 @@ class WorkerPool:
                     victim, victim_lock = cand, cand_lock
                     break
             if victim is None or victim_lock is None:
-                raise BridgeError(
-                    f"All {self.max_workers} workers are busy (live {live}, cap {self.max_workers * HARD_CAP_FACTOR}).",
-                    code="busy",
+                error = BridgeError(
+                    f"All {most} workers are busy (live {live}, cap {most * HARD_CAP_FACTOR}).", code="busy"
                 )
+                error.slots, error.option = most, "--worker-max"
+                raise error
             self._sessions.pop(victim.key, None)
             self._reserved += 1
         # The least recently used idle worker gives way: archived (its container released), never only

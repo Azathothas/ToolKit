@@ -441,7 +441,7 @@ class DotPool:
     ):
         if config.probe and probe is None:
             raise ValidationError("A Dot pool with canaries requires a worker probe adapter.")
-        if capacity < 1 or queue_s < 0:
+        if not callable(capacity) and capacity < 1 or queue_s < 0:
             raise ValidationError("Invalid Dot pool capacity or queue duration.")
         self.config = config
         # Who pays decides which refusals of an account count: dot_limits, or codex_limits for named models.
@@ -451,7 +451,8 @@ class DotPool:
         self._store.remember_members(config.members)
         self._probe = probe if config.probe else None
         self.prefer_expiring_windows = prefer_expiring_windows
-        self._capacity = capacity
+        # How many requests a member serves at once. A function can follow a number that changes.
+        self._slots = capacity if callable(capacity) else lambda member: capacity
         self._queue_s = queue_s
         self._condition = threading.Condition()
         self._load = {m.account: _Load() for m in config.members}
@@ -666,12 +667,13 @@ class DotPool:
             if self._closed or (deadline is not None and time.monotonic() >= deadline):
                 raise PoolError()
             share_refusals = []
+            slots = {m.account: self._slots(m) for m in candidates}
             remaining = candidates.copy()
             while remaining:
                 # Choose and reserve in one critical section. Health checks can block,
                 # so concurrent arrivals must already see this tentative reservation.
                 with self._condition:
-                    available = [m for m in remaining if self._load[m.account].running < self._capacity]
+                    available = [m for m in remaining if self._load[m.account].running < slots[m.account]]
                     if not available:
                         break
 
@@ -739,7 +741,7 @@ class DotPool:
                 error = PoolError()
                 if not resume and remaining and not available:
                     error.reason = "pool_capacity"
-                    error.slots = len(remaining) * self._capacity
+                    error.slots = sum(slots[m.account] for m in remaining)
                     error.before_dispatch = True
                 raise error
             with self._condition:

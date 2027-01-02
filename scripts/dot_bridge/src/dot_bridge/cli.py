@@ -2254,7 +2254,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     add_confirm_wait_argument(p_serve, managed=False)
     add_limit_wait_argument(p_serve, default=DEFAULT_LIMIT_WAIT)
     add_older_release_argument(p_serve)
-    p_serve.add_argument("--pool-slots", type=int, default=8, help="Concurrent requests per Dot pool member.")
+    p_serve.add_argument(
+        "--pool-slots",
+        type=int,
+        help="Concurrent requests per pool member and credit type (default 8, or the Codex places if those are more).",
+    )
     pool_source = p_serve.add_mutually_exclusive_group()
     pool_source.add_argument("--dot-pool", help="Profile pool this gateway may use to create Dot workers.")
     pool_source.add_argument(
@@ -2399,7 +2403,6 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     p_serve.add_argument(
         "--worker-max",
         type=int,
-        default=DEFAULT_WORKER_MAX,
         help="Worker turns running at once per profile; turns paused on client tools and warm spares are not "
         f"counted, and live workers stay under twice this (default {DEFAULT_WORKER_MAX}).",
     )
@@ -4438,7 +4441,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValidationError("--max-body-mib must be between 1 and 256.")
             if args.rate_limit < 1:
                 raise ValidationError("--rate-limit-per-minute must be at least 1.")
-            if args.worker_max < 1:
+            if args.worker_max is not None and args.worker_max < 1:
                 raise ValidationError("--worker-max must be at least 1.")
             if isinstance(args.default_context_window, int) and args.default_context_window < 32000:
                 raise ValidationError("--default-context-window must be at least 32000.")
