@@ -1778,6 +1778,7 @@ def commit_recovery(manager, worker, row):
         and member.get("checks_completed_at", 0) >= member["usable_at"]
         and member.get("admission") == "certifying"
         and not member.get("admitted_at")
+        and (member.get("refusal") or {}).get("at", 0) < member["checks_completed_at"]
     )
     if not first_pass and not member.get("recovery_certifying") and not unfinished(row, worker, alone=True):
         return

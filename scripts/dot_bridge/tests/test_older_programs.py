@@ -125,7 +125,8 @@ def left_certifying(first, minutes):  # noqa: F811
         assert first.up()[1] == 1
     row = first.m.record(HANDLE)
     member = row["compute"]
-    assert member["admission"] == "certifying"
+    assert member["admission"] in ("certifying", "incomplete")
+    member["admission"] = "certifying"
     del member["refusal"]
     member["checks_completed_at"] = time.time() - 60 * minutes
     first.m._store(HANDLE, row)
@@ -144,10 +145,20 @@ def test_the_timer_finishes_a_start_that_stayed_certifying(first, killed):  # no
     assert member["admission"] == "admitted" and member["admitted_at"] and first.passes == 1
 
 
-@pytest.mark.parametrize("what", ["up still waits", "refused", "another check failed", "restarted"])
-def test_the_timer_leaves_every_other_start_alone(first, what):  # noqa: F811
+@pytest.mark.parametrize(
+    "what, early",
+    [
+        ("up still waits", False),
+        *((w, e) for w in ("refused", "another check failed", "restarted") for e in (False, True)),
+    ],
+)
+def test_the_timer_leaves_every_other_start_alone(first, what, early):  # noqa: F811
+    """`early`: a login could use the machine before the checks were complete, and then the timer does not wait."""
     left_certifying(first, 1 if what == "up still waits" else 3)
     row = first.m.record(HANDLE)
+    if early:
+        member = row["compute"]
+        member.update(usable_at=member["checks_completed_at"] - 5, usable_revision=member.get("admission_revision", 0))
     if what == "refused":
         refuse(row)
     elif what == "another check failed":
