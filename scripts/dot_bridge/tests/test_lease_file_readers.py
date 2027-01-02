@@ -104,6 +104,9 @@ def test_readers_while_machines_are_added(tmp_path):
     assert answers[0]["writes"] > 3
     for kind, answer in zip(kinds, answers[1:], strict=True):
         if kind == "ssh" and os.name == "nt":
-            assert answer["seen"]["ok"] >= 0.9 * sum(answer["seen"].values()), (kind, answer)
+            # This ssh opens a file without delete sharing and can meet the moment of a replacement. How often depends
+            # on the speed of the computer. It must be refused then, and never read half a file.
+            assert answer["seen"].get("ok"), (kind, answer)
+            assert all(said == "ok" or "ssion denied" in said for said in answer["seen"]), (kind, answer)
         else:
             assert set(answer["seen"]) == {"ok"}, (kind, answer)

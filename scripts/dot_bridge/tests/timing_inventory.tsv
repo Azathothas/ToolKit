@@ -1956,6 +1956,7 @@ test_rv_fleet.py	288	test_the_line_holds_when_its_waiters_are_killed	time.sleep	
 test_rv_fleet.py	292	test_the_line_holds_when_its_waiters_are_killed	time.sleep	0.05
 test_rv_fourth.py	159	test_a_program_that_writes_a_log_ends_the_save_and_does_not_hang_it	shell sleep	0.02
 test_rv_shared_reader.py	102	test_unusual_names	fileio.time.sleep	replacement
+test_rv_shared_reader.py	121	test_ten_thousand_missing_files	fileio.time.sleep	replacement
 test_safe_stop.py	65	box	RETRY_S	0.01
 test_safe_stop.py	218	doubt	ANSWER_S	0.05
 test_safe_stop.py	812	test_unreadable_job_directory_prevents_retirement	shell sleep	60.0
@@ -2292,6 +2293,7 @@ test_worker_durability.py	199	test_pending_archive_of_an_exited_owner_is_retried
 test_worker_durability.py	199	test_pending_archive_of_an_exited_owner_is_retried	SETTLE_RETRY_S	0.05
 test_worker_durability.py	658	quick	CLEANUP_RETRY_S	0.05
 test_worker_durability.py	658	quick	CLEANUP_RETRY_S	0.05
+test_worker_durability.py	691	close_when_free	time.sleep	0.05
 test_worker_durability.py	787	test_stop_verified_by_the_janitor_frees_the_name	pool.gc(older_than_s)	0.0
 test_worker_durability.py	787	test_stop_verified_by_the_janitor_frees_the_name	pool.gc(managed_older_than_s)	0.0
 test_worker_durability.py	800	test_close_reports_the_stop_when_cleanup_finishes_during_admission	team._pool.gc(older_than_s)	0.0

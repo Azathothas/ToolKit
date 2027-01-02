@@ -21,7 +21,9 @@ from dot_bridge import fileio, gateway
 
 
 @pytest.mark.parametrize("managed", [False, True])
-def test_handoff_preserves_slow_request(tmp_path, managed):
+def test_handoff_preserves_slow_request(tmp_path, monkeypatch, managed):
+    # The start of a new gateway takes longer than 30 s on a full computer. What counts here is the request.
+    monkeypatch.setattr("dot_bridge.gateway_restart.HANDOFF_SECONDS", 300.0)
     from dot_bridge.gateway_restart import request_restart
 
     root = tmp_path / ".dot_bridge"
@@ -605,7 +607,7 @@ for number in range(1000):
     writers = [subprocess.Popen([sys.executable, "-c", script, str(log), str(go), name]) for name in "abcd"]
     try:
         go.touch()
-        assert [writer.wait(60) for writer in writers] == [0] * 4
+        assert [writer.wait(600) for writer in writers] == [0] * 4  # Against a hang only.
     finally:
         for writer in writers:
             writer.kill()

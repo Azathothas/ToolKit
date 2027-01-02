@@ -2,6 +2,7 @@
 """Keep installed gateway children offline even when started with Python's -I option."""
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -34,6 +35,9 @@ def install():
     for (module, attr), replacement in db_offline_guard.replacements().items():
         if module in (socket, socket.socket):
             setattr(module, attr, replacement)
+    which = shutil.which
+    # Whether the computer has this client must not change the test.
+    shutil.which = lambda cmd, *a, **k: None if Path(str(cmd)).stem.lower() == "claude" else which(cmd, *a, **k)
     start = subprocess.Popen.__init__
 
     def local_start(self, argv, *args, **kwargs):

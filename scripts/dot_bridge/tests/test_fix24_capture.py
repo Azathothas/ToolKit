@@ -3,6 +3,7 @@
 
 import base64
 import hashlib
+import time
 from types import SimpleNamespace as NS
 
 import pytest
@@ -108,9 +109,13 @@ def test_terminal_matrix(team, monkeypatch, tmp_path, case, gone, reader, stored
         # Exercise both entry points independently, without an explicit turn.
         export = dict(export_artifacts=True, dest="saved", allow_partial=True)
         if not gone and reader in ("owner", "orphan"):
-            page = a._result("job", None, export, CTX)
+            ask = export
         else:
-            page = a._result("job", None, {}, CTX)
+            ask = {}
+        end = time.monotonic() + 60
+        # On a full computer the first look can end before all files are there. A client asks again.
+        while (page := a._result("job", None, ask, CTX)).get("files_status") == "collecting":
+            assert time.monotonic() < end, page
         assert page["answer_status"] == case[0]
         if gone and stored < 3:
             assert page["files_status"] == "unavailable" and page["status"] != "completed"

@@ -295,6 +295,8 @@ def test_the_place_of_a_dead_gateway_ends_after_one_period(tmp_path):
     import subprocess
     import sys
 
+    import psutil
+
     from dot_bridge import gateway_share
 
     shares = Shares(tmp_path)
@@ -311,7 +313,10 @@ def test_the_place_of_a_dead_gateway_ends_after_one_period(tmp_path):
                 with pytest.raises(gateway_share.ShareLimit):
                     shares.admit([CODEX], "next", now=now)
         finally:
+            # On Windows this is a small launcher, and the Python behind it ends a moment later.
+            behind = psutil.Process(other.pid).children(recursive=True)
             other.kill()
+            assert not psutil.wait_procs(behind, timeout=ANSWER_S)[1]
     # The client of the lost turn has the usual time to come back.
     with pytest.raises(gateway_share.ShareLimit):
         shares.admit([CODEX], "next", now=90001.0)
