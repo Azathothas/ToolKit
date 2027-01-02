@@ -31,7 +31,7 @@ The `dot-bridge` package includes `dot_bridge` and the Windows `cg_profile` comm
 Use the release tag in the Git URL. GitHub's Latest release follows a different release train.
 
 ```sh
-uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.5#subdirectory=scripts/dot_bridge"
+uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.6#subdirectory=scripts/dot_bridge"
 ```
 
 On Windows, finish open work, run `dot_bridge gateway stop` and quit Codex and Claude Code before upgrading.
@@ -48,6 +48,9 @@ name is refused and the refusal names the new one. A script or client entry that
 `compute unsaved` count files in `~/.config` and `~/.local`, so `--yes` can be needed. `compute ssh-config --route tailnet`
 is refused. A guest that wants WARP and runs without it makes `compute check` end with 1. Running guests need
 `dot_bridge compute guest restart NAME` for the repaired kernel and the newer network program.
+
+0.2.6 changes little for a caller. A new profile home is private on Linux and macOS, and `install.sh` ends before its
+first change if it cannot write its folders. Reconnect clients that stayed open during the update.
 
 ---
 

@@ -7,33 +7,33 @@ On the operator's PC, read `.tmp/t58/HANDOFF.md` for rollout, gateway and branch
 ## State
 
 ```text
-session started 2027-01-01 UTC
-baseline        dot-bridge-v0.2.5 (released)
-head            aa6ae5cd plus repairs of tests and this record
-entries         total 368  open 28  blocked 0  done 340
-this session    TOOL-122, release of 0.2.5
+session started 2027-01-02 UTC
+baseline        dot-bridge-v0.2.5 (released), 0.2.6 stamped
+head            09724a70 plus the record commit
+entries         total 369  open 28  blocked 0  done 341
+this session    TOOL-123, record of 0.2.6
 ```
 
 ## Baseline
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Released baseline | 0.2.5 at aa6ae5cd | Tag and main checkout |
+| Released baseline | 0.2.5 at aa6ae5cd | Local tag and main checkout |
 | Public install | MEASURED on 2027-01-01, 0.2.5 passed on Linux and Windows | TOOL-122 |
-| 0.2.5 checkout | MEASURED on 2027-01-01, full suite run on Linux and Windows, each red named in the record | TOOL-122 |
+| 0.2.6 checkout | MEASURED on 2027-01-02, full suite run on Linux and Windows, each red named in the record | TOOL-123 |
 | Client scores | None recorded for 0.2.0. 0.1.18 blind trial 7.7/10, 0.1.13 Codex CLI 9.9/10 | TOOL-87 |
 
 ## This session
 
-Released 0.2.5 on 2027-01-01, `TOOL-122`. The release recipe is in `.tmp/t58/release/v0250/`.
+Stamped 0.2.6 as `TOOL-123`. The release recipe is in `.tmp/t58/release/v0260/`.
 
 ## In progress
 
-Nothing.
+0.2.6 is stamped. It is published after CI and checked from the public install.
 
 ## The work order
 
-1. **Finish what testers of 0.2.4 found (`TOOL-116`).** Start with the plain `update` of #202, then the rest of #209.
+1. **Finish what testers of 0.2.4 found (`TOOL-116`).** The rest of #209, then the field reports.
 2. **Make podssh the normal way into leased machines (`TOOL-117`).** A night passed on 2026-12-31. A sleeping PC and a longer loss of the network are to be proven.
 3. **Renew leases while the PC is off (`TOOL-119`).** A keeper beside the leased machine, built from the wire table.
 4. **Keep the TLS of a guest whole by default (`TOOL-120`).** 0.2.5 shows it and offers the way. The default waits for a way that is not slower.

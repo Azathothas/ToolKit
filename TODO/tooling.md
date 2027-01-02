@@ -8898,8 +8898,8 @@ Run the rules and the new tests before the whole runs. Require success from the 
 
 Left:
 
-- #202: `dot_bridge update` without `--to` still stops at the release rate limit. It names the reset, the newest tag and the command that goes on. The installers and `update --to` go on through Git.
-- #209: calls before `initialize`, leftovers of the shell installer and of an uninstall, a launcher folder that cannot be written, a missing apply command after the preview of the setup, and commands that wait in silence while the service cannot be reached.
+- #202: done in 0.2.6 (2027-01-02). A plain `dot_bridge update` goes on over the public release page.
+- #209: 0.2.6 repairs the leftovers of the shell installer and the launcher folder that cannot be written. Left: calls before `initialize`, a missing apply command after the preview of the setup, and commands that wait in silence while the service cannot be reached.
 - The field reports #160, #178 and #186, whose causes are not known.
 - `$` and `&` in a ProxyCommand path.
 - Three reds on earlier heads without a proven cause. `test_worker_durability`: a container stop that waits, twice, and not again in 160 runs. `test_stream_ends`: a large frame, and not again in 60 runs under load. `test_machine_stream_waits_for_recorded_reset`: an answer later than 8 seconds on a loaded Windows host. 0.2.4 takes the same steps and the same time there.
@@ -9220,3 +9220,62 @@ pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=369 passed=3
 The rendezvous relay runs build 5 since 2027-01-01 14:50 UTC, before the tag. Its repair is proven by unit tests. Real pairs of clients worked with it.
 
 Two tests that were red once on a full Windows host got the time that the program may take. The release tests over 0.2.2 run to their end on Windows now. A new test starts the real router of a guest and proves that the name of a closed address is refused.
+
+## TOOL-123. Stamp 0.2.6: first starts beside open clients, client setup and plain updates
+
+**Source** The operator.
+**Category** tooling, **Priority** P1, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+Three faults of 0.2.5 met users at their first steps. A first `compute up` ended with "Compute admission changed." while a client still had the server of 0.2.4 open, and the machine stayed unadmitted. `install-mcp` reported a failure with Claude Code 2.1.352 on a computer where that client had never run, although the entry was right. A plain `dot_bridge update` stopped at GitHub's hourly request limit.
+
+## Premise
+
+Each fault was made to happen with the published 0.2.5 before its repair.
+
+## Approach
+
+- `compute up` takes a changed admission without a refusal as a reason to prove the machine again. Each refusal leaves a note, so a real one still ends the start.
+- The check after the client wrote its file compares our entry, and that no other server was lost.
+- The updater reads the public release page when the API refuses, and a suggested retry keeps every option.
+- `install.sh` checks its folders before the first change. Build folders have a name and a lock, and the next update removes one without an owner.
+- New profile homes are private. Plain `doctor` names open folders and older gateways while signed out.
+- Tests wait for the event and not for a time. Each was red under forced slowness in its old form.
+
+## Consumers
+
+Everybody who updates from 0.2.4 or 0.2.5. Clients that stay open should be reconnected. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py inventory --tree rel020
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree rel020
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_names_020.py tests/test_setup_recipe.py tests/test_lease_names.py tests/test_lease_repair.py tests/test_release_homes.py tests/test_distribution.py tests/test_release_notes.py
+```
+
+Require exit zero from every command.
+
+## Closing
+
+**Closed 2027-01-02 03:53 UTC.** Reviewed and tested. The first live trials found two faults that no test had shown. compute up --resume took a network measurement of our own lease timer for a foreign change. A new Windows server showed that a linked settings file was refused for the built-in Administrator. Both are repaired. Tests that depended on the speed of the computer wait for the event now. Two counter-checks looked whether a repaired test still fails for a real fault. One did not, and it was repaired again.
+
+What is not repaired stands in `TOOL-116`.
+
+```text
+-m dot_bridge.docs --check: exit 0. Bridge coverage 100%: 180 commands, 366 options, 29 profile verbs, 71 tools, 160 variants, 25 routes, 190 inputs, 344 files, 283 codes, 1574 examples
+-I -B tools/naming_check.py inventory --tree rel020: exit 0. verdict: PASS
+-I -B tools/naming_check.py fixtures --tree rel020: exit 0. 133 fixtures verified
+pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=370 passed=365 failed=0 errors=0 skipped=5
+```
+
+- MEASURED live: At GitHub the commit was installed on Windows and Linux and updated to 0.2.5. On a Windows server, with the real addresses, install.ps1 of that commit replaced first installations of 0.1.15, 0.2.2, 0.2.4 and 0.2.5, each one free, with an open client and with a held launcher, and each went back to 0.2.5: 12 of 12. These installations, the updates with old data on Windows and the first Linux runs of them used 62905e96 and fb426d7b, the addresses fb426d7b: the same program and installers byte for byte. Updates with old data from 0.1.15 over each release since, forward, back and forward again, passed on Linux and Windows. On a leased guest a first compute up with a lease timer of 0.2.4 in the middle was ready after 382 s. compute up --resume, while the timer stored its network values each second, ended with exit 1 in 2 of 2 tries without the repair and was ready in 2 of 2 with it. The setup of Claude Code 2.1.352 and 2.1.358 was tried by hand for a user, for one project and with a settings file of an older version.
+- MEASURED with the full suite on Linux: 09724a70: umask 022: 23,425 passed, 316 skipped and none failed. Umask 077: 23,426 passed, 315 skipped and none failed. Each run had machines with podnet and with Claude Code 2.1.352. Skipped under 022, by kind: 182 other systems only; 45 built release wheels, run apart; 32 real addresses, run apart; 31 a podnet or podportal program; 15 other reasons; 6 known faults and limits with a test; 5 sudo or a private mount. ShellCheck and the Go tests passed in the proof. These are the second whole runs of this commit, on machines without other work. The first ones, on busy machines, had one red each. Under 077, 23,425 passed and test_waiting_conversations_survive_a_restart was red: a fault of the program, older than this release and the same in 0.2.5. A gateway that stops gives its open answers 2 s for their last event, and one of six was cut without it. It is not repaired here and stands on the release page. Under 022, 23,438 passed and test_superseded_broadcast_reads_whole_replacement was red: a helper of the test gives each step 4 s. Its cause was shown under forced slowness, and the repair follows right after the release. The reds of earlier heads with the same program stand with Windows.
+- MEASURED with the full suite on Windows: 09724a70: the whole suite is green on exactly this commit on Windows at GitHub: 23,364 tests in 644 files, 2,271 skipped, run 53238436550. On two servers of our own, without a desktop and with the built-in Administrator, the whole suite ran on 62905e96, whose program is the same byte for byte: 21,064 passed, 2,282 skipped, and 15 tests red. On 09724a70 the 20 files that were red or changed ran again on both servers: 717 and 717 passed and none failed. The other files were not run again there. Every red of the heads with this program, on Linux, Windows and at GitHub, with its cause: test_release_notes_describe_the_scheduled_check_upgrade: the release notes lacked the sentence on the scheduled check of 0.2.2, which a test asks for. test_an_installer_is_known_by_its_run_word: the command line of a new process is empty for a moment on Linux, and the test looked then, red in the old form and green in the new one under the same forced slowness. test_readers_while_machines_are_added: ssh.exe of Windows reads the file directly and met the moment of an exchange in 1 of 4 reads on a slow runner; our own readers had no failure. Once the nine programs of the test had not ended after 63 s on a full server; the longest write is measured since then, repaired without a forced proof. test_the_place_of_a_dead_gateway_ends_after_one_period: on Windows the launcher of Python ends before the program behind it, which still held its place, red in the old form and green in the new one under the same forced slowness. test_a_direct_installation_on_windows_needs_the_timer_to_be_ended_first, test_an_installation_that_a_timer_broke_is_repaired_without_its_own_command, test_dot_bridge_update_works_beside_the_timer_of_the_release_before, test_k01_crossed_uv_roots, test_the_windows_installer_works_beside_the_timer, test_wheel_without_checkout: uv runs without the network in this test, and the fresh guest had none of the packages in its cache. test_handoff_preserves_slow_request: the start of a new gateway took longer than its 30 s on a server at full load. That limit belongs to the program and is not repaired: it is open for the next version, and the old gateway went on. test_processes_that_log_to_one_file_keep_every_row: four writers needed more than 60 s for 4,000 rows at full load with a virus scanner, red in the old form and green in the new one under the same forced slowness. test_the_registry_names_the_packages_of_this_user: a Windows without a desktop has no list of app packages. test_real_installer_repairs_uv_tool_list: the newer Windows exchanges the launcher of a running client, which older ones refuse; proven on both with the real launcher. The first new form of the test then looked for the old folder at its old place. test_a_janitor_during_the_close_keeps_the_confirmed_archive, test_a_later_look_after_the_janitor_still_ends_the_worker, test_explicit_close_recovers_release_before_receipt: a close answers busy while the idle watcher releases the same slot, and the test did not ask again, red in the old form and green in the new one under the same forced slowness. test_terminal_matrix: the first look came before all files were there, and the test did not ask again, red in the old form and green in the new one under the same forced slowness. test_ten_thousand_missing_files: 10,000 looks took 15 and 16 s instead of 10 at full load with a virus scanner, none of them waited, red in the old form and green in the new one under the same forced slowness. test_waiting_conversations_survive_a_restart: a fault of the program, older than this release and the same in 0.2.5: a gateway that stops gives its open answers 2 s to write their last event, and on a full machine one of six was cut without it. The client sends the same request again. test_superseded_broadcast_reads_whole_replacement: a helper of the test gives each step 4 s, and on a busy machine the background work of two workers took longer, red in the old form and green in the new one under the same forced slowness. The older Windows host ran six of these files on 62905e96: 275 passed, none failed. Skipped on our servers, by kind, in seven of the eight result files: 1959 other systems only; 110 other reasons; 42 built release wheels, run apart; 41 a podnet or podportal program; 32 real addresses, run apart; 4 sound and video; 2 sudo or a private mount. The tests of sound and video cannot run there and ran on Linux and at GitHub. 24 of 25 rules passed there, ShellCheck among them. The Go tests passed in the proof.
+- Not tried live: The live trial of the first start had the repair of the start, but not the last three commits after it. Nine of the eleven measured fields that the timer may store were proven by tests only. An update on a real PC from an installed 0.2.4 with an open client while a guest is leased. install-mcp --scope local from a subfolder of a Git repository still reports a failure: see the known limits. A client that does not repeat by itself, after a gateway cut its answer: tried were Codex 0.172 and 0.180 and the clients of our tests. An update to the tag 0.2.6 itself, which needs the tag.
